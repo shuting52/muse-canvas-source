@@ -1,6 +1,6 @@
 # Muse画布大王（私有画布原代码）
 
-LibTV 式无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，2026-12-18 同步空间当前最新源码（含拖拽双面板修复）。
+无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，2026-12-18 晚同步空间当前最新源码（含 Skill 中心内置、起始卡点击修复、第三方品牌字样清理；此后画布每次更新同步本仓库）。
 
 本页预览图共 19 张，均为 2026-12-18 从运行中的私有画布真实截取（桌面 1440 宽压缩至 1280，手机图为真实手机视口），存放在 [`docs/preview/`](docs/preview/)，并嵌入下方对应功能章节。
 
@@ -143,9 +143,13 @@ Agent 输入框与底部生成器提示词框都支持中文语音输入：点�
 - **Windows exe**：启动先过全屏卡密门，没过卡密进不去；过卡密后登录用户自己的 Muse 账号，自动进入私有版画布全部功能（遮罩盖住聊天界面，登录成功自动打开空间，不呈现聊天页）；本地画布为第二页签，顶部显示档位与积分。exe 壳是独立仓库，不在本仓库内。
 - **公开版**：另有一个静态公开版画布（访客复制提示词到自己的 AI 工具，不消耗机主额度），已接卡密登录/积分显示但尚未重新发布到公开链接；按机主要求公开版代码不推仓库，本仓库只有私有版源码。
 
+## 18. Skill 中心（内置技能）
+
+顶栏「Skill」打开 Skill 中心：内置 20 个技能（机主的舞蹈复刻 Skill 置顶，含完整 8 步流程与约束），支持技能详情、启用/停用、一键运行、导入自定义 Skill。Agent 面板里也能用 `/舞蹈复刻` 等斜杠命令直接运行对应技能。源码：`client/src/skillCenter.tsx`。
+
 ## 技术栈与目录
 
-- 前端：React 19 + TypeScript + Tailwind CSS v4 + TanStack Query。入口 `client/src/main.tsx`，画布主体 `client/src/App.tsx`，Agent 面板 `client/src/agentPanel.tsx`，主页 `client/src/homePage.tsx`，待发布 `client/src/publishCenter.tsx`，短剧工作室 `client/src/studioPanel.tsx`，语音输入 `client/src/voiceInput.tsx`，图标 `client/src/icons.tsx`，主题 `client/src/theme.css`（Liquid Glass）。
+- 前端：React 19 + TypeScript + Tailwind CSS v4 + TanStack Query。入口 `client/src/main.tsx`，画布主体 `client/src/App.tsx`，Agent 面板 `client/src/agentPanel.tsx`，主页 `client/src/homePage.tsx`，待发布 `client/src/publishCenter.tsx`，短剧工作室 `client/src/studioPanel.tsx`，Skill 中心 `client/src/skillCenter.tsx`，语音输入 `client/src/voiceInput.tsx`，图标 `client/src/icons.tsx`，主题 `client/src/theme.css`（Liquid Glass）。
 - 服务端：Muse TypeScript 空间 actions，`server/src/actions.ts` 共 34 个 typed actions（多画布存取、媒体上传、生成队列入队/认领/完成/失败/取消/状态/额度统计、封面与缩略图回填、Agent 会话/消息/运行/停止/技能、语音转写、待发布回填），数据模型 `server/src/schema.ts`（Drizzle ORM + SQLite：`canvases`、`generation_jobs`、`agent_sessions/messages/runs/skills`、`transcription_jobs`）。
 - 数据库迁移：`drizzle/0001`–`0009`（画布状态、生成队列、Agent 面板、封面/缩略图、全自动与语音转写、多画布项目）。
 - 运行时：Bun（`packageManager` 见 `package.json`），空间元数据 `space.json`。
@@ -155,7 +159,7 @@ client/
   index.html          页面入口（含启动壳与看门狗）
   build.mjs           前端构建脚本
   tsconfig.json
-  src/                React 源码（App / Agent / 主页 / 待发布 / 短剧 / 语音 / 图标 / 主题）
+  src/                React 源码（App / Agent / 主页 / 待发布 / 短剧 / Skill 中心 / 语音 / 图标 / 主题）
 server/
   tsconfig.json
   src/

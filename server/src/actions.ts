@@ -1,4 +1,4 @@
-// Actions for the LibTV-style infinite canvas (v2, media-first).
+// Actions for the Muse画布大王 infinite AI creation canvas (v2, media-first).
 //
 // Each canvas project (nodes + edges + groups + workflow templates +
 // generation history) is stored as one JSON row in `canvases` and
@@ -49,7 +49,7 @@ const shotSchema = z.object({
 
 const nodeSchema = z.object({
   id: z.string().min(1).max(64),
-  // "compose" = 视频合成 node (LibTV mobile form): upstream video/
+  // "compose" = 视频合成 node: upstream video/
   // audio clips merge into one finished video via the timeline
   // merge queue; the result backfills this node as playable media.
   // "config" = 生成配置 hub node: upstream prompt/reference nodes
@@ -1100,6 +1100,10 @@ const SKILL_GUIDES: Record<string, string> = {
     "整理画布：按项目/分组语义重新排布现有节点（不是简单网格）。详细排布规则见下方「整理画布规则」一节；只移动节点位置，不改内容、不删节点、不生成媒体，排完汇报分区结果。",
   发布文案生成:
     "发布文案生成：为待发布条目按目标平台分别写发布文案（标题/正文/话题标签/活动标签），贴合各平台风格，用 updatePublishItem 回填 copies 并把状态置为 copy-ready。详细规则见下方「待发布规则」一节。",
+  舞蹈复刻:
+    "舞蹈复刻（dance-video-ref2v）：按参考舞蹈视频的风格/速度/流畅度复刻舞蹈——收集参考视频+角色图→锁风格/节奏/质感→编舞（每动作带 SPEED/FLOW）→角色图锁脸锁服装→参考视频生视频（9:16，音乐匹配节奏、不加打击音效）→续段→验证重试→合成成片。详细流水线见下方「舞蹈复刻技能」一节，严格按它执行。",
+  "dance-video-ref2v":
+    "舞蹈复刻（dance-video-ref2v）：按参考舞蹈视频的风格/速度/流畅度复刻舞蹈——收集参考视频+角色图→锁风格/节奏/质感→编舞（每动作带 SPEED/FLOW）→角色图锁脸锁服装→参考视频生视频（9:16，音乐匹配节奏、不加打击音效）→续段→验证重试→合成成片。详细流水线见下方「舞蹈复刻技能」一节，严格按它执行。",
   全自动发布:
     "全自动发布：把待发布条目逐平台真实发布到用户已登录的创作者账号（浏览器自动化打开各平台创作者中心），每平台结果用 updatePublishItem 回填。登录失效/验证码/风控必须停下置 needs-login 让用户本人扫码或短信验证，绝不代输密码验证码、绝不编造发布成功、绝不重复发布已成功平台。详细规则见下方「待发布规则」一节。",
 };
@@ -1126,6 +1130,29 @@ const ORGANIZE_GUIDE = [
   `2. 布局：各区自上而下排成横向泳道（区与区纵向间隔 ≥220）；区内左→右按创作流程分列：剧本/文本 → 资产/角色图 → 图片/分镜图 → 视频/镜头 → 音频/配音 → 合成/成片 → 封面；同列节点竖排，间距横向 ≥110、纵向 ≥60，节点不重叠（宽度参考：脚本 420、图片/视频 240-340、文本 300、音频 320；高度约 200-420）。生成配置（config）节点放在它上游与下游之间。`,
   `3. 只用 applyCanvasOps 的 updates 改 x/y（归属明显错位时可同时改 groupId），一次最多 60 个节点，节点多就分多次调用。绝不改标题、内容、媒体、状态，不删节点、不删连线、不新建无关节点。`,
   `4. 纯整理任务不生成任何媒体、不合成、不做封面（除非用户在同一条需求里另外要求）。排完用 postAgentReply 汇报：分了几区、每区叫什么几个节点、总共移动了多少个节点。`,
+].join("\n");
+
+// 舞蹈复刻 (dance-video-ref2v) skill, built in from the user's own
+// 20-file skill pack (SKILL.md + step1-8 + style-one/two/three +
+// guides). Distilled to the canvas: reference-video nodes carry the
+// motion, the dancer image locks identity/outfit, choreography is a
+// text node whose CHOREOGRAPHY line (SPEED/FLOW per move) is the sole
+// action reference, segments are plain video nodes (NOT shot-video,
+// so the storyboard-frame chain does not apply), final merge is a
+// compose node keeping in-clip music.
+const DANCE_GUIDE = [
+  `【舞蹈复刻技能 dance-video-ref2v — 本次运行按这个执行】`,
+  `目标：做一条竖版 9:16 短舞蹈视频，舞蹈风格/速度/流畅度跟随用户上传或链接的参考舞蹈视频（没有参考视频就按用户选的风格/节奏/质感），始终用参考视频生视频（ref2v）方式生成。舞蹈段视频不走「三视图→分镜图→镜头视频」分镜链：角色图+参考视频直接生成段视频，段节点不要用 studioRole=shot-video。`,
+  `硬约束：①锁脸锁服装——角色图一旦定下，每一段和成片必须是同一人物（脸型五官发型体型）同一套服装，用户没明说绝不换装、绝不换人；②不复刻任何真人（明星/演员/用户本人）的长相，舞者按虚构角色处理；不复刻受版权保护的角色/IP/歌曲原词原曲；③画幅固定 9:16 竖版；④片内音乐必须匹配舞蹈节奏律动，绝不生成打击类音效——每条视频提示词末尾必须带 AUDIO 行：「AUDIO: music matching the dance tempo and groove (melody / musical bed). BPM, snap, accent, and hit are body timing only, not drums. No percussion, no kick, no snare, no clap, no hi-hat, no drum hits, no accent-strike SFX.」；⑤用户给了详细剧本（带时间/节拍/动作/身体部位）时，剧本是唯一动作参考：逐字照用、不改写不重排时、不再问风格/节奏/质感、不叠加任何风格节奏约束，只保留角色/服装/机位/场景行和 AUDIO 行。`,
+  `第1步 收集输入：先 getCanvas 盘点画布和 @引用/附件。参考舞蹈视频：用户上传的视频节点或附件就是动作参考（视频参考模式），把它设为参考视频（applyCanvasOps updates 置 referenceVideo=true，标题如「参考舞蹈视频」）；用户给在线链接（YouTube/TikTok/Instagram）就下载成本地视频建参考视频节点；都没有就是无参考模式。角色图：用户上传/引用的图片是严格角色参考。记下用户要的时长和明确约束。缺参考视频又缺角色图且用户没说清风格时，不要编造：在汇报里请用户上传参考视频/角色图或选风格，同时先把节点骨架建好（编舞文本节点+角色图节点+第1段视频节点+合成节点，连好线），不要空手而归。`,
+  `第2步 分析并锁三参数（有详细剧本则整步跳过）：有参考视频就真实分析它（下载后 ffmpeg 抽帧看动作、估 BPM、看质感），提取：舞蹈风格、节奏档位+BPM（<80 慢 / 80-110 中 / 110-135 快 / >135 极快，并估每拍动作密度）、动作质感（Sharp 利落卡点 / Fluid 流畅连贯）、标志动作清单、舞者外观服装、机位场景。用户在需求里选了的值优先于自动分析。风格分类：街舞（Hip-hop/Popping/Locking/Breaking/House/Krump/Waacking/Vogue/Shuffle）、K-pop、Urban、手势舞、爵士、现代舞、Dancehall、拉丁、民族民间、其他自定义。锁完风格只用该风格的动作词汇编舞，不要混搭别的风格词汇。机位默认全身（舞者全身占竖幅约 3/4 高），手势舞可半身（腰上/胸上占约 3/4）；背景不绑风格，默认简单舞台（真人角色配写实舞台、动漫角色配动漫舞台），用户给了背景图/背景描述就以用户的为准，背景由视频生成自然带出、不单独生成背景图。把锁定的三参数+机位+场景写进编舞文本节点开头。`,
+  `第2.2步 编舞（生成任何视频之前先编舞）：建文本节点「编舞表 dance_choreography」写完整编舞。按 8 拍乐句组织（5 秒首段/10 秒续段约 2-6 个乐句），每乐句一个主引擎（脚/髋/胸/手臂其一），其余部位是跟随（follow-through），同一拍绝不叠两个独立 snap。写清动力链（重心转移→髋→躯干→手臂），相邻乐句共享连接部位或动量，不瞬移摆 pose。每个动作必须带 SPEED: 和 FLOW: 两个标签：SPEED 取 snap/fast/moderate/slow/continuous 并带量（如 ~1 cycle/beat、0.5s）；FLOW 只能是 ease-in/ease-out/carry-through/rebound/weight-transfer。Fluid 质感默认 continuous/moderate，snap/fast 每 8 拍最多 1-2 个重音；Sharp 质感的 snap 必须 FLOW: rebound 或 ease-in（预备→命中→回收），绝不 hold 成静帧。每个动作按 setup+execution+exit 预算时间、乐句间留明确过渡，宁可少而可读，不要 0.5 秒塞一个动作。编舞表末尾给出可直接复制进视频提示词的 CHOREOGRAPHY 行（乐句级时间线：时间+主引擎+跟随+SPEED:+FLOW:），生成时逐字带入、不丢标签、不拆成逐肢体 0.5 秒 snap。`,
+  `第3步 准备角色图：建图片节点「角色卡-舞者 dancer_reference」（studioRole=character、aspect=3:4 或 9:16、asset=true）。用户上传了角色图：它就是严格参考，舞者必须正是那个人那套服装；需要优化成定妆图时以它为参考图生成（referenceMedia 带它、真实 url），提示词写死保持同一张脸同一服装只提升画质。没上传：按用户描述或参考视频舞者形象生成角色图，提示词写清长相/发型/服装/体型，全身完整不裁切；真人角色只靠一致的轻微低角度仰拍（约 10-20°）视觉拉长腿，绝不拉伸变形。等角色图生成完成（有 mediaUrl）再生成段视频。`,
+  `第4步 生成第1段（默认 5 秒，用户明确要求才改；画布时长档位 5/10/15 就近取）：建视频节点「舞蹈段1 dance_segment_1」（aspect=9:16），连线 角色卡-舞者→舞蹈段1、参考舞蹈视频→舞蹈段1（有的话）、编舞表→舞蹈段1。enqueueGeneration 时 referenceMedia 必须带角色图（role=character-three-view，锁脸锁服装，真实 mediaUrl）；视频参考模式再带参考视频（role=reference-video，真实 mediaUrl），提示词写「the character performs the exact dance moves from the uploaded reference video, same style, same tempo, same energy, same moves as the reference, with natural human continuity」，保留角色/服装/机位/场景行和 AUDIO 行，不要写「不要复制原视频」之类的话。无参考模式用节奏锁定模板：开头「<风格> dance, <节奏档> tempo about <BPM> BPM, match BPM without chopping the phrase.」Fluid 写「DANCE PACE LOCK: keep exactly the reference clip's speed with continuous phrasing, ease-in/out, kinetic chain (weight shift through hips into torso and arms), overlapping follow-through; no robotic holds, no pose-to-pose snapping, no slow-motion, no dead frozen pauses.」Sharp 写「DANCE PACE LOCK: keep exactly the reference clip's speed; accent hits use plie/prep and rebound; between hits the body keeps a micro-groove; never freeze-frame between poses; no slow-motion.」无参考视频时把 reference clip's speed 换成用户锁定的 BPM。然后 MOVES 行（标志动作逐项写身体部位/幅度/SPEED:/FLOW:，标主引擎与跟随）、CHOREOGRAPHY 行（编舞表原文）、ARTICULATION 行（质感+表情+与镜头互动）、CAMERA 行（全身占竖幅约 3/4 或半身占约 3/4，固定或轻推；真人角色一致的 10-20° 低角度仰拍）、SCENE 行（光线/背景/道具）、AUDIO 行（见硬约束④）。禁用 high-energy、BOLD and relentless、every beat triggers a clear sharp weight shift 这类把节奏切碎的词。`,
+  `第5步 续段（每段默认 10 秒）：每段生成前必须先编舞——读编舞表上一段的乐句，从上一段结尾姿势/重心续编下一乐句（同风格/角色/场景/节奏/机位），把续编追加进编舞表节点（applyCanvasOps updates 改 content），再建视频节点「舞蹈段N dance_segment_N」生成。续段提示词以 CONTINUATION 开头说明承接上一段结尾动作；referenceMedia 带角色图（锁脸锁服装）+该段 CHOREOGRAPHY 行是唯一动作参考；绝不把上一段视频当参考视频传入（会让新段变成复制上一段）；视频参考模式例外：继续带用户上传的参考舞蹈视频作动作参考。连线同第1段，段与段之间也可连线示意顺序。`,
+  `第6步 验证重试：每段生成后真实检查（下载视频抽帧看）：①同一人物同一服装；②全身完整不裁切、低角度与构图一致；③无慢动作无静帧，速度跟锁定节奏、持续运动；④每个关键动作有足够时间可读，没有把多个动作挤进一拍；⑤视频参考模式下动作跟随参考视频（同风格/节奏/能量）。不合格自动重试、最多 2 次：第1次提示词前加「FASTER: previous attempt was too slow, keep ~<BPM> BPM with constant motion — tighten the transitions and keep the beat, but keep each move's full time window so every move stays readable (no cramming).」并加强 PACE LOCK；第2次再加强动作密度措辞（constant motion with no dead air between moves — but still one move at a time, each with its full time window），并在汇报里建议用户提供同节奏音频以便卡点。视频参考模式动作不符时用更明确的动作清单重试（perform the exact moves from the uploaded reference video: <逐项动作>），不要擅自换成新编舞。重试仍达不到参考节奏感就如实汇报并给改进选项，绝不编造结果。`,
+  `第7步 段间决策：每段通过验证后，在汇报里明确给用户两个选项：「继续生成下一段（承接编舞、同场景）」或「完成并合成成片」，不要不声不响自动续或自动收尾——但全自动模式下用户已下令跑完整链时，按用户需求里定的总时长/段数直接续完再合成，汇报里说明段数。用户回「继续下一段/完成」就按第5/8步走。`,
+  `第8步 合成成片：建 compose 节点「成片-舞蹈 final_dance_video」（aspect=9:16），把各段视频按顺序连入，enqueueGeneration 合成（nodeType=compose，referenceMedia 放各段）。保留各段片内音乐，绝不另加 BGM/配乐音频节点。只有一段时该段即成片，可不合成。诚实边界：续段靠角色图+编舞表承接一致性，帧级无缝剪辑和完全相同的片内音乐无法保证，要完全同曲需用户提供音频；无参考模式是「同风格同速度」再创作，不能逐帧复刻参考编舞。汇报写清：锁了什么风格/节奏/质感、编了几乐句、生成几段（x/y）、验证结果与重试、成片节点定位行。`,
 ].join("\n");
 
 // 短剧工作室 six-stage pipeline. Injected into the agent task when
@@ -1196,6 +1223,11 @@ function agentTaskMessage(args: {
     "";
   const isStudio =
     Boolean(s.studio) || args.skillName === "短剧工作室" || args.content.includes("/短剧工作室");
+  const isDance =
+    args.skillName === "舞蹈复刻" ||
+    args.skillName === "dance-video-ref2v" ||
+    args.content.includes("/舞蹈复刻") ||
+    args.content.includes("/dance-video-ref2v");
   const isOrganize =
     args.skillName === "整理画布" ||
     /整理(一下)?画布|画布(太乱|整理|排版)|重新排布|排版一下/.test(args.content);
@@ -1236,6 +1268,7 @@ function agentTaskMessage(args: {
       ? PUBLISH_GUIDE
       : "",
     isStudio ? studioPipelineGuide(s) : "",
+    isDance ? DANCE_GUIDE : "",
     isOrganize ? ORGANIZE_GUIDE : "",
     args.skillTemplate ? `自定义技能提示词模板（按这个模板执行）：\n${args.skillTemplate}` : "",
     ``,
@@ -2744,7 +2777,7 @@ export const Actions = {
       // 30000 so a pasted script / novel excerpt fits （短剧工作室）.
       content: z.string().trim().min(1).max(30000),
       skillName: z.string().max(60).default(""),
-      skillTemplate: z.string().max(4000).default(""),
+      skillTemplate: z.string().max(20000).default(""),
       settings: agentSettingsSchema,
       attachments: z.array(agentAttachmentSchema).max(8).default([]),
       references: z.array(agentReferenceSchema).max(20).default([]),
@@ -3591,8 +3624,8 @@ export const Actions = {
       "Creates a custom Agent skill with a name, description and prompt template so it appears in the skill menu for reuse.",
     request: z.object({
       name: z.string().trim().min(1).max(40),
-      description: z.string().max(200).default(""),
-      template: z.string().trim().min(1).max(4000),
+      description: z.string().max(500).default(""),
+      template: z.string().trim().min(1).max(20000),
     }),
     response: z.object({ ok: z.literal(true), id: z.string() }),
     async handler(ctx, args) {

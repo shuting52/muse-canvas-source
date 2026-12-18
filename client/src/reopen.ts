@@ -9,15 +9,15 @@
 // readable frame of the real canvas.
 //
 // Multi-canvas viewports are keyed per canvas
-// (libtv-viewport-<canvasId>-<bucket>), so clear every key with the
+// (muse-canvas-viewport-<canvasId>-<bucket>), so clear every key with the
 // prefix, not just the legacy per-bucket ones. And because opening
 // the space now lands on the home page, a bare reload would dump
 // the user back on the project list mid-rescue — so remember which
 // canvas was open and leave a short-lived reopen target that the
 // App shell consumes on mount to go straight back into that canvas.
 
-export const CURRENT_CANVAS_KEY = "libtv-current-canvas";
-export const REOPEN_TARGET_KEY = "libtv-reopen-target";
+export const CURRENT_CANVAS_KEY = "muse-canvas-current";
+export const REOPEN_TARGET_KEY = "muse-canvas-reopen-target";
 
 export type CanvasRef = { canvasId: string; title: string };
 
@@ -59,7 +59,7 @@ export function hardReopenCanvas(): void {
   try {
     for (let i = localStorage.length - 1; i >= 0; i--) {
       const key = localStorage.key(i);
-      if (key && key.startsWith("libtv-viewport")) {
+      if (key && key.startsWith("muse-canvas-viewport")) {
         localStorage.removeItem(key);
       }
     }

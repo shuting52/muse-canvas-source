@@ -1,4 +1,4 @@
-// Agent creation panel (LibTV-style right-side session).
+// Agent creation panel (right-side session).
 //
 // The user describes an idea or picks a /skill, optionally @-references
 // canvas nodes （主体）, uploads reference files, and tunes creation
@@ -15,6 +15,7 @@ import { fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { loadDisabledSkills } from "./skillCenter";
 import {
 IconArrowUp,
 IconAt,
@@ -108,7 +109,7 @@ const DEFAULT_SETTINGS: Settings = {
   studio: null,
 };
 
-const PILLS = ["短剧工作室", "整理画布", "视频反解", "剧本资产一站成片", "电影广告全能导演", "角色四视图", "微表情导演"];
+const PILLS = ["舞蹈复刻", "短剧工作室", "整理画布", "视频反解", "剧本资产一站成片", "电影广告全能导演", "角色四视图"];
 
 const MODE_LABEL: Record<Settings["mode"], string> = {
   fullauto: "全自动",
@@ -117,6 +118,7 @@ const MODE_LABEL: Record<Settings["mode"], string> = {
 };
 
 const OFFICIAL_SKILLS: Array<{ name: string; desc: string }> = [
+  { name: "舞蹈复刻", desc: "dance-video-ref2v：参考舞蹈视频复刻风格/速度/流畅度，锁脸锁服装，SPEED/FLOW编舞，9:16成片" },
   { name: "短剧工作室", desc: "一句话/剧本/小说/电商商品 → 大纲→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线" },
   { name: "剧本医生", desc: "诊断节奏、钩子、人设与逻辑漏洞，给逐条修改建议" },
   { name: "图片超分画质增强", desc: "对你提供的图片做高清增强，细节更锐、质感更好" },
@@ -193,6 +195,8 @@ export type AgentSignal = {
   referenceNodeIds?: string[];
   // 按 a 键唤出： switch the panel to 全自动 mode on open.
   fullAuto?: boolean;
+  // Skill 中心一键运行： send this skill message immediately.
+  skillRun?: { name: string; template: string; prompt: string };
 } | null;
 
 export function AgentPanel({
@@ -242,6 +246,7 @@ export function AgentPanel({
   // box for a quick check first).
   const [voiceAutoSend, setVoiceAutoSend] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [pendingSkillRun, setPendingSkillRun] = useState<{ name: string; template: string; prompt: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -369,6 +374,12 @@ export function AgentPanel({
     if (signal.openSkills) {
       setMenu("skills");
       void fetchSkills();
+    }
+    if (signal.skillRun) {
+      setSkillName(signal.skillRun.name);
+      setSkillTemplate(signal.skillRun.template);
+      setMenu(null);
+      setPendingSkillRun(signal.skillRun);
     }
     if (signal.referenceNodeIds?.length) {
       const picked = signal.referenceNodeIds
@@ -553,6 +564,33 @@ export function AgentPanel({
     }
   }, [attachments, input, references, sendPayload, sending, settings, showToast, skillName, skillTemplate]);
 
+  // Skill 中心一键运行： fire the queued skill message with the
+  // panel's current settings/attachments/references, then clear the
+  // composer skill state like a normal send.
+  useEffect(() => {
+    if (!pendingSkillRun || sending) return;
+    const run = pendingSkillRun;
+    setPendingSkillRun(null);
+    void (async () => {
+      const ok = await sendPayload({
+        content: run.prompt,
+        skillName: run.name,
+        skillTemplate: run.template,
+        settings,
+        attachments,
+        references,
+      });
+      if (ok) {
+        setAttachments([]);
+        setReferences([]);
+        setSkillName("");
+        setSkillTemplate("");
+        showToast(`技能「${run.name}」已发送给 Agent，正在按技能流程执行`);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingSkillRun]);
+
   const retryRun = useCallback(
     (run: AgentRun, continueFullAuto = false) => {
       const original = messages.find((m) => m.id === run.userMessageId);
@@ -645,18 +683,24 @@ export function AgentPanel({
 
   const skillCandidates = useMemo(() => {
     const q = skillSearch.trim().toLowerCase();
-    const official = OFFICIAL_SKILLS.filter((s) => !q || s.name.toLowerCase().includes(q) || s.desc.includes(q));
-    const custom = customSkills.filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.includes(q));
+    const disabled = loadDisabledSkills();
+    const official = OFFICIAL_SKILLS.filter(
+      (s) => !disabled.has(s.name) && (!q || s.name.toLowerCase().includes(q) || s.desc.includes(q)),
+    );
+    const custom = customSkills.filter(
+      (s) => !disabled.has(s.name) && (!q || s.name.toLowerCase().includes(q) || s.description.includes(q)),
+    );
     return { official, custom };
   }, [customSkills, skillSearch]);
 
   const inlineSkillCandidates = useMemo(() => {
     if (!inlineMenu || inlineMenu.kind !== "slash") return [];
     const q = inlineMenu.query.toLowerCase();
+    const disabled = loadDisabledSkills();
     return [
-      ...OFFICIAL_SKILLS.filter((s) => s.name.toLowerCase().includes(q)).map((s) => ({ ...s, template: "", custom: false })),
+      ...OFFICIAL_SKILLS.filter((s) => !disabled.has(s.name) && s.name.toLowerCase().includes(q)).map((s) => ({ ...s, template: "", custom: false })),
       ...customSkills
-        .filter((s) => s.name.toLowerCase().includes(q))
+        .filter((s) => !disabled.has(s.name) && s.name.toLowerCase().includes(q))
         .map((s) => ({ name: s.name, desc: s.description, template: s.template, custom: true })),
     ].slice(0, 8);
   }, [customSkills, inlineMenu]);

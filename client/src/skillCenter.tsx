@@ -1,0 +1,564 @@
+// Skill 中心: built-in skills (incl. the user's own dance-video-ref2v
+// 舞蹈复刻 pack, distilled below with its real steps + hard
+// constraints) plus the user's custom skills (agentSkills table).
+// View detail / enable-disable / one-click run (hands the skill to
+// the Agent panel and sends it) / import a custom skill by pasting
+// or uploading .md files / delete custom skills.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type ApiResponse } from "./api";
+import {
+  IconArrowLeft,
+  IconCheck,
+  IconPlay,
+  IconPlus,
+  IconSearch,
+  IconSparkles,
+  IconTrash,
+  IconUpload,
+  IconWand,
+  IconX,
+} from "./icons";
+
+type CustomSkill = ApiResponse<typeof api, "listAgentSkills">["skills"][number];
+
+export type BuiltinSkill = {
+  name: string;
+  desc: string;
+  category: string;
+  steps: string[];
+  constraints: string[];
+  runPrompt: string;
+};
+
+export const BUILTIN_SKILLS: BuiltinSkill[] = [
+  {
+    name: "舞蹈复刻",
+    desc: "dance-video-ref2v：按参考舞蹈视频的风格、速度与流畅度复刻舞蹈，角色图锁脸锁服装，参考视频生视频，9:16 竖版成片",
+    category: "舞蹈",
+    steps: [
+      "第1步 收集输入：参考舞蹈视频（上传/链接，设为参考视频节点）+ 角色图（严格角色参考）+ 目标时长；缺素材先建节点骨架并请你补充",
+      "第2步 分析并锁三参数：风格（街舞/K-pop/Urban/手势舞/爵士/现代/Dancehall/拉丁/民族等）→ 节奏档位+BPM（<80慢/80-110中/110-135快/>135极快）→ 动作质感（Sharp利落/Fluid流畅），你的选择优先",
+      "第2.2步 编舞：8拍乐句、每乐句一个主引擎、动力链衔接，每个动作带 SPEED: 与 FLOW: 标签，产出 CHOREOGRAPHY 行存进编舞表节点",
+      "第3步 准备角色图：上传图为严格参考（同脸同服装），没上传则按描述/参考舞者生成，全身完整、轻微低角度仰拍",
+      "第4步 生成第1段（默认5秒）：参考视频生视频，角色图锁脸锁服装 + 参考视频带动作/节奏，节奏锁定提示词 + AUDIO 行",
+      "第5步 续段（每段默认10秒）：从上一段编舞结尾续编，不把上一段视频当参考（防复制），同角色同场景同节奏",
+      "第6步 验证重试：抽帧查同人同装/构图/无慢动作静帧/动作可读/跟随参考，不合格自动重试最多2次",
+      "第7步 段间决策：继续下一段或完成合成；第8步 合成成片：各段顺序拼接，保留片内音乐不另加BGM",
+    ],
+    constraints: [
+      "锁脸锁服装：角色图定下后每段同一人物同一套服装，没明说绝不换装换人",
+      "SPEED/FLOW：每个编舞动作必须带 SPEED:（snap/fast/moderate/slow/continuous+量）与 FLOW:（ease-in/ease-out/carry-through/rebound/weight-transfer）",
+      "画幅固定 9:16 竖版；全身占竖幅约3/4（手势舞可半身）",
+      "音乐匹配舞蹈节奏律动，绝不加打击音效（无 kick/snare/clap/hi-hat/重音打击声），每条提示词带 AUDIO 行",
+      "给了详细剧本时剧本是唯一动作参考：逐字照用，不再问风格/节奏/质感，不叠加约束",
+      "不复刻真人长相与受版权保护的角色/IP/歌曲；无参考模式是同风格同速度再创作，不能逐帧复刻",
+    ],
+    runPrompt:
+      "/舞蹈复刻 按 dance-video-ref2v 技能做一条 9:16 竖版舞蹈视频：先盘点画布上的参考舞蹈视频和角色图（我 @引用/上传的优先），锁风格→节奏BPM→质感，编舞（每动作带 SPEED/FLOW）存编舞表节点，角色图锁脸锁服装，用参考视频生视频生成第1段，验证后按需要续段，最后合成成片。缺参考视频或角色图就先建好节点骨架并在汇报里告诉我补什么，不要编造素材。",
+  },
+  { name: "短剧工作室", desc: "一句话/剧本/小说/电商商品 → 大纲→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线", category: "短剧", steps: ["剧本大纲与分集", "资产区：角色三视图/场景/道具锁脸", "分镜表（秒级子镜头）", "逐镜分镜图（按三视图生成）", "镜头视频（分镜图为首帧）", "配音 + 时间线拼集"], constraints: ["分镜铁律：三视图→分镜图→镜头视频，缺一不可", "1–100集，多集先做第1集全链"], runPrompt: "/短剧工作室 用短剧工作室流水线做一集短剧：大纲→资产三视图/场景→分镜表→分镜图→镜头视频→配音→时间线。" },
+  { name: "剧本医生", desc: "诊断节奏、钩子、人设与逻辑漏洞，给逐条修改建议", category: "短剧", steps: ["读引用/粘贴的剧本", "分节诊断：节奏/钩子/人设/逻辑漏洞", "逐条可执行修改建议 + 修改版大纲"], constraints: ["没有剧本先请你粘贴或 @引用，不编造诊断对象"], runPrompt: "/剧本医生 诊断我引用/粘贴的剧本：节奏、钩子、人设、逻辑漏洞，逐条给修改建议。" },
+  { name: "视频反解", desc: "拆解参考视频的镜头与光影，生成分镜表+逐镜分镜图（有三视图就按三视图生成）", category: "视频", steps: ["抽帧分析画面/运镜/光影/节奏", "输出分镜表脚本节点", "逐镜分镜图 + 镜头视频节点"], constraints: ["拿不到视频文件不编造画面，先建空分镜表结构"], runPrompt: "/视频反解 反解我引用的参考视频，拆成分镜表+逐镜分镜图+镜头视频。" },
+  { name: "创作分镜", desc: "三视图→分镜表→逐镜分镜图→镜头视频，内置运镜词典与景别", category: "视频", steps: ["确认/建角色三视图与场景资产", "分镜表（景别/运镜/画面/台词）", "逐镜分镜图 → 镜头视频"], constraints: ["已有三视图直接用，不重画新角色"], runPrompt: "/创作分镜 把我的想法拆成电影级分镜：三视图→分镜表→分镜图→镜头视频。" },
+  { name: "剧情短片", desc: "标准工作流：想法-剧本-三视图-分镜表-分镜图-成片", category: "视频", steps: ["想法扩成故事梗概", "三视图/场景资产", "分镜表→分镜图→镜头视频→配音/BGM"], constraints: ["左→右连线成片链路"], runPrompt: "/剧情短片 按标准工作流做一条剧情短片：梗概→三视图→分镜表→分镜图→成片。" },
+  { name: "剧本资产一站成片", desc: "剧本→三视图/场景→分镜图（按三视图生成）→视频，全链路一站成片", category: "视频", steps: ["脚本节点完整分镜表", "三视图/场景/道具资产图", "分镜图→镜头视频→配音/BGM"], constraints: ["先三视图、再分镜图、最后视频，绝不跳过分镜图"], runPrompt: "/剧本资产一站成片 把我的剧本/想法做成全链路成片。" },
+  { name: "电影广告全能导演", desc: "按电影广告结构导演：钩子、产品特写、情绪收尾", category: "广告", steps: ["主体/产品设定图资产", "3秒钩子→特写→高潮→品牌收尾分镜", "分镜图→镜头视频"], constraints: ["写清镜头语言、光影与产品质感"], runPrompt: "/电影广告全能导演 按电影广告结构导演一条广告片。" },
+  { name: "一站式营销视频创作", desc: "输入商品信息或推广需求，轻松做出 UGC 带货视频", category: "广告", steps: ["产品/人物设定图", "痛点钩子→展示→场景→卖点→行动号召", "分镜图→镜头视频→口播音频"], constraints: ["口播台词写进口播节点"], runPrompt: "/一站式营销视频创作 做一条 UGC 带货视频：钩子→展示→卖点→行动号召。" },
+  { name: "角色三视图", desc: "正面 / 侧面 / 背面设定图，服装发型完全一致", category: "角色", steps: ["建图片节点，正/侧/背全身并排", "纯色背景设定图风格"], constraints: ["长相/发型/服装/体型三面完全一致"], runPrompt: "/角色三视图 为我的角色生成正面/侧面/背面三视图设定图。" },
+  { name: "角色四视图", desc: "同一角色正/侧/背/面部特写，锁定长相与服装", category: "角色", steps: ["4个图片节点：正面/侧面/背面全身+面部特写", "2×2或竖排不重叠"], constraints: ["锁定同一长相、发型、服装、体型"], runPrompt: "/角色四视图 为同一角色建正/侧/背/面部特写四视图。" },
+  { name: "微表情导演", desc: "人像微表情变化：眼神、嘴角、呼吸感的细腻表演", category: "角色", steps: ["建人像视频节点", "细写微表情变化时间点"], constraints: ["近景/特写、浅景深；有参考图作首帧"], runPrompt: "/微表情导演 做一条人像微表情视频：眼神、嘴角、呼吸感细腻变化。" },
+  { name: "多机位九宫格", desc: "同一场景 9 个机位拼成一张图，风格光线一致", category: "图片", steps: ["建图片节点", "9机位3×3网格提示词"], constraints: ["同一场景同一主体，风格光线一致"], runPrompt: "/多机位九宫格 同一场景9个机位拼成3×3九宫格。" },
+  { name: "光影校正", desc: "主光方向与氛围光校正，电影感布光", category: "图片", steps: ["基于引用图片建新图片节点", "只校正光影，保留主体构图"], constraints: ["原图作参考传入"], runPrompt: "/光影校正 校正我引用图片的光影，保留主体与构图。" },
+  { name: "图片超分画质增强", desc: "对你提供的图片做高清增强，细节更锐、质感更好", category: "图片", steps: ["基于引用/上传图片建新图片节点", "高清增强：锐化/去噪/质感"], constraints: ["内容构图长相完全不变；没引用图先请你上传"], runPrompt: "/图片超分画质增强 对我引用的图片做高清画质增强，内容不变。" },
+  { name: "电商套图", desc: "生成风格统一的商品全套视觉素材，适用于各大电商平台", category: "电商", steps: ["主图/场景图/细节特写/规格图/卖点图4-5张", "同一商品外观配色光线一致"], constraints: ["背景干净，适合电商平台"], runPrompt: "/电商套图 为我的商品生成一套风格统一的电商视觉素材。" },
+  { name: "海报设计", desc: "生成更有创意的海报内容，擅长营销场景和节日热点", category: "设计", steps: ["建海报图片节点（默认竖版）", "主视觉+标题文字+营销氛围"], constraints: ["文字简短准确；可建备选版式"], runPrompt: "/海报设计 设计一张营销海报：主视觉+标题+氛围。" },
+  { name: "品牌设计", desc: "根据公司名称、业务与客群，生成品牌 Logo 与视觉体系", category: "设计", steps: ["Logo方向图2个", "品牌色与字体说明", "应用场景图（名片/招牌/包装）"], constraints: ["先说清公司名、业务与客群"], runPrompt: "/品牌设计 为我的公司做品牌视觉：Logo方向+品牌色字体+应用场景。" },
+  { name: "科普视频制作", desc: "输入科学问题或参考资料，生成画面直观、讲解易懂的科普视频", category: "视频", steps: ["讲解脚本分镜表", "分镜图→镜头视频", "讲解配音音频"], constraints: ["台词通俗易懂"], runPrompt: "/科普视频制作 把我的科学问题做成讲解视频链路。" },
+  { name: "整理画布", desc: "按项目/分组语义重新排布节点，流程左→右、分区成泳道，不动内容", category: "画布", steps: ["按项目/分组语义分区", "区内左→右按创作流程分列", "只动位置，汇报分区结果"], constraints: ["不改内容、不删节点、不生成媒体"], runPrompt: "/整理画布 按项目/分组语义重新排布画布节点，只动位置。" },
+];
+
+const DISABLED_KEY = "canvas-skill-disabled-v1";
+
+export function loadDisabledSkills(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DISABLED_KEY);
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDisabledSkills(set: Set<string>) {
+  try {
+    localStorage.setItem(DISABLED_KEY, JSON.stringify([...set]));
+  } catch {
+    /* private mode: toggle still works for this session */
+  }
+}
+
+// Parse a SKILL.md-style document: optional --- frontmatter with
+// name/description, body becomes the template.
+export function parseSkillMarkdown(text: string, fallbackName: string): { name: string; description: string; template: string } {
+  let name = "";
+  let description = "";
+  let body = text.trim();
+  const fm = body.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+  if (fm?.[1]) {
+    for (const line of fm[1].split("\n")) {
+      const m = line.match(/^(name|display_name|description)\s*:\s*(.+)$/i);
+      if (!m) continue;
+      const value = (m[2] ?? "").trim().replace(/^["']|["']$/g, "");
+      if (/^description$/i.test(m[1] ?? "")) description = value;
+      else if (!name) name = value;
+    }
+    body = body.slice(fm[0].length).trim();
+  }
+  if (!name) {
+    const heading = body.match(/^#\s+(.+)$/m);
+    name = heading?.[1]?.trim() || fallbackName;
+  }
+  if (!description) {
+    const firstPara = body.split(/\n\s*\n/).find((p) => p.trim() && !p.trim().startsWith("#"));
+    description = (firstPara ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  }
+  return {
+    name: name.replace(/^\//, "").slice(0, 40) || "自定义技能",
+    description: description.slice(0, 500),
+    template: body.slice(0, 20000),
+  };
+}
+
+type SkillRow =
+  | { kind: "builtin"; skill: BuiltinSkill }
+  | { kind: "custom"; skill: CustomSkill };
+
+export function SkillCenter({
+  open,
+  onClose,
+  onRun,
+  showToast,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onRun: (name: string, template: string, prompt: string) => void;
+  showToast: (msg: string) => void;
+}) {
+  const [custom, setCustom] = useState<CustomSkill[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [tab, setTab] = useState<"all" | "builtin" | "custom">("all");
+  const [detail, setDetail] = useState<SkillRow | null>(null);
+  const [disabled, setDisabled] = useState<Set<string>>(() => loadDisabledSkills());
+  const [importing, setImporting] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importName, setImportName] = useState("");
+  const [importError, setImportError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const fetchCustom = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.listAgentSkills({});
+      setCustom(res.skills);
+    } catch {
+      showToast("自定义技能没拉到，网络恢复后重开 Skill 中心");
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    if (open) {
+      setDetail(null);
+      setImporting(false);
+      setConfirmDelete(null);
+      void fetchCustom();
+    }
+  }, [open, fetchCustom]);
+
+  const toggleEnabled = useCallback(
+    (name: string) => {
+      setDisabled((cur) => {
+        const next = new Set(cur);
+        if (next.has(name)) {
+          next.delete(name);
+          showToast(`技能「${name}」已启用，Agent 技能菜单里能选`);
+        } else {
+          next.add(name);
+          showToast(`技能「${name}」已停用，Agent 技能菜单里隐藏`);
+        }
+        saveDisabledSkills(next);
+        return next;
+      });
+    },
+    [showToast],
+  );
+
+  const rows = useMemo<SkillRow[]>(() => {
+    const q = query.trim().toLowerCase();
+    const builtin: SkillRow[] = BUILTIN_SKILLS.filter(
+      (s) => !q || s.name.toLowerCase().includes(q) || s.desc.includes(q) || s.category.includes(q),
+    ).map((skill) => ({ kind: "builtin", skill }));
+    const customRows: SkillRow[] = custom
+      .filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.includes(q))
+      .map((skill) => ({ kind: "custom", skill }));
+    if (tab === "builtin") return builtin;
+    if (tab === "custom") return customRows;
+    return [...builtin, ...customRows];
+  }, [custom, query, tab]);
+
+  const runRow = useCallback(
+    (row: SkillRow) => {
+      const name = row.skill.name;
+      if (disabled.has(name)) {
+        showToast(`技能「${name}」已停用，先点启用再运行`);
+        return;
+      }
+      if (row.kind === "builtin") {
+        onRun(name, "", row.skill.runPrompt);
+      } else {
+        onRun(
+          name,
+          row.skill.template,
+          `/${name} 按这个技能执行${row.skill.description ? `：${row.skill.description}` : ""}。先盘点画布现有节点和我 @引用的素材，按技能模板的步骤在画布上建节点、连线并生成，缺素材就在汇报里告诉我补什么。`,
+        );
+      }
+    },
+    [disabled, onRun, showToast],
+  );
+
+  const saveImport = useCallback(
+    async (parsed: { name: string; description: string; template: string }) => {
+      if (!parsed.template.trim()) {
+        setImportError("技能内容是空的，粘贴 SKILL.md 全文或选 .md 文件");
+        return false;
+      }
+      setSaving(true);
+      try {
+        await api.createAgentSkill({
+          name: parsed.name,
+          description: parsed.description,
+          template: parsed.template,
+        });
+        await fetchCustom();
+        setImporting(false);
+        setImportText("");
+        setImportName("");
+        setImportError("");
+        setTab("custom");
+        showToast(`技能「${parsed.name}」已导入，在 Skill 中心和 Agent 技能菜单里都能用`);
+        return true;
+      } catch (e) {
+        setImportError(e instanceof Error ? e.message : "导入失败，再试一次");
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [fetchCustom, showToast],
+  );
+
+  const importFromPaste = useCallback(async () => {
+    const parsed = parseSkillMarkdown(importText, importName.trim() || "自定义技能");
+    if (importName.trim()) parsed.name = importName.trim().replace(/^\//, "").slice(0, 40);
+    await saveImport(parsed);
+  }, [importName, importText, saveImport]);
+
+  const importFromFiles = useCallback(
+    async (files: File[]) => {
+      const mdFiles = files.filter((f) => /\.(md|markdown|txt)$/i.test(f.name) || f.type.startsWith("text/"));
+      if (!mdFiles.length) {
+        setImportError("只能导入 .md / .txt 技能文件");
+        return;
+      }
+      try {
+        const texts = await Promise.all(
+          mdFiles.slice(0, 24).map(async (f) => ({ name: f.name, text: await f.text() })),
+        );
+        // A skill pack (SKILL.md + references): merge into one skill,
+        // name/description from SKILL.md frontmatter when present.
+        const main = texts.find((t) => /^skill\.md$/i.test(t.name)) ?? texts[0];
+        if (!main) return;
+        const parsed = parseSkillMarkdown(main.text, main.name.replace(/\.[^.]+$/, ""));
+        if (texts.length > 1) {
+          const merged = texts
+            .map((t) => `## 文件：${t.name}\n\n${t.text.trim()}`)
+            .join("\n\n---\n\n");
+          parsed.template = merged.slice(0, 20000);
+          if (merged.length > 20000) {
+            showToast(`技能包共 ${texts.length} 个文件，内容超长已截取前 20000 字存入`);
+          }
+        }
+        if (importName.trim()) parsed.name = importName.trim().replace(/^\//, "").slice(0, 40);
+        await saveImport(parsed);
+      } catch {
+        setImportError("文件读取失败，换个文件再试");
+      }
+    },
+    [importName, saveImport, showToast],
+  );
+
+  const deleteCustom = useCallback(
+    async (skill: CustomSkill) => {
+      try {
+        await api.deleteAgentSkill({ id: skill.id });
+        setCustom((list) => list.filter((s) => s.id !== skill.id));
+        setConfirmDelete(null);
+        setDetail(null);
+        showToast(`技能「${skill.name}」已删除`);
+      } catch (e) {
+        showToast(e instanceof Error ? `删除失败：${e.message}` : "删除失败，再试一次");
+      }
+    },
+    [showToast],
+  );
+
+  if (!open) return null;
+
+  const detailName = detail?.skill.name ?? "";
+  const detailDisabled = detail ? disabled.has(detailName) : false;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 sm:items-center sm:p-4" role="dialog" aria-label="Skill 中心">
+      <button type="button" aria-label="关闭 Skill 中心背景" className="absolute inset-0 cursor-default" onClick={onClose} />
+      <section className="glass-strong sheet-up relative flex max-h-[100dvh] w-full max-w-3xl flex-col overflow-hidden sm:max-h-[92dvh] sm:rounded-[28px]">
+        <header className="flex items-center gap-2 px-4 pb-2 pt-safe-offset-3 sm:pt-4">
+          {detail ? (
+            <button type="button" aria-label="返回技能列表" onClick={() => setDetail(null)}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/5 text-[var(--dim)] hover:text-white">
+              <IconArrowLeft size={17} />
+            </button>
+          ) : (
+            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-cyan-300/15 text-cyan-200">
+              <IconWand size={18} />
+            </span>
+          )}
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-base font-semibold">{detail ? `/${detailName}` : "Skill 中心"}</h2>
+            <p className="truncate text-xs text-[var(--dim)]">
+              {detail
+                ? detail.kind === "builtin"
+                  ? `内置技能 · ${detail.skill.category}`
+                  : "自定义技能"
+                : `内置 ${BUILTIN_SKILLS.length} 个 · 自定义 ${custom.length} 个，点一键运行直接发给 Agent`}
+            </p>
+          </div>
+          {!detail && (
+            <button type="button" aria-label="导入自定义 Skill" onClick={() => setImporting((v) => !v)}
+              className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-cyan-300 px-3.5 text-sm font-semibold text-[#04121d] transition hover:brightness-110 active:scale-[0.98]">
+              <IconPlus size={15} /> 导入技能
+            </button>
+          )}
+          <button type="button" aria-label="关闭 Skill 中心" onClick={onClose}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/5 text-[var(--dim)] hover:text-white">
+            <IconX size={16} />
+          </button>
+        </header>
+
+        {!detail && (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
+            <div className="relative min-w-[180px] flex-1">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]">
+                <IconSearch size={14} />
+              </span>
+              <input
+                aria-label="搜索技能"
+                value={query}
+                placeholder="搜索技能（名称 / 说明 / 分类）"
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-full rounded-full border border-white/10 bg-black/40 py-2.5 pl-9 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+              />
+            </div>
+            <div className="flex gap-1" role="group" aria-label="技能来源筛选">
+              {(
+                [
+                  { value: "all", label: "全部" },
+                  { value: "builtin", label: "内置" },
+                  { value: "custom", label: "自定义" },
+                ] as const
+              ).map((item) => (
+                <button key={item.value} type="button" aria-label={`筛选${item.label}技能`} aria-pressed={tab === item.value}
+                  onClick={() => setTab(item.value)}
+                  className={`min-h-10 rounded-full px-3.5 text-sm transition ${tab === item.value ? "bg-white font-semibold text-black" : "bg-white/5 text-[#c9c9d1] hover:bg-white/10"}`}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {importing && !detail && (
+          <div className="mx-4 mb-3 rounded-3xl border border-cyan-300/20 bg-black/30 p-3.5">
+            <p className="text-sm font-semibold">导入自定义 Skill</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
+              粘贴 SKILL.md 全文，或上传 .md 文件（技能包可多选，SKILL.md + 参考文件会合并成一个技能）。名称/说明会自动从 frontmatter 读取。
+            </p>
+            <input
+              aria-label="导入技能名称（可空，自动读取）"
+              value={importName}
+              placeholder="技能名称（可空，自动从文件读取）"
+              onChange={(e) => setImportName(e.target.value)}
+              className="mt-2.5 w-full rounded-2xl border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+            />
+            <textarea
+              aria-label="粘贴 Skill 内容"
+              value={importText}
+              placeholder={"粘贴 SKILL.md 全文，例如：\n---\nname: 我的技能\ndescription: 做什么\n---\n步骤一…"}
+              onChange={(e) => setImportText(e.target.value)}
+              rows={5}
+              className="mt-2 w-full resize-y rounded-2xl border border-white/10 bg-black/40 px-3 py-2.5 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+            />
+            {importError && <p className="mt-1.5 text-xs text-rose-300">{importError}</p>}
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              <button type="button" aria-label="保存粘贴的技能" disabled={saving} onClick={() => void importFromPaste()}
+                className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 px-4 text-sm font-semibold text-[#04121d] transition hover:brightness-110 disabled:opacity-50">
+                <IconCheck size={15} /> {saving ? "导入中…" : "保存技能"}
+              </button>
+              <button type="button" aria-label="上传 Skill 文件导入" disabled={saving} onClick={() => fileRef.current?.click()}
+                className="flex min-h-11 items-center gap-1.5 rounded-full bg-white/8 px-4 text-sm font-medium transition hover:bg-white/12 disabled:opacity-50">
+                <IconUpload size={15} /> 上传 .md 文件（可多选）
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".md,.markdown,.txt,text/markdown,text/plain"
+                multiple
+                aria-label="选择 Skill 文件"
+                className="hidden"
+                onChange={(e) => {
+                  const files = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = "";
+                  if (files.length) void importFromFiles(files);
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-safe-offset-4">
+          {detail ? (
+            <div className="pb-4">
+              <p className="text-sm leading-relaxed text-[#dbe4f2]">
+                {detail.kind === "builtin" ? detail.skill.desc : detail.skill.description || "（没有说明）"}
+              </p>
+              {detail.kind === "builtin" && (
+                <>
+                  <h3 className="mt-4 text-sm font-semibold text-cyan-100">技能步骤</h3>
+                  <ol className="mt-2 space-y-2">
+                    {detail.skill.steps.map((step, i) => (
+                      <li key={i} className="flex gap-2.5 rounded-2xl bg-white/4 px-3 py-2.5 text-sm leading-relaxed">
+                        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-cyan-300/15 text-xs font-bold text-cyan-200">{i + 1}</span>
+                        <span>{step}</span>
+                      </li>
+                    ))}
+                  </ol>
+                  <h3 className="mt-4 text-sm font-semibold text-cyan-100">关键约束</h3>
+                  <ul className="mt-2 space-y-1.5">
+                    {detail.skill.constraints.map((c, i) => (
+                      <li key={i} className="flex gap-2 text-sm leading-relaxed text-[#c9d4e6]">
+                        <span className="mt-0.5 shrink-0 text-cyan-300"><IconCheck size={14} /></span>
+                        <span>{c}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              {detail.kind === "custom" && (
+                <>
+                  <h3 className="mt-4 text-sm font-semibold text-cyan-100">技能内容（Agent 按此执行）</h3>
+                  <pre className="mt-2 max-h-[46dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-black/40 p-3 text-xs leading-relaxed text-[#c9d4e6]">
+                    {detail.skill.template}
+                  </pre>
+                </>
+              )}
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button type="button" aria-label={`一键运行技能：${detailName}`} disabled={detailDisabled}
+                  onClick={() => runRow(detail)}
+                  className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 px-5 text-sm font-semibold text-[#04121d] transition hover:brightness-110 disabled:opacity-40">
+                  <IconPlay size={15} /> 一键运行
+                </button>
+                <button type="button" aria-label={detailDisabled ? `启用技能：${detailName}` : `停用技能：${detailName}`}
+                  aria-pressed={!detailDisabled} onClick={() => toggleEnabled(detailName)}
+                  className={`flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-medium transition ${detailDisabled ? "bg-white/8 hover:bg-white/12" : "bg-emerald-300/15 text-emerald-200"}`}>
+                  {detailDisabled ? "已停用 · 点启用" : "已启用 · 点停用"}
+                </button>
+                {detail.kind === "custom" &&
+                  (confirmDelete === detail.skill.id ? (
+                    <button type="button" aria-label={`确认删除技能：${detailName}`} onClick={() => void deleteCustom(detail.skill)}
+                      className="flex min-h-11 items-center gap-1.5 rounded-full bg-rose-400 px-4 text-sm font-semibold text-black">
+                      <IconTrash size={15} /> 确认删除
+                    </button>
+                  ) : (
+                    <button type="button" aria-label={`删除技能：${detailName}`} onClick={() => setConfirmDelete(detail.skill.id)}
+                      className="flex min-h-11 items-center gap-1.5 rounded-full bg-white/8 px-4 text-sm font-medium text-rose-200 transition hover:bg-white/12">
+                      <IconTrash size={15} /> 删除
+                    </button>
+                  ))}
+              </div>
+              <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
+                一键运行会打开 Agent 面板并直接发送带技能要点的消息；运行前可先在画布上选中/加入对话参考节点，或在 Agent 里 @引用素材。
+              </p>
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="grid place-items-center px-4 py-14 text-center">
+              <span className="text-[var(--dim)]"><IconSparkles size={28} /></span>
+              <p className="mt-3 text-sm font-medium">{loading ? "正在加载技能…" : tab === "custom" ? "还没有自定义技能" : "没找到匹配的技能"}</p>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-[var(--dim)]">
+                {tab === "custom" ? "点右上角「导入技能」，粘贴 SKILL.md 或上传 .md 文件即可加入。" : "换个关键词试试，或点「导入技能」添加自定义 Skill。"}
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-2.5 pb-4 sm:grid-cols-2">
+              {rows.map((row) => {
+                const name = row.skill.name;
+                const isDisabled = disabled.has(name);
+                const desc = row.kind === "builtin" ? row.skill.desc : row.skill.description || "自定义技能（点详情看内容）";
+                return (
+                  <article key={`${row.kind}-${name}`} className={`rounded-3xl border border-white/8 bg-white/4 p-3.5 ${isDisabled ? "opacity-55" : ""}`}>
+                    <div className="flex items-center gap-2">
+                      <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">/{name}</h3>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${row.kind === "builtin" ? "bg-cyan-300/15 text-cyan-200" : "bg-amber-300/15 text-amber-200"}`}>
+                        {row.kind === "builtin" ? `内置 · ${row.skill.category}` : "自定义"}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 line-clamp-3 min-h-[3.75rem] text-xs leading-relaxed text-[var(--dim)]">{desc}</p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <button type="button" aria-label={`一键运行技能：${name}`} disabled={isDisabled} onClick={() => runRow(row)}
+                        className="flex min-h-10 items-center gap-1 rounded-full bg-cyan-300 px-3.5 text-xs font-semibold text-[#04121d] transition hover:brightness-110 disabled:opacity-40">
+                        <IconPlay size={13} /> 一键运行
+                      </button>
+                      <button type="button" aria-label={`查看技能详情：${name}`} onClick={() => setDetail(row)}
+                        className="min-h-10 rounded-full bg-white/8 px-3.5 text-xs font-medium transition hover:bg-white/12">
+                        详情
+                      </button>
+                      <button type="button" aria-label={isDisabled ? `启用技能：${name}` : `停用技能：${name}`} aria-pressed={!isDisabled}
+                        onClick={() => toggleEnabled(name)}
+                        className={`min-h-10 rounded-full px-3 text-xs font-medium transition ${isDisabled ? "bg-white/8 text-[var(--dim)]" : "bg-emerald-300/15 text-emerald-200"}`}>
+                        {isDisabled ? "已停用" : "已启用"}
+                      </button>
+                      {row.kind === "custom" &&
+                        (confirmDelete === row.skill.id ? (
+                          <button type="button" aria-label={`确认删除技能：${name}`} onClick={() => void deleteCustom(row.skill)}
+                            className="flex min-h-10 items-center gap-1 rounded-full bg-rose-400 px-3 text-xs font-semibold text-black">
+                            <IconTrash size={13} /> 确认删除
+                          </button>
+                        ) : (
+                          <button type="button" aria-label={`删除技能：${name}`} onClick={() => setConfirmDelete(row.skill.id)}
+                            className="grid h-10 w-10 place-items-center rounded-full bg-white/8 text-rose-200 transition hover:bg-white/12">
+                            <IconTrash size={14} />
+                          </button>
+                        ))}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -85,7 +85,7 @@ export const generationJobs = sqliteTable("generation_jobs", {
     .$defaultFn(() => new Date()),
 });
 
-// Agent creation panel (LibTV-style): a chat session where the user
+// Agent creation panel: a chat session where the user
 // describes an idea / picks a /skill, and a background agent task
 // plans a workflow, creates nodes + edges on the canvas via
 // applyCanvasOps, optionally enqueues generation, and reports back

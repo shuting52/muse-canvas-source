@@ -1,10 +1,10 @@
-// LibTV-style infinite canvas, media-first (v2).
+// Muse画布大王 — infinite AI creation canvas, media-first (v2).
 //
-// Shape follows LibTV's real interaction model: near-black dotted
+// Interaction model: near-black dotted
 // canvas, slim left icon rail, project menu top-left, zoom + minimap
 // bottom-right, media nodes as big preview cards with the title above
-// the card, a script node as an editable storyboard table, and — the
-// soul of LibTV — selecting a node pops a floating generator panel at
+// the card, a script node as an editable storyboard table, and —
+// the core interaction — selecting a node pops a floating generator panel at
 // the bottom center with a large prompt box (@ references, / slash
 // templates), model/aspect/duration/count params and a 生成 button.
 // 生成 runs inside the canvas: it enqueues a generation job on the
@@ -27,6 +27,7 @@ import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
+import { SkillCenter } from "./skillCenter";
 import { VoiceInputButton } from "./voiceInput";
 import { StudioPanel } from "./studioPanel";
 import { HomePage, type CanvasSummary } from "./homePage";
@@ -1801,7 +1802,7 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
 
 /* Timeline strip inside a 视频合成 node: ruler ticks + one block per
    connected clip (poster thumb when the clip has one), widths
-   proportional to clip durations — the LibTV compose-node look. */
+   proportional to clip durations — the compose-node timeline look. */
 function ComposeTimeline({ clips }: { clips: CanvasNode[] }) {
   const videos = clips.filter((c) => c.type === "video" || c.type === "compose");
   const audios = clips.filter((c) => c.type === "audio");
@@ -2233,6 +2234,8 @@ function NodeCard({
   selected,
   highlighted,
   dimmed,
+  hideFloating,
+  connectTarget,
   k,
   renaming,
   toolbar,
@@ -2260,6 +2263,12 @@ function NodeCard({
   selected: boolean;
   highlighted: boolean;
   dimmed: boolean;
+  // A drag (node move / port connect) is in flight: floating layers
+  // on the card (the big +) hide until pointerup.
+  hideFloating: boolean;
+  // A port-drag line is hovering this node: releasing now connects
+  // to it, so the card rings up and its facing port lights.
+  connectTarget: boolean;
   k: number;
   renaming: boolean;
   toolbar: ReactNode;
@@ -2328,8 +2337,10 @@ function NodeCard({
         style={{
           width: dot,
           height: dot,
-          background: selected ? "var(--accent)" : "#26262e",
-          borderColor: selected ? "var(--accent)" : "#55555f",
+          background: selected || connectTarget ? "var(--accent)" : "#26262e",
+          borderColor: selected || connectTarget ? "var(--accent)" : "#55555f",
+          transform: connectTarget ? "scale(1.45)" : undefined,
+          boxShadow: connectTarget ? "0 0 0 6px rgba(34,211,238,0.25)" : undefined,
         }}
       />
     </div>
@@ -2368,12 +2379,15 @@ function NodeCard({
   return (
     <div
       data-node={node.id}
-      className={`absolute ${highlighted ? "node-highlight rounded-2xl" : ""}`}
+      data-connect-target={connectTarget || undefined}
+      className={`absolute ${highlighted || connectTarget ? "rounded-2xl" : ""} ${highlighted ? "node-highlight" : ""}`}
       style={{
         left: node.x,
         top: node.y,
         width: w,
-        zIndex: selected ? 6 : 2,
+        zIndex: selected || connectTarget ? 6 : 2,
+        outline: connectTarget ? `${3 / k}px solid rgba(34,211,238,0.95)` : undefined,
+        outlineOffset: connectTarget ? 5 / k : undefined,
         // Selection focus fade only (upstream/downstream stay bright).
         // 0.38, not near-invisible: at 0.14 the board looked like a
         // dark overlay was stuck over it.
@@ -2384,7 +2398,7 @@ function NodeCard({
       {toolbar}
       {port("in")}
       {port("out")}
-      {selected && (
+      {selected && !hideFloating && (
         <button
           type="button"
           aria-label={`添加下游节点：${node.title}`}
@@ -2413,7 +2427,7 @@ function NodeCard({
         </button>
       )}
 
-      {/* Title above the card, LibTV style. Drag/select handle = title bar (video card clicks play instead). */}
+      {/* Title above the card. Drag/select handle = title bar (video card clicks play instead). */}
       <div className="flex cursor-grab items-center gap-1.5 px-0.5 active:cursor-grabbing" style={{ height: TITLE_H }}>
         <span style={{ color: meta.color }}>
           <Icon size={14} />
@@ -3207,7 +3221,7 @@ function ReviewListModal({
 }
 
 /* ------------------------------------------------------------------ */
-/* Floating generator panel — LibTV's soul                             */
+/* Floating generator panel — the core interaction                    */
 /* ------------------------------------------------------------------ */
 
 function Seg<T extends string | number>({
@@ -3890,7 +3904,13 @@ function CanvasWorkspace({
   const [savedAt, setSavedAt] = useState("");
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [spaceDown, setSpaceDown] = useState(false);
-  const [connecting, setConnecting] = useState<{ nodeId: string; side: "in" | "out"; x: number; y: number } | null>(null);
+  const [connecting, setConnecting] = useState<{ nodeId: string; side: "in" | "out"; x: number; y: number; targetId: string | null } | null>(null);
+  // True for the whole node-drag / port-connect gesture (pointerdown
+  // → pointerup). While it is on, every floating layer that would
+  // cover the canvas — bottom generator, node toolbar, the big +,
+  // batch bar, edge toolbar — stays hidden, and only pops back when
+  // the drag ends (user request 2026-12-18: 拖完再弹下面的内容).
+  const [dragActive, setDragActive] = useState(false);
   const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
   const [createMenu, setCreateMenu] = useState<{ x: number; y: number; worldX: number; worldY: number } | null>(null);
@@ -3924,6 +3944,8 @@ function CanvasWorkspace({
   // state + items with an Agent copy/publish task in flight.
   const [publishQueue, setPublishQueue] = useState<PublishItem[]>([]);
   const [publishOpen, setPublishOpen] = useState(initialPublishOpen ?? false);
+  // Skill 中心 (built-in + custom skills, one-click run to Agent).
+  const [skillCenterOpen, setSkillCenterOpen] = useState(false);
   const [publishBusyIds, setPublishBusyIds] = useState<string[]>([]);
   // 视频额度可视化： usage stats from generation_jobs (all canvases),
   // refreshed on open and whenever a generation finishes/fails.
@@ -3935,7 +3957,7 @@ function CanvasWorkspace({
   // off = lines faded back. Remembered per device.
   const [edgesVisible, setEdgesVisible] = useState<boolean>(() => {
     try {
-      return localStorage.getItem("libtv-edges-visible") !== "0";
+      return localStorage.getItem("muse-canvas-edges-visible") !== "0";
     } catch {
       return true;
     }
@@ -4150,7 +4172,7 @@ function CanvasWorkspace({
 
   useEffect(() => {
     try {
-      localStorage.setItem("libtv-edges-visible", edgesVisible ? "1" : "0");
+      localStorage.setItem("muse-canvas-edges-visible", edgesVisible ? "1" : "0");
     } catch {
       /* ignore */
     }
@@ -4283,9 +4305,9 @@ function CanvasWorkspace({
     const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
     try {
       const raw =
-        localStorage.getItem(`libtv-viewport-${canvasId}-${bucket}`) ??
+        localStorage.getItem(`muse-canvas-viewport-${canvasId}-${bucket}`) ??
         (canvasId === "legacy-main"
-          ? localStorage.getItem(`libtv-viewport-${bucket}`)
+          ? localStorage.getItem(`muse-canvas-viewport-${bucket}`)
           : null);
       if (raw) {
         const saved = JSON.parse(raw) as Viewport;
@@ -4330,7 +4352,7 @@ function CanvasWorkspace({
     const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(`libtv-viewport-${canvasId}-${bucket}`, JSON.stringify(viewport));
+        localStorage.setItem(`muse-canvas-viewport-${canvasId}-${bucket}`, JSON.stringify(viewport));
       } catch {
         /* ignore */
       }
@@ -6843,16 +6865,31 @@ function CanvasWorkspace({
         showToast("只能拖图片 / 视频 / 音频文件进来");
         return;
       }
+      // Grid, not a 48px-offset stack: multi-selecting素材 used to
+      // bury every node under the next one. Center the grid on the
+      // drop / view-center point.
+      const cols = Math.min(4, Math.ceil(Math.sqrt(media.length)));
+      const rows = Math.ceil(media.length / cols);
+      const cellW = 380;
+      const cellH = 300;
       const newNodes: CanvasNode[] = [];
       media.forEach((file, i) => {
         const type: NodeType = file.type.startsWith("image") ? "image" : file.type.startsWith("video") ? "video" : "audio";
+        const col = i % cols;
+        const row = Math.floor(i / cols);
         newNodes.push(
-          blankNode(type, worldX - 160 + i * 48, worldY - 110 + i * 48, {
-            title: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || TYPE_META[type].defaultTitle,
-          }),
+          blankNode(
+            type,
+            worldX - (cols * cellW) / 2 + col * cellW + 20,
+            worldY - (rows * cellH) / 2 + row * cellH + 20,
+            {
+              title: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || TYPE_META[type].defaultTitle,
+            },
+          ),
         );
       });
       addNodes(newNodes, []);
+      showToast(`已添加 ${newNodes.length} 个素材节点，正在存进空间…`);
       newNodes.forEach((node, i) => {
         const file = media[i];
         if (file) void attachFile(node.id, file);
@@ -6866,7 +6903,7 @@ function CanvasWorkspace({
   const exportJson = useCallback(() => {
     const s = stateRef.current;
     const payload = JSON.stringify(
-      { app: "libtv-canvas", version: 2, exportedAt: new Date().toISOString(), title: s.title, nodes: s.nodes, edges: s.edges, groups: s.groups },
+      { app: "muse-canvas", version: 2, exportedAt: new Date().toISOString(), title: s.title, nodes: s.nodes, edges: s.edges, groups: s.groups },
       null,
       2,
     );
@@ -6916,6 +6953,34 @@ function CanvasWorkspace({
     return { x: (relX - vp.x) / vp.k, y: (relY - vp.y) / vp.k, relX, relY };
   }, []);
 
+  // Which node a port-drag would connect to if released at this
+  // screen point: dropping anywhere on the target node's body
+  // counts (not just its port dot), and so does landing within
+  // 56px of the facing port. The same test drives the hover ring
+  // during the drag and the drop itself, so what lights up is
+  // exactly what connects.
+  const connectTargetAt = (relX: number, relY: number, sourceId: string, side: "in" | "out"): string | null => {
+    const s = stateRef.current;
+    const vp = s.viewport;
+    let best: { id: string; score: number } | null = null;
+    for (const node of s.nodes) {
+      if (node.id === sourceId) continue;
+      const left = node.x * vp.k + vp.x;
+      const top = node.y * vp.k + vp.y;
+      const w = nodeW(node) * vp.k;
+      const h = nodeHeight(node) * vp.k;
+      const portScreenX = side === "out" ? left : left + w;
+      const portScreenY = top + portY(node) * vp.k;
+      const portDist = Math.hypot(portScreenX - relX, portScreenY - relY);
+      const inside =
+        relX >= left - 6 && relX <= left + w + 6 && relY >= top - 6 && relY <= top + h + 6;
+      if (!inside && portDist >= 56) continue;
+      const score = inside ? portDist - 10000 : portDist;
+      if (!best || score < best.score) best = { id: node.id, score };
+    }
+    return best?.id ?? null;
+  };
+
   const closeMenus = useCallback(() => {
     setContextMenu(null);
     setCreateMenu(null);
@@ -6953,6 +7018,10 @@ function CanvasWorkspace({
       longPressRef.current = null;
       gestureRef.current = null;
       pointersRef.current.clear();
+      // The press turned into a menu, not a drag: floating layers
+      // come back alongside it instead of staying hidden.
+      setDragActive(false);
+      setConnecting(null);
       try {
         navigator.vibrate?.(12);
       } catch {
@@ -7042,7 +7111,8 @@ function CanvasWorkspace({
       const nodeId = portEl.dataset.nodeId;
       const world = toWorld(e.clientX, e.clientY);
       gestureRef.current = { kind: "connect", pointerId: e.pointerId, nodeId, side, seq: ++connectSeqRef.current };
-      setConnecting({ nodeId, side, x: world.x, y: world.y });
+      setDragActive(true);
+      setConnecting({ nodeId, side, x: world.x, y: world.y, targetId: connectTargetAt(world.relX, world.relY, nodeId, side) });
       setSelectedIds([nodeId]);
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
@@ -7059,6 +7129,7 @@ function CanvasWorkspace({
       const groupId = groupTitleEl.dataset.groupTitle;
       const memberIds = s.nodes.filter((n) => n.groupId === groupId).map((n) => n.id);
       capture();
+      setDragActive(true);
       setSelectedGroupId(groupId);
       setSelectedIds(memberIds);
       setSelectedEdgeId(null);
@@ -7094,6 +7165,9 @@ function CanvasWorkspace({
         return;
       }
       capture();
+      // Hide the generator/toolbar from the first pixel of the
+      // drag; they pop back on pointerup, not while dragging.
+      setDragActive(true);
       armLongPress(e, nodeId);
       const world = toWorld(e.clientX, e.clientY);
       gestureRef.current = {
@@ -7103,6 +7177,17 @@ function CanvasWorkspace({
         startWorld: world,
         orig: new Map(s.nodes.filter((n) => dragIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }])),
       };
+      return;
+    }
+
+    // Interactive elements that live inside the surface but outside
+    // any node （起始卡按钮、组标题按钮/输入框） must keep their own
+    // click: capturing the pointer on the surface here retargets
+    // pointerup/click to the surface, so the button never fires —
+    // that is why 「从素材开始」 (and every other start card) looked
+    // dead. Let the press through untouched.
+    if (interactive) {
+      pointers.delete(e.pointerId);
       return;
     }
 
@@ -7162,7 +7247,13 @@ function CanvasWorkspace({
       );
     } else if (gesture.kind === "connect") {
       const world = toWorld(e.clientX, e.clientY);
-      setConnecting({ nodeId: gesture.nodeId, side: gesture.side, x: world.x, y: world.y });
+      setConnecting({
+        nodeId: gesture.nodeId,
+        side: gesture.side,
+        x: world.x,
+        y: world.y,
+        targetId: connectTargetAt(world.relX, world.relY, gesture.nodeId, gesture.side),
+      });
     } else if (gesture.kind === "marquee") {
       const rect = surfaceRef.current?.getBoundingClientRect();
       setMarquee({ x1: gesture.startX, y1: gesture.startY, x2: e.clientX - (rect?.left ?? 0), y2: e.clientY - (rect?.top ?? 0) });
@@ -7173,13 +7264,23 @@ function CanvasWorkspace({
     cancelLongPress();
     pointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
-    if (!gesture) return;
+    if (!gesture) {
+      if (pointersRef.current.size === 0) setDragActive(false);
+      return;
+    }
     if (gesture.kind === "pinch") {
-      if (pointersRef.current.size < 2) gestureRef.current = null;
+      if (pointersRef.current.size < 2) {
+        gestureRef.current = null;
+        setDragActive(false);
+      }
       return;
     }
     if (gesture.pointerId !== e.pointerId) return;
     gestureRef.current = null;
+    // Drag finished: the generator/toolbar may pop back now (the
+    // connect branch below may still replace them with the
+    // 添加下游节点 menu or the new edge's toolbar).
+    setDragActive(false);
     const s = stateRef.current;
 
     if (gesture.kind === "pan" && gesture.background && !gesture.moved) {
@@ -7229,18 +7330,12 @@ function CanvasWorkspace({
       const rect = surfaceRef.current?.getBoundingClientRect();
       const relX = e.clientX - (rect?.left ?? 0);
       const relY = e.clientY - (rect?.top ?? 0);
-      let best: { id: string; dist: number } | null = null;
-      for (const node of s.nodes) {
-        if (node.id === gesture.nodeId) continue;
-        const portWorldX = gesture.side === "out" ? node.x : node.x + nodeW(node);
-        const portScreenX = portWorldX * s.viewport.k + s.viewport.x;
-        const portScreenY = (node.y + portY(node)) * s.viewport.k + s.viewport.y;
-        const dist = Math.hypot(portScreenX - relX, portScreenY - relY);
-        if (dist < 48 && (!best || dist < best.dist)) best = { id: node.id, dist };
-      }
-      if (best) {
-        const from = gesture.side === "out" ? gesture.nodeId : best.id;
-        const to = gesture.side === "out" ? best.id : gesture.nodeId;
+      // Same hit test as the hover ring: anywhere on the target
+      // node's body (or near its facing port) connects on release.
+      const targetId = connectTargetAt(relX, relY, gesture.nodeId, gesture.side);
+      if (targetId) {
+        const from = gesture.side === "out" ? gesture.nodeId : targetId;
+        const to = gesture.side === "out" ? targetId : gesture.nodeId;
         if (s.edges.some((edge) => edge.from === from && edge.to === to)) {
           showToast("这两个节点已经连上了");
         } else {
@@ -7252,7 +7347,7 @@ function CanvasWorkspace({
           showToast("已连接：上游输出 → 下游输入");
         }
       } else {
-        // Dropped on blank (or just tapped the port): LibTV-style
+        // Dropped on blank (or just tapped the port): open the
         // 添加下游节点 menu at the drop point.
         const world = toWorld(e.clientX, e.clientY);
         const { w, h } = stateRef.current.size;
@@ -7275,13 +7370,20 @@ function CanvasWorkspace({
     cancelLongPress();
     pointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
-    if (!gesture) return;
+    if (!gesture) {
+      if (pointersRef.current.size === 0) setDragActive(false);
+      return;
+    }
     if (gesture.kind === "pinch") {
-      if (pointersRef.current.size < 2) gestureRef.current = null;
+      if (pointersRef.current.size < 2) {
+        gestureRef.current = null;
+        setDragActive(false);
+      }
       return;
     }
     if (gesture.pointerId !== e.pointerId) return;
     gestureRef.current = null;
+    setDragActive(false);
     setConnecting(null);
     setMarquee(null);
   };
@@ -7757,6 +7859,8 @@ function CanvasWorkspace({
   );
 
   const nodeToolbar = (node: CanvasNode) => {
+    // Hidden for the whole drag; pops back on pointerup.
+    if (dragActive) return null;
     if (!selectedIds.includes(node.id)) return null;
     const multi = selectedIds.length > 1;
     if (multi && selectedIds[0] !== node.id) return null;
@@ -7916,7 +8020,7 @@ function CanvasWorkspace({
     );
   }
 
-  // Left icon rail, LibTV order: node types first, then character /
+  // Left icon rail: node types first, then character /
   // skills / assets / workflow / files / upload. Every icon acts.
   const railBtn = (label: string, icon: ReactNode, onClick: () => void, active = false) => (
     <button
@@ -8157,10 +8261,25 @@ function CanvasWorkspace({
                   if (!node) return null;
                   const px = connecting.side === "out" ? node.x + nodeW(node) : node.x;
                   const py = node.y + portY(node);
-                  const d = connecting.side === "out" ? edgePath(px, py, connecting.x, connecting.y) : edgePath(connecting.x, connecting.y, px, py);
+                  // Hovering a target node: the line end snaps to
+                  // its facing port, so the connection reads as
+                  // already made before the finger lifts.
+                  const target = connecting.targetId ? nodeById.get(connecting.targetId) : undefined;
+                  const tx = target
+                    ? connecting.side === "out"
+                      ? target.x
+                      : target.x + nodeW(target)
+                    : connecting.x;
+                  const ty = target ? target.y + portY(target) : connecting.y;
+                  const d = connecting.side === "out" ? edgePath(px, py, tx, ty) : edgePath(tx, ty, px, py);
                   return (
-                    <path d={d} fill="none" stroke="#22d3ee" strokeWidth={2.4 / k}
-                      strokeDasharray={`${7 / k} ${6 / k}`} style={{ pointerEvents: "none" }} />
+                    <g style={{ pointerEvents: "none" }}>
+                      <path d={d} fill="none" stroke="#22d3ee"
+                        strokeWidth={(target ? 3.4 : 2.4) / k}
+                        strokeDasharray={target ? undefined : `${7 / k} ${6 / k}`}
+                        strokeLinecap="round" />
+                      <circle cx={tx} cy={ty} r={(target ? 6 : 4) / k} fill="#22d3ee" />
+                    </g>
                   );
                 })()}
             </svg>
@@ -8172,6 +8291,8 @@ function CanvasWorkspace({
                 selected={selectedIds.includes(node.id)}
                 highlighted={node.id === highlightId}
                 dimmed={edgeFocus.active && !edgeFocus.related.has(node.id)}
+                hideFloating={dragActive}
+                connectTarget={connecting?.targetId === node.id}
                 k={k}
                 renaming={renamingId === node.id}
                 toolbar={nodeToolbar(node)}
@@ -8233,7 +8354,7 @@ function CanvasWorkspace({
               />
             ))}
 
-            {selectedEdge && selectedEdgeMid && (() => {
+            {!dragActive && selectedEdge && selectedEdgeMid && (() => {
               const fromNode = nodeById.get(selectedEdge.from);
               const toNode = nodeById.get(selectedEdge.to);
               if (!fromNode || !toNode) return null;
@@ -8292,6 +8413,7 @@ function CanvasWorkspace({
                   </p>
                   {nodes.length > 0 && (
                     <button type="button" aria-label="关闭起始卡" onClick={() => setStartCardsOpen(false)}
+                      onPointerDown={(e) => e.stopPropagation()}
                       className="glass-circle absolute right-0 top-0 grid h-10 w-10 place-items-center rounded-full text-[#c9c9d1] hover:text-white">
                       <IconX size={15} />
                     </button>
@@ -8314,7 +8436,10 @@ function CanvasWorkspace({
                       desc: "挑选心仪的模板，自由编辑",
                       icon: <IconTemplate size={26} />,
                       color: "#a78bfa",
-                      action: () => setTemplatePickerOpen(true),
+                      action: () => {
+                        setStartCardsOpen(false);
+                        setTemplatePickerOpen(true);
+                      },
                     },
                     {
                       label: "从角色开始",
@@ -8342,6 +8467,7 @@ function CanvasWorkspace({
                     },
                   ].map((card) => (
                     <button key={card.label} type="button" aria-label={card.label} onClick={card.action}
+                      onPointerDown={(e) => e.stopPropagation()}
                       className={`glass-soft rounded-[28px] border border-white/10 p-5 text-left transition hover:brightness-125 active:scale-[0.99] ${card.label === "从短剧开始" ? "col-span-2 lg:col-span-1" : ""}`}>
                       <span className="grid h-12 w-12 place-items-center rounded-2xl bg-white/5" style={{ color: card.color }}>
                         {card.icon}
@@ -8371,6 +8497,19 @@ function CanvasWorkspace({
           {dragOver && (
             <div className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-3xl border-2 border-dashed border-cyan-300/70 bg-cyan-300/5">
               <p className="rounded-full bg-black/70 px-5 py-2.5 text-sm font-medium">松开，把文件放进画布</p>
+            </div>
+          )}
+
+          {/* Port-drag hint: what releasing right now will do. */}
+          {connecting && (
+            <div className="pointer-events-none absolute left-1/2 top-safe-offset-16 z-30 max-w-[92vw] -translate-x-1/2">
+              <p className="glass truncate rounded-full px-4 py-2 text-[13px] font-medium text-cyan-100">
+                {connecting.targetId
+                  ? `松手连线到「${nodeById.get(connecting.targetId)?.title ?? "目标节点"}」`
+                  : connecting.side === "out"
+                    ? "拖到目标节点上松手连线 · 拖到空白松手添加下游"
+                    : "拖到上游节点上松手连线 · 拖到空白松手添加上游"}
+              </p>
             </div>
           )}
         </div>
@@ -8483,7 +8622,7 @@ function CanvasWorkspace({
           {railBtn("添加生成配置节点", <IconSliders size={18} />, () => addNode("config"))}
           <span className="mx-2 my-1 h-px bg-white/8" />
           {railBtn("从角色开始", <IconCharacter size={18} />, startFromCharacter)}
-          {railBtn("技能", <IconWand size={18} />, () => openAgent({ openSkills: true }), agentOpen)}
+          {railBtn("Skill中心", <IconWand size={18} />, () => setSkillCenterOpen(true), skillCenterOpen)}
           {railPanelBtn("library", "节点库", <IconListManage size={18} />)}
           {railPanelBtn("assets", "资产库", <IconAsset size={18} />)}
           {railPanelBtn("workflow", "工作流", <IconWorkflow size={18} />)}
@@ -8916,8 +9055,8 @@ function CanvasWorkspace({
           </aside>
         )}
 
-        {/* ---- multi-select batch generation ---- */}
-        {selectedIds.length > 1 && (
+        {/* ---- multi-select batch generation (hidden while dragging) ---- */}
+        {selectedIds.length > 1 && !dragActive && (
           <div className="glass absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto"
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
@@ -8946,8 +9085,8 @@ function CanvasWorkspace({
           </div>
         )}
 
-        {/* ---- bottom quick entries (hidden while generator is open) ---- */}
-        {!selectedNode && selectedIds.length <= 1 && (
+        {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
+        {!selectedNode && selectedIds.length <= 1 && !dragActive && (
           <div className="glass no-scrollbar absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center"
             role="toolbar" aria-label="快捷入口">
             {[
@@ -9021,9 +9160,10 @@ function CanvasWorkspace({
         </div>
 
         {/* ---- generator panel (生成配置 node carries its own card controls) ----
-            Hidden while a port drag is in flight and while the
-            添加下游节点 menu is open: the two must never stack. */}
-        {selectedNode && selectedNode.type !== "config" && !connecting && !downstreamMenu && (
+            Hidden for the whole node/connect drag and while the
+            添加下游节点 menu is open; it pops up only after the
+            drag ends (pointerup) with a node still selected. */}
+        {selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
           <GeneratorPanel
             node={selectedNode}
             allNodes={nodes}
@@ -9272,6 +9412,14 @@ function CanvasWorkspace({
                 Agent
                 {agentActive && <span className="text-xs text-cyan-300">运行中…</span>}
               </button>
+              <button type="button" aria-label="打开 Skill 中心" title="Skill 中心：内置技能（含舞蹈复刻）+ 自定义技能，查看步骤、一键运行、导入 Skill"
+                onClick={() => setSkillCenterOpen(true)}
+                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-violet-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
+                <span className="text-violet-300">
+                  <IconWand size={17} />
+                </span>
+                Skill
+              </button>
               <button type="button"
                 aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
                 title="待发布：选平台、生成文案、全自动发布到抖音/快手/小红书/视频号/微博"
@@ -9414,15 +9562,18 @@ function CanvasWorkspace({
           </div>
         )}
 
+        {/* Not display:none — some webviews refuse a programmatic
+            click() on a display:none file input, which reads as
+            「点了没反应」. Keep it rendered but invisible. */}
         <input ref={fileInputRef} type="file" accept="application/json,.json" aria-label="选择要导入的画布 JSON 文件"
-          className="hidden"
+          className="pointer-events-none absolute h-px w-px opacity-0"
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) void importJson(file);
             e.target.value = "";
           }} />
         <input ref={mediaInputRef} type="file" accept="image/*,video/*,audio/*" multiple aria-label="选择要上传的媒体文件"
-          className="hidden"
+          className="pointer-events-none absolute h-px w-px opacity-0"
           onChange={(e) => {
             const files = e.target.files ? Array.from(e.target.files) : [];
             const targetId = uploadTargetRef.current;
@@ -9430,6 +9581,9 @@ function CanvasWorkspace({
               const file = files[0];
               if (file) void attachFile(targetId, file);
             } else if (files.length) {
+              // Picked from 「从素材开始」: close the start cards so
+              // they don't keep covering the new nodes.
+              setStartCardsOpen(false);
               const center = viewCenterWorld();
               dropFiles(files, center.x, center.y);
             }
@@ -9791,6 +9945,16 @@ function CanvasWorkspace({
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
         onStarted={(sessionId) => openAgent({ sessionId })}
+        showToast={showToast}
+      />
+
+      <SkillCenter
+        open={skillCenterOpen}
+        onClose={() => setSkillCenterOpen(false)}
+        onRun={(name, template, prompt) => {
+          setSkillCenterOpen(false);
+          openAgent({ skillRun: { name, template, prompt } });
+        }}
         showToast={showToast}
       />
 
