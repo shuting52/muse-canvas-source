@@ -620,6 +620,9 @@ function referenceRoleOf(node: CanvasNode): string {
     return "character-three-view";
   if (node.studioRole === "scene" || /^场景[-·]/.test(node.title)) return "scene";
   if (node.studioRole === "prop" || /^道具[-·]/.test(node.title)) return "prop";
+  // 工具箱一键入口： 参考图复刻风格的参考图、声音复刻的声音样本。
+  if (/风格参考/.test(node.title) && node.type === "image") return "style-reference";
+  if (/声音样本/.test(node.title) && node.type === "audio") return "voice-sample";
   return "";
 }
 
@@ -629,6 +632,8 @@ const REFERENCE_ROLE_LABEL: Record<string, string> = {
   prop: "道具图（锁道具）",
   "storyboard-frame": "分镜图（本镜首帧/主参考）",
   "reference-video": "参考视频（参考其动作/运镜/节奏/风格生成新视频）",
+  "style-reference": "风格参考图（复刻其画风/配色/光线/构图，主体按提示词换新）",
+  "voice-sample": "声音样本（贴近其音色/语速/语气配音）",
 };
 
 function isCharacterAsset(node: CanvasNode): boolean {
@@ -712,9 +717,11 @@ function mergeReferenceMedia(
           ? 2
           : role === "prop"
             ? 3
-            : role === "reference-video"
+            : role === "style-reference" || role === "voice-sample"
               ? 4
-              : 5;
+              : role === "reference-video"
+                ? 5
+                : 6;
   return [...merged.values()]
     .sort((a, b) => rank(a.role) - rank(b.role))
     .slice(0, 20);
@@ -734,8 +741,11 @@ function generationTaskMessage(job: GenerationJob): string {
       "参考媒体里标了「分镜图（本镜首帧/主参考）」的，必须先下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），作为首帧图真实传给 generate_video 的 image 输入，让视频严格从这张分镜图动起来；标了角色三视图的同样下载后作为身份参考一并传入（工具只收一张图时优先传分镜图，并在提示词里写死三视图的长相/发型/服装/体型）。分镜图参考下载不下来就调用 failGeneration 说明，不要跳过分镜图凭空生成视频。生成失败不要反复重试，最多再试 1 次。" +
       "参考媒体里标了「参考视频」的（参考视频生视频）：必须先把参考视频下载成本地文件（./blobs/ 拼 daemon 空间地址，http(s) 直接 curl -L），用 ffmpeg 按 fps=1 抽 4-8 帧关键帧（ffmpeg -y -i <参考视频> -vf fps=1,scale=480:-2 <临时目录>/ref-%02d.jpg），把关键帧真实传给 generate_video 的 image 输入（工具只收一张时传最能代表动作/构图的那帧，其余帧的动作过程写进提示词），新视频参考它的动作、运镜、节奏和风格生成，但主体/场景按提示词来，不要逐帧复制原视频。参考视频下载不下来就调用 failGeneration 说明，不要假装参考过。",
     audio:
-      `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因，不要拿无关文件凑数。`,
-    text: "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。",
+      `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因，不要拿无关文件凑数。` +
+      "参考媒体里标了「声音样本」的（声音复刻配音）：必须先把样本下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），用 ffprobe/转写工具确认样本的语言、语速和说话内容，并据此判断音色（性别感、年龄感、音高、气息、口音、情绪强度）；生成配音时把这些音色特征写进音频工具的音色/风格参数，尽量贴近样本的音色、语速和语气念提示词里的台词。样本下载不下来就调用 failGeneration 说明，不要在没听过样本的情况下凭空配音冒充复刻。贴近程度受音频工具能力限制，不要在任何回填里声称与样本一模一样。",
+    text:
+      "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。" +
+      "参考媒体里有图片的（尤其是标了「风格参考图」的风格分析）：必须先把图片下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L）并真实查看图片内容，再按提示词要求分析；下载/查看不了就调用 failGeneration 说明，不要只看节点标题编造分析。",
     script:
       "把一句话故事拆成分镜表，通过 completeGeneration 的 shots 回填（每行含 id、no、duration、shot、visual、dialogue；visual 是可直接文生图的画面提示词，dialogue 没有就留空）。不要生成媒体文件。",
     compose:
@@ -762,6 +772,12 @@ function generationTaskMessage(job: GenerationJob): string {
   const hasRefVideo = job.referenceMedia.some(
     (r) => r.role === "reference-video" && r.url,
   );
+  const hasStyleRef = job.referenceMedia.some(
+    (r) => r.role === "style-reference" && r.url,
+  );
+  const hasVoiceSample = job.referenceMedia.some(
+    (r) => r.role === "voice-sample" && r.url,
+  );
   const storyboardLock =
     job.nodeType === "image" && hasThreeView
       ? `分镜图锁定（最高优先级）：这是按角色三视图生成的分镜图。严格保持三视图里同一人物的脸型、五官、发型发色、服装、体型完全一致，只换本镜的动作、表情、机位和场景；场景/道具参考图同理锁定。生成的是单帧电影画面，不是三视图排版、不要把正面/侧面/背面并排画出来。`
@@ -769,7 +785,11 @@ function generationTaskMessage(job: GenerationJob): string {
         ? `分镜锁定（最高优先级）：以分镜图为首帧和构图基准生成本镜视频，人物长相/发型/服装/体型严格对齐角色三视图参考，只让画面按提示词动起来，不要换脸、不要换装、不要偏离分镜图构图。`
         : hasRefVideo
           ? `参考视频锁定（最高优先级）：这是参考视频生视频。先下载参考媒体里标「参考视频」的视频并抽关键帧真实传入生成工具，参考它的动作、运镜、节奏与风格生成新视频；主体与场景按提示词，不要逐帧复制原视频，也不要只看提示词里的节点名就凭空生成。`
-          : "";
+          : hasStyleRef && job.nodeType === "image"
+            ? `风格复刻锁定（最高优先级）：这是参考图复刻风格。先下载参考媒体里标「风格参考图」的图片并作为参考图真实传给 image_gen，复刻它的画风/媒介、配色、光线、构图与质感，但主体、场景和内容严格按提示词换新，不要照抄参考图的原主体。参考图下载不下来就调用 failGeneration 说明，不要凭空生成冒充同风格。`
+            : hasVoiceSample && job.nodeType === "audio"
+              ? `声音复刻锁定（最高优先级）：这是按声音样本配音。先下载参考媒体里标「声音样本」的音频并确认其音色/语速/语气，再生成配音尽量贴近；样本下载不下来就调用 failGeneration 说明，不要凭空配音冒充复刻。`
+              : "";
   return [
     `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
@@ -842,6 +862,7 @@ function timelineMergeTaskMessage(job: GenerationJob): string {
     `2. 如果上面没有已生成的视频片段，直接调用 failGeneration，error 写清「还没有可合成的视频片段，先把已生成的视频节点连到合成节点左侧再合成」，然后结束，不要拿无关视频凑数。`,
     `3. 用 exec 下载每个片段和配音文件到临时目录（curl -L）。某个文件下载失败就 failGeneration 说明哪个片段下不下来，不要跳过它假装拼好。`,
     `4. 用 ffmpeg 拼接：先把各片段统一到相同分辨率/帧率（按画幅 ${job.params.aspect}：9:16→720x1280，16:9→1280x720，1:1→960x960，3:4→960x1280；scale+pad 保持比例不拉伸，fps=24，编码 libx264 + aac、-pix_fmt yuv420p、-crf 23、-maxrate 2500k、-movflags +faststart，让手机能边下边播），再 concat 成整集；有配音轨时把配音混入（amix 或直接替换/叠加，配音为主、片段原声压低或静音），配音比视频短就补静音、长就截断到视频长度。ffmpeg 不可用或拼接报错且修不好，failGeneration 如实说明原因。`,
+    `4.5 选段方案（用户在合成节点里排的顺序/裁剪/转场，写在上面「片段清单」里，行如「片段「标题」(id:…) 裁剪 1.0-5.0s 转场：叠化」）：片段顺序严格按方案来，不要按标题重排；裁剪用 -ss 入点 -to 出点只取该段（出点写「结尾」或超过片段实际时长就取到结尾，入点超过时长就 failGeneration 说明哪段裁剪越界）；转场指该片段与下一片段之间：硬切=直接 concat，叠化=xfade transition=fade、淡入淡出=fadeblack、闪白=fadewhite、左滑=slideleft、右滑=slideright，转场时长 0.5 秒（片段裁剪后不足 1 秒就缩短到其一半），音频同步 acrossfade；xfade 实在拼不出来时退回硬切拼接成片，不要因此让整个合成失败。方案里没提到的片段按原顺序整段硬切接在后面。`,
     `5. 合成文件用 artifact.invoke_action 调用 uploadMedia 上传：{"dataBase64":{"$file":"<合成文件本地路径>"},"mimeType":"video/mp4","filename":"<集名>-整集.mp4"}，拿到 url。再抽封面帧（画布靠封面图秒显成片画面）：ffmpeg -y -ss 0.5 -i <合成文件本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败改 -ss 0；还失败才跳过，不要因此让合成失败），封面图用 uploadMedia 上传（mimeType "image/jpeg"）拿到 posterUrl。最后调用 completeGeneration：{"jobId":"${job.id}","mediaUrl":"<url>","posterUrl":"<封面图 url>"}。`,
     `6. 任何一步失败，调用 failGeneration：{"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
     ``,

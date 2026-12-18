@@ -28,6 +28,11 @@ import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
 import { SkillCenter } from "./skillCenter";
+import {
+  PowerToolsPanel,
+  type PowerAspect,
+  type PowerToolKind,
+} from "./powerTools";
 import { VoiceInputButton } from "./voiceInput";
 import { StudioPanel } from "./studioPanel";
 import {
@@ -59,6 +64,7 @@ IconFolder,
 IconGauge,
 IconTemplate,
 IconAudio,
+IconBolt,
 IconCharacter,
 IconCheck,
 IconChevronDown,
@@ -177,7 +183,7 @@ const TYPE_META: Record<
     color: "#22d3ee",
     icon: IconCompose,
     defaultTitle: "视频合成",
-    placeholder: "合成说明（可不写）：片段顺序、转场、配音/BGM 怎么混…把视频和音频节点连到这个节点左侧，点「合成」拼成一条成片",
+    placeholder: "合成说明（可不写）：配音/BGM 怎么混…片段顺序、裁剪、转场在下方「选段合成」里排，保存后点「合成并导出」拼成片",
     media: true,
     model: "Muse Video",
   },
@@ -333,6 +339,10 @@ function referenceRoleOf(node: CanvasNode): string {
     return "character-three-view";
   if (node.studioRole === "scene" || /^场景[-·]/.test(node.title)) return "scene";
   if (node.studioRole === "prop" || /^道具[-·]/.test(node.title)) return "prop";
+  // 工具箱一键入口 (mirrors the server): style-replica reference
+  // image and voice-clone sample travel with explicit roles.
+  if (/风格参考/.test(node.title) && node.type === "image") return "style-reference";
+  if (/声音样本/.test(node.title) && node.type === "audio") return "voice-sample";
   return "";
 }
 
@@ -345,9 +355,79 @@ function referenceRoleRank(role: string): number {
         ? 2
         : role === "prop"
           ? 3
-          : role === "reference-video"
+          : role === "style-reference" || role === "voice-sample"
             ? 4
-            : 5;
+            : role === "reference-video"
+              ? 5
+              : 6;
+}
+
+/* ------------------------------------------------------------------ */
+/* 选段合成方案 (compose edit plan)                                     */
+/*                                                                    */
+/* The compose node's content carries the user's clip plan as        */
+/* human-readable lines — order, per-clip trim and the transition   */
+/* into the next clip — so it autosaves with the canvas, shows in   */
+/* the prompt box, and rides into the merge job's prompt where the  */
+/* background agent applies it with ffmpeg (trim + xfade). The      */
+/* node id in each line is the authority; titles are for humans.    */
+/* ------------------------------------------------------------------ */
+
+type ClipEdit = {
+  nodeId: string;
+  trimStart: number;
+  // null = 取到片段结尾.
+  trimEnd: number | null;
+  transition: string;
+};
+
+const TRANSITIONS = ["硬切", "叠化", "淡入淡出", "闪白", "左滑", "右滑"] as const;
+
+const EDIT_PLAN_LINE =
+  /^片段「.*?」\(id:([^)]+)\)\s*裁剪\s*([\d.]+)-([\d.]+|结尾)s\s*转场：(\S+)\s*$/;
+
+function parseEditPlan(content: string): ClipEdit[] {
+  const edits: ClipEdit[] = [];
+  for (const line of content.split("\n")) {
+    const match = line.trim().match(EDIT_PLAN_LINE);
+    if (!match) continue;
+    const [, nodeId, startRaw, endRaw, transition] = match;
+    if (!nodeId) continue;
+    edits.push({
+      nodeId,
+      trimStart: Math.max(0, Number(startRaw) || 0),
+      trimEnd: endRaw === "结尾" ? null : Math.max(0, Number(endRaw) || 0),
+      transition: (TRANSITIONS as readonly string[]).includes(transition ?? "")
+        ? (transition as string)
+        : "硬切",
+    });
+  }
+  return edits;
+}
+
+function formatEditPlan(
+  content: string,
+  clips: CanvasNode[],
+  edits: ClipEdit[],
+): string {
+  const byId = new Map(clips.map((c) => [c.id, c]));
+  // Keep the user's own note lines; drop the previous plan block.
+  const noteLines = content
+    .split("\n")
+    .filter((line) => !EDIT_PLAN_LINE.test(line.trim()) && line.trim() !== "【选段合成方案】")
+    .join("\n")
+    .trim();
+  const planLines = edits
+    .filter((edit) => byId.has(edit.nodeId))
+    .map((edit) => {
+      const clip = byId.get(edit.nodeId);
+      const end = edit.trimEnd === null ? "结尾" : edit.trimEnd.toFixed(1);
+      return `片段「${clip?.title ?? edit.nodeId}」(id:${edit.nodeId}) 裁剪 ${edit.trimStart.toFixed(1)}-${end}s 转场：${edit.transition}`;
+    });
+  return [noteLines, "【选段合成方案】", ...planLines]
+    .filter(Boolean)
+    .join("\n")
+    .slice(0, 20000);
 }
 
 // 角色卡-林晚 → 林晚；场景-林家老屋 → 林家老屋 (for matching a shot's
@@ -3424,6 +3504,249 @@ function Seg<T extends string | number>({
   );
 }
 
+/* 选段合成细化 editor inside the compose node's generator panel:
+   reorder the wired clips, trim each clip's in/out points, pick the
+   transition into the next clip, then 合成并导出. The plan is saved
+   into the compose node's content (see formatEditPlan) and the
+   merge job applies it for real with ffmpeg. */
+function EditPlanEditor({
+  node,
+  clips,
+  audios,
+  onPatch,
+  onGenerate,
+  showToast,
+}: {
+  node: CanvasNode;
+  clips: CanvasNode[];
+  audios: CanvasNode[];
+  onPatch: (id: string, patch: Partial<CanvasNode>) => void;
+  onGenerate: (node: CanvasNode) => void;
+  showToast: (msg: string) => void;
+}) {
+  const clipIdsKey = clips.map((c) => c.id).join(",");
+  const [edits, setEdits] = useState<ClipEdit[]>([]);
+  const [dirty, setDirty] = useState(false);
+
+  // (Re)build the editor rows from the saved plan whenever the
+  // compose node or its wired clip set changes. Clips not in the
+  // saved plan append at the end, whole-clip, hard cut.
+  useEffect(() => {
+    const saved = parseEditPlan(node.content);
+    const byId = new Map(clips.map((c) => [c.id, c]));
+    const rows: ClipEdit[] = [];
+    for (const edit of saved) {
+      if (byId.has(edit.nodeId) && !rows.some((r) => r.nodeId === edit.nodeId)) {
+        rows.push(edit);
+      }
+    }
+    for (const clip of clips) {
+      if (!rows.some((r) => r.nodeId === clip.id)) {
+        rows.push({ nodeId: clip.id, trimStart: 0, trimEnd: null, transition: "硬切" });
+      }
+    }
+    setEdits(rows);
+    setDirty(false);
+    // node.content is the saved plan source; re-running on every
+    // keystroke in the prompt box would fight the editor, so key on
+    // the node + clip set only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [node.id, clipIdsKey]);
+
+  if (!clips.length) {
+    return (
+      <div className="mt-2 rounded-2xl border border-dashed border-white/20 px-3.5 py-3 text-xs leading-relaxed text-[var(--dim)]">
+        还没连片段：把视频节点拖线连到这个合成节点左侧，这里就能排顺序、裁剪每段、选转场，再合成导出成片。
+      </div>
+    );
+  }
+
+  const byId = new Map(clips.map((c) => [c.id, c]));
+  const move = (index: number, delta: number) => {
+    const target = index + delta;
+    if (target < 0 || target >= edits.length) return;
+    const next = [...edits];
+    const [row] = next.splice(index, 1);
+    if (!row) return;
+    next.splice(target, 0, row);
+    setEdits(next);
+    setDirty(true);
+  };
+  const patchEdit = (index: number, patch: Partial<ClipEdit>) => {
+    setEdits((list) => list.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+    setDirty(true);
+  };
+  const savePlan = (): string => {
+    const content = formatEditPlan(node.content, clips, edits);
+    onPatch(node.id, { content });
+    setDirty(false);
+    return content;
+  };
+  const readyClips = edits.filter((edit) => byId.get(edit.nodeId)?.mediaUrl).length;
+
+  return (
+    <div className="mt-2 rounded-2xl bg-black/30 px-3 py-2.5" aria-label="选段合成编辑">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-cyan-200">选段合成</span>
+        <span className="text-[11px] text-[var(--dim)]">
+          {edits.length} 个片段（{readyClips} 个已生成）
+          {audios.length ? ` · 配音轨 ${audios.length} 条自动混音` : ""}
+          {dirty ? " · 有未保存的调整" : ""}
+        </span>
+        <span className="flex-1" />
+        <button
+          type="button"
+          aria-label="保存选段方案到合成节点"
+          onClick={() => {
+            savePlan();
+            showToast("选段方案已保存到合成节点，点「合成」就按这个顺序、裁剪和转场拼");
+          }}
+          className="min-h-11 rounded-full bg-white/8 px-3.5 py-1.5 text-xs font-medium transition hover:bg-white/12 sm:min-h-8"
+        >
+          保存方案
+        </button>
+        {node.mediaUrl && !node.mediaUrl.startsWith("blob:") && (
+          <a
+            href={node.mediaUrl}
+            download={`${node.title}.mp4`}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`下载成片 ${node.title}`}
+            className="flex min-h-11 items-center gap-1 rounded-full bg-emerald-300 px-3.5 py-1.5 text-xs font-semibold text-[#04121d] transition hover:brightness-110 sm:min-h-8"
+          >
+            <IconDownload size={13} /> 下载成片
+          </a>
+        )}
+        <button
+          type="button"
+          aria-label="按选段方案合成并导出成片"
+          disabled={node.status === "generating"}
+          onClick={() => {
+            if (!readyClips) {
+              showToast("连入的片段还没生成好，先把片段生成出来再合成");
+              return;
+            }
+            const content = savePlan();
+            showToast("按选段方案合成中：顺序、裁剪、转场都照方案拼，好了填回这个节点可下载");
+            // Let the saved plan land in state before the generate
+            // request is assembled from it.
+            window.setTimeout(() => onGenerate({ ...node, content }), 90);
+          }}
+          className="min-h-11 rounded-full bg-cyan-300 px-3.5 py-1.5 text-xs font-semibold text-[#04121d] transition hover:brightness-110 disabled:cursor-wait disabled:opacity-60 sm:min-h-8"
+        >
+          {node.status === "generating" ? "合成中…" : "合成并导出"}
+        </button>
+      </div>
+      <ol className="mt-2 flex flex-col gap-1.5">
+        {edits.map((edit, index) => {
+          const clip = byId.get(edit.nodeId);
+          if (!clip) return null;
+          return (
+            <li
+              key={edit.nodeId}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl bg-white/5 px-2.5 py-2"
+            >
+              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-cyan-400/20 text-xs font-bold text-cyan-200">
+                {index + 1}
+              </span>
+              {(clip.posterUrl || clip.thumbUrl) && (
+                <img
+                  src={clip.posterUrl || clip.thumbUrl}
+                  alt=""
+                  className="h-9 w-7 shrink-0 rounded-md object-cover"
+                  loading="lazy"
+                />
+              )}
+              <span className="min-w-0 flex-1 basis-28">
+                <span className="block truncate text-[13px] font-medium">{clip.title}</span>
+                <span className="block text-[11px] text-[var(--dim)]">
+                  {clip.mediaUrl ? "已生成" : "待生成"}
+                </span>
+              </span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label={`片段 ${clip.title} 上移`}
+                  disabled={index === 0}
+                  onClick={() => move(index, -1)}
+                  className="grid h-11 w-9 place-items-center rounded-full bg-white/6 text-sm transition hover:bg-white/12 disabled:opacity-35 sm:h-8"
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  aria-label={`片段 ${clip.title} 下移`}
+                  disabled={index === edits.length - 1}
+                  onClick={() => move(index, 1)}
+                  className="grid h-11 w-9 place-items-center rounded-full bg-white/6 text-sm transition hover:bg-white/12 disabled:opacity-35 sm:h-8"
+                >
+                  ↓
+                </button>
+              </span>
+              <label className="flex items-center gap-1 text-[11px] text-[var(--dim)]">
+                入点
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  aria-label={`片段 ${clip.title} 裁剪入点（秒）`}
+                  value={edit.trimStart}
+                  onChange={(e) =>
+                    patchEdit(index, { trimStart: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  className="min-h-11 w-16 rounded-full border border-white/10 bg-black/40 px-2 py-1 text-center text-xs text-[var(--text)] outline-none focus:border-cyan-300/40 sm:min-h-8"
+                />
+                秒
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-[var(--dim)]">
+                出点
+                <input
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  aria-label={`片段 ${clip.title} 裁剪出点（秒，空为结尾）`}
+                  value={edit.trimEnd === null ? "" : edit.trimEnd}
+                  placeholder="结尾"
+                  onChange={(e) =>
+                    patchEdit(index, {
+                      trimEnd:
+                        e.target.value === ""
+                          ? null
+                          : Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="min-h-11 w-16 rounded-full border border-white/10 bg-black/40 px-2 py-1 text-center text-xs text-[var(--text)] outline-none placeholder:text-[var(--dim)]/70 focus:border-cyan-300/40 sm:min-h-8"
+                />
+                秒
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-[var(--dim)]">
+                转场
+                <select
+                  aria-label={`片段 ${clip.title} 到下一段的转场`}
+                  value={edit.transition}
+                  disabled={index === edits.length - 1}
+                  onChange={(e) => patchEdit(index, { transition: e.target.value })}
+                  className="min-h-11 rounded-full border border-white/10 bg-black/40 px-2 py-1 text-xs text-[var(--text)] outline-none disabled:opacity-40 sm:min-h-8"
+                >
+                  {TRANSITIONS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
+        转场指这一段到下一段之间（叠化/淡入淡出/闪白/滑动约 0.5
+        秒）；裁剪入点/出点按秒填，出点留空取到结尾。方案保存在合成节点里，合成时照方案拼。
+      </p>
+    </div>
+  );
+}
+
 function GeneratorPanel({
   node,
   allNodes,
@@ -3606,26 +3929,31 @@ function GeneratorPanel({
           </div>
 
           {node.type === "compose" && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="已连入的片段">
-              {upstream.filter((u) => u.type === "video" || u.type === "compose" || u.type === "audio").length === 0 ? (
-                <span className="rounded-full border border-dashed border-white/20 px-3 py-2 text-xs text-[var(--dim)]">
-                  还没连片段：把视频 / 音频节点拖线连到这个节点左侧
-                </span>
-              ) : (
-                upstream
-                  .filter((u) => u.type === "video" || u.type === "compose" || u.type === "audio")
-                  .map((u, i) => (
-                    <span
-                      key={u.id}
-                      className="flex items-center gap-1.5 rounded-full bg-white/8 px-3 py-2 text-xs text-[#dbeafe]"
-                    >
-                      <span className="font-semibold text-cyan-300">{i + 1}</span>
-                      <span className="max-w-28 truncate">{u.title}</span>
-                      {!u.mediaUrl && <span className="text-amber-300">待生成</span>}
-                    </span>
-                  ))
-              )}
-            </div>
+            <EditPlanEditor
+              node={node}
+              clips={(() => {
+                // Default row order mirrors buildGenerationRequest:
+                // saved plan first, then sequence order, then title.
+                const planOrder = new Map(
+                  parseEditPlan(node.content).map((edit, i) => [edit.nodeId, i]),
+                );
+                const seq = upstream.find((u) => u.type === "sequence");
+                const seqOrder = new Map((seq?.sequenceIds ?? []).map((id, i) => [id, i]));
+                return upstream
+                  .filter((u) => u.type === "video" || u.type === "compose")
+                  .sort((a, b) =>
+                    planOrder.has(a.id) || planOrder.has(b.id)
+                      ? (planOrder.get(a.id) ?? 999) - (planOrder.get(b.id) ?? 999)
+                      : seqOrder.has(a.id) || seqOrder.has(b.id)
+                        ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
+                        : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
+                  );
+              })()}
+              audios={upstream.filter((u) => u.type === "audio")}
+              onPatch={onPatch}
+              onGenerate={onGenerate}
+              showToast={showToast}
+            />
           )}
 
           {meta.media && node.type !== "compose" && (
@@ -3911,7 +4239,17 @@ function sanitizeImport(raw: unknown): {
   templates: Template[];
 } | null {
   if (!raw || typeof raw !== "object") return null;
-  const data = raw as Record<string, unknown>;
+  let data = raw as Record<string, unknown>;
+  // 工具箱数据包 wraps the document under `canvas`; unwrap it so a
+  // backup package restores through the same 导入 JSON path.
+  if (
+    !Array.isArray(data.nodes) &&
+    data.canvas &&
+    typeof data.canvas === "object" &&
+    Array.isArray((data.canvas as Record<string, unknown>).nodes)
+  ) {
+    data = data.canvas as Record<string, unknown>;
+  }
   if (!Array.isArray(data.nodes)) return null;
   const types = Object.keys(TYPE_META) as NodeType[];
   const statuses = Object.keys(STATUS_META) as NodeStatus[];
@@ -4122,6 +4460,10 @@ export function CanvasWorkspace({
   const [publishOpen, setPublishOpen] = useState(initialPublishOpen ?? false);
   // Skill 中心 (built-in + custom skills, one-click run to Agent).
   const [skillCenterOpen, setSkillCenterOpen] = useState(false);
+  // 工具箱： 风格复刻 / 声音复刻 / 语音转写 / 本地部署 one-click
+  // entry points (powerTools.tsx), wired to the real generation
+  // and transcription queues below.
+  const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
   // 四视图： canvas / list / grid / tree over the same nodes+edges.
   const [viewMode, setViewMode] = useState<ViewMode>("canvas");
   // 灵感库 (categorized flow cards, one-click apply).
@@ -5491,22 +5833,36 @@ export function CanvasWorkspace({
       // concatenates referenceMedia in exactly this order.
       const isTimeline = node.studioRole === "timeline" || node.type === "compose";
       if (isTimeline) {
-        // 序列 order wins over title order when a sequence node
-        // feeds this compose node （入时间线 shape).
+        // 选段方案 order wins first (the user's explicit clip plan
+        // in this node's content), then 序列 order, then title.
+        const plan = parseEditPlan(node.content);
+        const planOrder = new Map(plan.map((edit, i) => [edit.nodeId, i]));
+        const planById = new Map(plan.map((edit) => [edit.nodeId, edit]));
         const seqUpstream = upstream.find((n) => n.type === "sequence");
         const seqOrder = new Map((seqUpstream?.sequenceIds ?? []).map((id, i) => [id, i]));
         const clips = upstream
           .filter((n) => n.type === "video" || n.type === "compose")
           .sort((a, b) =>
-            seqOrder.has(a.id) || seqOrder.has(b.id)
-              ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
-              : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
+            planOrder.has(a.id) || planOrder.has(b.id)
+              ? (planOrder.get(a.id) ?? 999) - (planOrder.get(b.id) ?? 999)
+              : seqOrder.has(a.id) || seqOrder.has(b.id)
+                ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
+                : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
           );
         const dubs = upstream.filter((n) => n.type === "audio");
         lines.push(``, `一键合成：按下面顺序拼接已生成的镜头片段${dubs.length ? "，并混入配音轨" : ""}，拼成整集视频。`);
-        clips.forEach((clip, i) => {
+        if (plan.length) {
           lines.push(
-            `${i + 1}. ${clip.title}${clip.mediaUrl && !clip.mediaUrl.startsWith("blob:") ? `（媒体：${clip.mediaUrl}）` : "（还没生成）"}`,
+            `选段方案（顺序/裁剪/转场严格照此执行，转场指该片段到下一片段之间）：`,
+          );
+        }
+        clips.forEach((clip, i) => {
+          const edit = planById.get(clip.id);
+          const editText = edit
+            ? ` 裁剪 ${edit.trimStart.toFixed(1)}-${edit.trimEnd === null ? "结尾" : `${edit.trimEnd.toFixed(1)}`}s 转场：${edit.transition}`
+            : "";
+          lines.push(
+            `${i + 1}. 片段「${clip.title}」(id:${clip.id})${editText}${clip.mediaUrl && !clip.mediaUrl.startsWith("blob:") ? `（媒体：${clip.mediaUrl}）` : "（还没生成）"}`,
           );
         });
         for (const dub of dubs) {
@@ -5582,6 +5938,26 @@ export function CanvasWorkspace({
         lines.push(
           ``,
           `参考视频锁定：参考媒体里的「${refVideoTitles}」是用户设定的参考视频（role=reference-video，带真实媒体链接）。生成时必须下载它并抽关键帧真实传入，参考其动作、运镜、节奏与风格生成新视频；主体与场景按提示词，不要逐帧复制原视频。`,
+        );
+      }
+      const styleRefTitles = referenceMedia
+        .filter((r) => r.role === "style-reference")
+        .map((r) => r.title)
+        .join("、");
+      if (styleRefTitles) {
+        lines.push(
+          ``,
+          `风格复刻锁定：参考媒体里的「${styleRefTitles}」是风格参考图（role=style-reference，带真实媒体链接）。生成时必须下载它并作为参考图真实传入，复刻其画风/媒介、配色、光线、构图与质感；主体、场景和内容按提示词换新，不要照抄参考图的原主体。`,
+        );
+      }
+      const voiceSampleTitles = referenceMedia
+        .filter((r) => r.role === "voice-sample")
+        .map((r) => r.title)
+        .join("、");
+      if (voiceSampleTitles) {
+        lines.push(
+          ``,
+          `声音复刻锁定：参考媒体里的「${voiceSampleTitles}」是声音样本（role=voice-sample，带真实媒体链接）。生成配音前必须下载样本并确认其音色、语速和语气，生成时尽量贴近样本念台词；没听过样本不要凭空配音冒充复刻。`,
         );
       }
       return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
@@ -7494,6 +7870,302 @@ export function CanvasWorkspace({
     a.click();
     URL.revokeObjectURL(url);
     showToast("已导出 JSON");
+  }, [showToast]);
+
+  /* ---------- 工具箱： 风格复刻 / 声音复刻 / 语音转写 / 本地部署 ---------- */
+
+  // Upload a picked file into space blob storage (with a thumbnail
+  // for images) and return its real URL — the same storage every
+  // canvas media node uses, so generation references resolve.
+  const uploadToSpace = useCallback(async (file: File) => {
+    if (file.size > 18 * 1024 * 1024) {
+      throw new Error(`「${file.name}」超过 18MB，存不进空间，换个小一点的文件。`);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const thumbPromise = file.type.startsWith("image/")
+        ? extractThumbJpeg(objectUrl, 15000).catch(() => null)
+        : Promise.resolve(null);
+      const { dataBase64, mimeType } = await fileToBase64(file);
+      const res = await api.uploadMedia({ dataBase64, mimeType, filename: file.name });
+      let thumbUrl = "";
+      const thumbBlob = await thumbPromise;
+      if (thumbBlob) {
+        try {
+          const thumbRes = await api.uploadMedia({
+            dataBase64: await blobToBase64(thumbBlob),
+            mimeType: "image/jpeg",
+            filename: "thumb.jpg",
+          });
+          thumbUrl = thumbRes.url;
+        } catch {
+          thumbUrl = ""; // backfill will make it later
+        }
+      }
+      return { url: res.url, thumbUrl };
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }, []);
+
+  // Blank space for a new tool chain: right of existing content so
+  // it never lands on top of the user's nodes.
+  const toolChainOrigin = useCallback(() => {
+    const st = stateRef.current;
+    if (!st.nodes.length) {
+      const center = viewCenterWorld();
+      return { x: center.x - 560, y: center.y - 220 };
+    }
+    return {
+      x: Math.max(...st.nodes.map((n) => n.x + nodeW(n))) + 180,
+      y: Math.min(...st.nodes.map((n) => n.y)),
+    };
+  }, [viewCenterWorld]);
+
+  // One permission confirm for a whole one-click chain (style
+  // replica enqueues two generations; the user confirms once).
+  const withGenerateGate = useCallback(
+    (count: number, title: string, desc: string, run: () => Promise<void>) => {
+      if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
+        return new Promise<void>((resolve, reject) => {
+          askConfirm(title, desc, "确认开始", () => {
+            gateBypassRef.current += count;
+            run().then(resolve, reject);
+          });
+        });
+      }
+      return run();
+    },
+    [askConfirm],
+  );
+
+  const runStyleReplica = useCallback(
+    async (file: File, subject: string, aspect: PowerAspect) => {
+      const { url, thumbUrl } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const refNode = blankNode("image", origin.x, origin.y, {
+        title: `风格参考图·${stamp}`,
+        content: "用户上传的风格参考图：复刻它的画风、配色、光线、构图与质感，主体按同风格生成节点换新。",
+        mediaUrl: url,
+        thumbUrl,
+        status: "done",
+        aspect,
+        asset: true,
+      });
+      const analysisNode = blankNode("text", origin.x + nodeW(refNode) + 130, origin.y, {
+        title: `风格分析·${stamp}`,
+        content: [
+          `分析上游 @${refNode.title} 这张参考图的风格，写成可直接复用的风格说明，分节写清：`,
+          "①画风与媒介（写实/插画/3D/水墨等，笔触与质感）②配色（主色、辅色、饱和度与冷暖）③光线与氛围（光源方向、明暗、时间感）④构图与镜头（景别、视角、留白）⑤可复用提示词（一句能直接拼进生图提示词的风格句）。",
+          "必须真实查看参考图再写，不要只看标题编造。",
+        ].join("\n"),
+      });
+      const targetNode = blankNode(
+        "image",
+        origin.x + nodeW(refNode) + 130 + nodeW(analysisNode) + 130,
+        origin.y,
+        {
+          title: `同风格生成·${stamp}`,
+          content: `${subject}\n风格严格复刻 @${refNode.title} 的画风、配色、光线、构图与质感，只换主体与内容，不要照抄参考图的原主体。`,
+          aspect,
+        },
+      );
+      addNodes(
+        [refNode, analysisNode, targetNode],
+        [
+          { id: uid(), from: refNode.id, to: analysisNode.id },
+          { id: uid(), from: refNode.id, to: targetNode.id },
+          { id: uid(), from: analysisNode.id, to: targetNode.id },
+        ],
+        false,
+      );
+      setSelectedIds([targetNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(targetNode), 80);
+      await withGenerateGate(
+        2,
+        "生成前确认",
+        "将开始风格复刻：先分析参考图风格，再生成同风格图片（2 个生成任务）。确认开始？",
+        async () => {
+          await handleGenerate(analysisNode, [refNode]);
+          await handleGenerate(targetNode, [refNode, analysisNode]);
+        },
+      );
+      showToast("风格复刻已开始：风格分析与同风格图生成好会自动填回节点");
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
+
+  const runVoiceClone = useCallback(
+    async (file: File, lines: string, voiceDesc: string) => {
+      const { url } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const sampleNode = blankNode("audio", origin.x, origin.y, {
+        title: `声音样本·${stamp}`,
+        content: "用户上传的声音样本：配音时贴近它的音色、语速和语气。",
+        mediaUrl: url,
+        status: "done",
+        asset: true,
+      });
+      const dubNode = blankNode("audio", origin.x + nodeW(sampleNode) + 130, origin.y, {
+        title: `声音复刻配音·${stamp}`,
+        content: [
+          `台词：${lines}`,
+          `音色要求：贴近 @${sampleNode.title} 样本的音色、语速和语气念出台词${voiceDesc ? `；补充：${voiceDesc}` : ""}。`,
+          "只念台词，不要加背景音乐，不要念出说明文字。",
+        ].join("\n"),
+        studioRole: "dubbing",
+        duration: Math.min(60, Math.max(5, Math.ceil(lines.length / 4))),
+      });
+      addNodes(
+        [sampleNode, dubNode],
+        [{ id: uid(), from: sampleNode.id, to: dubNode.id }],
+        false,
+      );
+      setSelectedIds([dubNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(dubNode), 80);
+      await withGenerateGate(
+        1,
+        "生成前确认",
+        "将按声音样本的音色生成配音（1 个音频生成任务）。确认开始？",
+        async () => {
+          await handleGenerate(dubNode, [sampleNode]);
+        },
+      );
+      showToast("声音复刻配音已开始，好了会自动填回配音节点");
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
+
+  const runTranscribe = useCallback(
+    async (file: File) => {
+      const { url } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const audioNode = blankNode("audio", origin.x, origin.y, {
+        title: file.name.replace(/\.[^.]+$/, "").slice(0, 40) || `转写音频·${stamp}`,
+        content: "待转写音频：转写结果填回下游文本节点。",
+        mediaUrl: url,
+        status: "done",
+      });
+      const textNode = blankNode("text", origin.x + nodeW(audioNode) + 130, origin.y, {
+        title: `转写文本·${stamp}`,
+        content: "正在转写…文字好了会自动填到这里。",
+        status: "generating",
+        generationStartedAt: new Date().toISOString(),
+      });
+      addNodes(
+        [audioNode, textNode],
+        [{ id: uid(), from: audioNode.id, to: textNode.id }],
+        false,
+      );
+      setSelectedIds([textNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(textNode), 80);
+      const job = await api.requestTranscription({
+        audioUrl: url,
+        mimeType: file.type || "audio/webm",
+      });
+      if (!job.spawned) {
+        patchNode(textNode.id, {
+          status: "failed",
+          content: "转写任务没派出去，再打开工具箱「语音转写」重试一次。",
+          generationStartedAt: null,
+        });
+        throw new Error("转写任务没派出去，再试一次。");
+      }
+      showToast("转写中，文字好了会自动填回文本节点");
+      // Poll in the background (panel may close meanwhile) and fill
+      // the text node for real when the transcription job lands.
+      let tries = 0;
+      const timer = window.setInterval(() => {
+        tries += 1;
+        void (async () => {
+          try {
+            const status = await api.transcriptionStatus({ jobId: job.jobId });
+            if (status.status === "done") {
+              window.clearInterval(timer);
+              patchNode(textNode.id, {
+                status: "done",
+                content: status.text || "（没听出可转写的语音）",
+                generationStartedAt: null,
+              });
+              showToast("语音转写好了，已填回文本节点");
+            } else if (status.status === "failed") {
+              window.clearInterval(timer);
+              patchNode(textNode.id, {
+                status: "failed",
+                content: `转写失败：${status.error || "再试一次"}`,
+                generationStartedAt: null,
+              });
+              showToast(status.error || "语音转写失败，再试一次");
+            } else if (tries > 160) {
+              window.clearInterval(timer);
+              patchNode(textNode.id, {
+                status: "failed",
+                content: "转写等太久了，再打开工具箱「语音转写」重试一次。",
+                generationStartedAt: null,
+              });
+            }
+          } catch {
+            /* transient poll failure: keep waiting */
+          }
+        })();
+      }, 3000);
+    },
+    [addNodes, patchNode, showToast, toolChainOrigin, uploadToSpace],
+  );
+
+  // 本地部署数据包： the whole canvas document + a media inventory
+  // + import notes in one JSON file for backup/migration. Honest
+  // scope: media files stay at their space URLs (listed, not
+  // embedded), and this does not make the canvas run locally.
+  const exportDataPackage = useCallback(() => {
+    const s = stateRef.current;
+    const mediaInventory = s.nodes
+      .filter((n) => n.mediaUrl && !n.mediaUrl.startsWith("blob:"))
+      .map((n) => ({
+        nodeId: n.id,
+        title: n.title,
+        type: n.type,
+        mediaUrl: n.mediaUrl,
+        posterUrl: n.posterUrl || "",
+        thumbUrl: n.thumbUrl || "",
+      }));
+    const payload = JSON.stringify(
+      {
+        app: "muse-canvas",
+        kind: "canvas-data-package",
+        version: 2,
+        exportedAt: new Date().toISOString(),
+        title: s.title,
+        canvas: {
+          title: s.title,
+          nodes: s.nodes,
+          edges: s.edges,
+          groups: s.groups,
+          templates: s.templates,
+          history: s.history,
+          publishQueue: s.publishQueue,
+        },
+        mediaInventory,
+        readme: [
+          "这是 Muse画布大王 的画布数据包（备份/迁移用）。",
+          "恢复结构：在画布项目菜单点「导入 JSON」选这个文件（或只导出的画布 JSON）。",
+          "媒体文件不在包内嵌：mediaInventory 里是每个媒体在空间存储中的链接，链接有效期内可下载保存到本地。",
+          "画布当前运行在 Muse 空间；本地版走 Windows 程序入口（卡密 → 登录 Muse 账号 → 进入私有画布），数据包本身不改变运行位置。",
+        ].join("\n"),
+      },
+      null,
+      2,
+    );
+    const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${s.title || "Muse画布大王"}-数据包.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出数据包：${s.nodes.length} 个节点、${mediaInventory.length} 个媒体链接`);
   }, [showToast]);
 
   const importJson = useCallback(
@@ -10141,6 +10813,18 @@ export function CanvasWorkspace({
                   </span>
                 )}
               </button>
+              <button type="button" aria-label="打开工具箱：风格复刻、声音复刻、语音转写、本地部署"
+                aria-pressed={powerToolsKind !== null}
+                title="工具箱：参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
+                onClick={() => setPowerToolsKind((cur) => (cur ? null : "style"))}
+                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
+                  powerToolsKind ? "text-cyan-100" : "text-[var(--text)]"
+                }`}>
+                <span className="text-amber-300">
+                  <IconBolt size={16} />
+                </span>
+                工具箱
+              </button>
             </div>
             {/* 四视图 + 灵感库 + 权限分级 */}
             <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-2">
@@ -10702,6 +11386,22 @@ export function CanvasWorkspace({
             </div>
           </div>
         </div>
+      )}
+
+      {powerToolsKind && (
+        <PowerToolsPanel
+          kind={powerToolsKind}
+          onKindChange={setPowerToolsKind}
+          onClose={() => setPowerToolsKind(null)}
+          canvasTitle={title}
+          nodeCount={nodes.length}
+          mediaCount={nodes.filter((n) => n.mediaUrl && !n.mediaUrl.startsWith("blob:")).length}
+          onStyleReplica={runStyleReplica}
+          onVoiceClone={runVoiceClone}
+          onTranscribe={runTranscribe}
+          onExportPackage={exportDataPackage}
+          onExportJson={exportJson}
+        />
       )}
 
       <SkillCenter
