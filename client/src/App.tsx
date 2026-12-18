@@ -2290,6 +2290,9 @@ function NodeCard({
   onCancelGenerate: (node: CanvasNode) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  // Where the + press started: a drag that starts on the + and
+  // releases back on it must not also fire click and pop the menu.
+  const plusDownRef = useRef<{ x: number; y: number } | null>(null);
   const generating = node.status === "generating";
   useEffect(() => {
     if (!generating) return;
@@ -2394,9 +2397,15 @@ function NodeCard({
             top: py,
             transform: `translate(-50%, -50%) scale(${1 / k})`,
           }}
-          onPointerDown={(e) => e.stopPropagation()}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            plusDownRef.current = { x: e.clientX, y: e.clientY };
+          }}
           onClick={(e) => {
             e.stopPropagation();
+            const down = plusDownRef.current;
+            plusDownRef.current = null;
+            if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 8) return;
             onAddDownstream(node);
           }}
         >
@@ -3693,7 +3702,7 @@ function MenuItem({
 type Gesture =
   | { kind: "pan"; pointerId: number; startX: number; startY: number; orig: Viewport; moved: boolean; background: boolean }
   | { kind: "node"; pointerId: number; ids: string[]; startWorld: { x: number; y: number }; orig: Map<string, { x: number; y: number }> }
-  | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out" }
+  | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out"; seq: number }
   | { kind: "marquee"; pointerId: number; startX: number; startY: number }
   | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport };
 
@@ -3965,6 +3974,14 @@ function CanvasWorkspace({
   const framedRef = useRef(false);
   const dirtyRef = useRef(false);
   const gestureRef = useRef<Gesture | null>(null);
+  // Single-instance guard for the 添加下游节点 menu: each port-drag
+  // gets a seq, and only the first pointerup for that seq may open
+  // the menu (a pointercancel + pointerup pair, or a double-fired
+  // up, must never pop it twice). consumedMenuRef does the same for
+  // picking a type: one menu instance creates at most one node.
+  const connectSeqRef = useRef(0);
+  const consumedConnectSeqRef = useRef(0);
+  const consumedMenuRef = useRef<object | null>(null);
   const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
   const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
@@ -4679,6 +4696,7 @@ function CanvasWorkspace({
       addNodes([node], []);
       setCreateMenu(null);
       setContextMenu(null);
+      setDownstreamMenu(null);
       setRailPanel(null);
       showToast(
         type === "compose"
@@ -6902,9 +6920,27 @@ function CanvasWorkspace({
     setContextMenu(null);
     setCreateMenu(null);
     setDownstreamMenu(null);
+    setNeighborMenu(null);
     setProjectMenu(false);
     setRailPanel(null);
   }, []);
+
+  // The ONLY way the 添加下游节点 menu opens: it replaces every other
+  // floating layer (create/context/neighbor menus, rail, project
+  // menu) instead of stacking on top of them, and the generator
+  // panel hides while it is open (render condition below), so a
+  // port drag can never show two panels at once.
+  const openDownstreamMenuAt = useCallback(
+    (menu: { nodeId: string; side: "in" | "out"; x: number; y: number; worldX: number; worldY: number }) => {
+      setContextMenu(null);
+      setCreateMenu(null);
+      setNeighborMenu(null);
+      setProjectMenu(false);
+      setRailPanel(null);
+      setDownstreamMenu(menu);
+    },
+    [],
+  );
 
   // Touch long-press: node -> operation menu, blank -> add menu.
   // Fires only if the finger stays put; any real drag cancels it.
@@ -6927,6 +6963,8 @@ function CanvasWorkspace({
       if (nodeId) {
         setSelectedIds([nodeId]);
         setGeneratorCollapsed(false);
+        setDownstreamMenu(null);
+        setCreateMenu(null);
         setContextMenu({
           x: clamp(world.relX, 8, Math.max(8, w - 232)),
           y: clamp(world.relY, 8, Math.max(8, h - 380)),
@@ -6936,6 +6974,8 @@ function CanvasWorkspace({
           nodeId,
         });
       } else {
+        setDownstreamMenu(null);
+        setContextMenu(null);
         setCreateMenu({
           x: clamp(world.relX, 8, Math.max(8, w - 248)),
           y: clamp(world.relY, 8, Math.max(8, h - 380)),
@@ -6970,6 +7010,7 @@ function CanvasWorkspace({
         };
         setConnecting(null);
         setMarquee(null);
+        closeMenus();
       }
       return;
     }
@@ -6989,6 +7030,7 @@ function CanvasWorkspace({
     if (s.spaceDown || e.button === 1) {
       e.preventDefault();
       capture();
+      closeMenus();
       gestureRef.current = { kind: "pan", pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, orig: s.viewport, moved: false, background: false };
       return;
     }
@@ -6999,7 +7041,7 @@ function CanvasWorkspace({
       const side = portEl.dataset.port === "in" ? "in" : "out";
       const nodeId = portEl.dataset.nodeId;
       const world = toWorld(e.clientX, e.clientY);
-      gestureRef.current = { kind: "connect", pointerId: e.pointerId, nodeId, side };
+      gestureRef.current = { kind: "connect", pointerId: e.pointerId, nodeId, side, seq: ++connectSeqRef.current };
       setConnecting({ nodeId, side, x: world.x, y: world.y });
       setSelectedIds([nodeId]);
       setSelectedEdgeId(null);
@@ -7180,6 +7222,10 @@ function CanvasWorkspace({
     }
     if (gesture.kind === "connect") {
       setConnecting(null);
+      // One drag, one outcome: if this seq already produced a menu
+      // or a connection (double-fired pointerup), ignore the repeat.
+      if (consumedConnectSeqRef.current === gesture.seq) return;
+      consumedConnectSeqRef.current = gesture.seq;
       const rect = surfaceRef.current?.getBoundingClientRect();
       const relX = e.clientX - (rect?.left ?? 0);
       const relY = e.clientY - (rect?.top ?? 0);
@@ -7210,16 +7256,34 @@ function CanvasWorkspace({
         // 添加下游节点 menu at the drop point.
         const world = toWorld(e.clientX, e.clientY);
         const { w, h } = stateRef.current.size;
-        setDownstreamMenu({
+        openDownstreamMenuAt({
           nodeId: gesture.nodeId,
           side: gesture.side,
           x: clamp(relX, 8, Math.max(8, w - 232)),
-          y: clamp(relY, 8, Math.max(8, h - 360)),
+          y: clamp(relY, 8, Math.max(8, h - 420)),
           worldX: world.x,
           worldY: world.y,
         });
       }
     }
+  };
+
+  // A cancelled pointer (browser gesture takeover, second finger,
+  // webview interruption) aborts the gesture silently: it must NOT
+  // be treated as a drop, or the 添加下游节点 menu pops up mid-drag.
+  const onPointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+    cancelLongPress();
+    pointersRef.current.delete(e.pointerId);
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    if (gesture.kind === "pinch") {
+      if (pointersRef.current.size < 2) gestureRef.current = null;
+      return;
+    }
+    if (gesture.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+    setConnecting(null);
+    setMarquee(null);
   };
 
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -7242,6 +7306,7 @@ function CanvasWorkspace({
     const world = toWorld(e.clientX, e.clientY);
     const { w, h } = stateRef.current.size;
     setContextMenu(null);
+    setDownstreamMenu(null);
     setCreateMenu({
       x: clamp(world.relX, RAIL_W + 8, Math.max(RAIL_W + 8, w - 248)),
       y: clamp(world.relY, 8, Math.max(8, h - 340)),
@@ -7260,6 +7325,7 @@ function CanvasWorkspace({
     const nodeEl = target.closest<HTMLElement>("[data-node]");
     const groupEl = target.closest<HTMLElement>("[data-group-frame]");
     setCreateMenu(null);
+    setDownstreamMenu(null);
     if (nodeEl?.dataset.node) {
       const nodeId = nodeEl.dataset.node;
       if (!stateRef.current.selectedIds.includes(nodeId)) setSelectedIds([nodeId]);
@@ -7645,7 +7711,8 @@ function CanvasWorkspace({
   const createLinkedNode = useCallback(
     (type: NodeType) => {
       const menu = downstreamMenu;
-      if (!menu) return;
+      if (!menu || consumedMenuRef.current === menu) return;
+      consumedMenuRef.current = menu;
       const source = stateRef.current.nodes.find((n) => n.id === menu.nodeId);
       if (!source) {
         setDownstreamMenu(null);
@@ -7672,19 +7739,22 @@ function CanvasWorkspace({
   );
 
   // The big + on a selected node: menu floats beside the node.
-  const openDownstreamMenu = useCallback((node: CanvasNode) => {
-    const st = stateRef.current;
-    const screenX = (node.x + nodeW(node)) * st.viewport.k + st.viewport.x + 44;
-    const screenY = (node.y + portY(node)) * st.viewport.k + st.viewport.y - 40;
-    setDownstreamMenu({
-      nodeId: node.id,
-      side: "out",
-      x: clamp(screenX, 8, Math.max(8, st.size.w - 232)),
-      y: clamp(screenY, 8, Math.max(8, st.size.h - 360)),
-      worldX: node.x + nodeW(node) + 120,
-      worldY: node.y + TITLE_H,
-    });
-  }, []);
+  const openDownstreamMenu = useCallback(
+    (node: CanvasNode) => {
+      const st = stateRef.current;
+      const screenX = (node.x + nodeW(node)) * st.viewport.k + st.viewport.x + 44;
+      const screenY = (node.y + portY(node)) * st.viewport.k + st.viewport.y - 40;
+      openDownstreamMenuAt({
+        nodeId: node.id,
+        side: "out",
+        x: clamp(screenX, 8, Math.max(8, st.size.w - 232)),
+        y: clamp(screenY, 8, Math.max(8, st.size.h - 420)),
+        worldX: node.x + nodeW(node) + 120,
+        worldY: node.y + TITLE_H,
+      });
+    },
+    [openDownstreamMenuAt],
+  );
 
   const nodeToolbar = (node: CanvasNode) => {
     if (!selectedIds.includes(node.id)) return null;
@@ -7893,7 +7963,7 @@ function CanvasWorkspace({
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
-          onPointerCancel={onPointerUp}
+          onPointerCancel={onPointerCancel}
           onDoubleClick={onDoubleClick}
           onContextMenu={onContextMenu}
           onDragOver={(e) => {
@@ -8950,8 +9020,10 @@ function CanvasWorkspace({
           </div>
         </div>
 
-        {/* ---- generator panel (生成配置 node carries its own card controls) ---- */}
-        {selectedNode && selectedNode.type !== "config" && (
+        {/* ---- generator panel (生成配置 node carries its own card controls) ----
+            Hidden while a port drag is in flight and while the
+            添加下游节点 menu is open: the two must never stack. */}
+        {selectedNode && selectedNode.type !== "config" && !connecting && !downstreamMenu && (
           <GeneratorPanel
             node={selectedNode}
             allNodes={nodes}
