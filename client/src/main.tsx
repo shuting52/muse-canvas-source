@@ -2,13 +2,22 @@ import { spaceQueryClient } from "@hatch/space-sdk/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { App } from "./shell";
 import { hardReopenCanvas } from "./reopen";
 import "./theme.css";
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {
   throw new Error("missing generated space root element");
+}
+
+// The bundle arrived and ran: reset the boot watchdog's automatic
+// retry counter (client/index.html) so the next cold open gets its
+// full set of retries again instead of jumping to the fault page.
+try {
+  sessionStorage.removeItem("muse-canvas-boot-retries");
+} catch {
+  /* storage unavailable: watchdog counter expires on its own */
 }
 
 // Last line of defence on the open path: if anything throws while

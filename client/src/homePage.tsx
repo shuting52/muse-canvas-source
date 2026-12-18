@@ -22,6 +22,42 @@ const FIELDS = actionFields<typeof Actions>();
 
 export type CanvasSummary = ApiResponse<typeof api, "listCanvases">["canvases"][number];
 
+// Last known canvas list, kept on-device so the home page paints
+// real cards instantly on reopen instead of skeleton cards while
+// listCanvases is in flight (stale-while-revalidate: the fresh
+// list replaces it moments later, and a failed refresh keeps the
+// cached cards usable rather than blanking the page).
+const HOME_CACHE_KEY = "muse-canvas-home-cache-v1";
+
+function readHomeCache(): CanvasSummary[] | null {
+  try {
+    const raw = localStorage.getItem(HOME_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { canvases?: unknown };
+    if (!Array.isArray(parsed.canvases)) return null;
+    return parsed.canvases.filter(
+      (c): c is CanvasSummary =>
+        typeof c === "object" &&
+        c !== null &&
+        typeof (c as CanvasSummary).id === "string" &&
+        typeof (c as CanvasSummary).title === "string",
+    );
+  } catch {
+    return null;
+  }
+}
+
+function writeHomeCache(canvases: CanvasSummary[]): void {
+  try {
+    localStorage.setItem(
+      HOME_CACHE_KEY,
+      JSON.stringify({ at: Date.now(), canvases }),
+    );
+  } catch {
+    /* storage unavailable: home just loads from the server */
+  }
+}
+
 function formatUpdated(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
@@ -50,8 +86,12 @@ export function HomePage({
     opts?: { openPublish?: boolean },
   ) => void;
 }) {
-  const [canvases, setCanvases] = useState<CanvasSummary[] | null>(null);
+  const [canvases, setCanvases] = useState<CanvasSummary[] | null>(
+    readHomeCache,
+  );
   const [loadError, setLoadError] = useState("");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -68,37 +108,57 @@ export function HomePage({
   // The list request gets a per-attempt timeout and automatic
   // retries: one hung request on a flaky phone connection must not
   // leave the home page on skeleton cards forever （点不开）.
+  // Attempts are short (7s) with growing backoff and the attempt
+  // count is shown, so a slow open reads as recovering, not dead.
+  // With a cached list on screen a failed refresh is silent: the
+  // cards stay tappable and the next open tries again.
   const load = useCallback(async () => {
     setLoadError("");
+    setRefreshing(true);
     let lastError: unknown = null;
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (attempt > 0) {
-        await new Promise((resolve) =>
-          window.setTimeout(resolve, attempt * 1500),
-        );
-      }
-      try {
-        const res = await Promise.race([
-          api.listCanvases({}),
-          new Promise<never>((_, reject) =>
-            window.setTimeout(
-              () => reject(new Error("加载超时")),
-              12000,
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        setLoadAttempt(attempt + 1);
+        if (attempt > 0) {
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, attempt * 1200),
+          );
+        }
+        try {
+          const res = await Promise.race([
+            api.listCanvases({}),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error("加载超时")), 7000),
             ),
-          ),
-        ]);
-        setCanvases(res.canvases);
-        return;
-      } catch (e) {
-        lastError = e;
+          ]);
+          setCanvases(res.canvases);
+          writeHomeCache(res.canvases);
+          return;
+        } catch (e) {
+          lastError = e;
+        }
       }
+      setCanvases((current) => {
+        if (!current) {
+          setLoadError(
+            lastError instanceof Error
+              ? lastError.message
+              : "画布列表没加载出来，点重试再试一次。",
+          );
+        }
+        return current;
+      });
+    } finally {
+      setRefreshing(false);
+      setLoadAttempt(0);
     }
-    setLoadError(
-      lastError instanceof Error
-        ? lastError.message
-        : "画布列表没加载出来，点重试再试一次。",
-    );
   }, []);
+
+  // Keep the on-device cache in step with renames/deletes so a
+  // reopen never resurrects a stale name or a deleted card.
+  useEffect(() => {
+    if (canvases) writeHomeCache(canvases);
+  }, [canvases]);
 
   useEffect(() => {
     void load();
@@ -196,6 +256,11 @@ export function HomePage({
             </h1>
             <p className="mt-1.5 text-sm text-[var(--dim)]">
               我的画布{canvases ? ` · ${canvases.length} 个` : ""}
+              {refreshing && canvases
+                ? loadAttempt > 1
+                  ? ` · 正在重新连接（第 ${loadAttempt} 次）…`
+                  : " · 正在刷新…"
+                : ""}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
@@ -242,7 +307,13 @@ export function HomePage({
         )}
 
         {canvases === null && !loadError && (
-          <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="正在加载画布列表">
+          <>
+          <p className="mt-6 text-sm text-[var(--dim)]" role="status">
+            {loadAttempt > 1
+              ? `连接有点慢，正在自动重试（第 ${loadAttempt} 次）…`
+              : "正在打开你的画布…"}
+          </p>
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-label="正在加载画布列表">
             {[0, 1, 2].map((i) => (
               <div key={i} className="glass-soft animate-pulse rounded-[28px] border border-white/10 p-3">
                 <div className="aspect-[16/10] rounded-3xl bg-white/5" />
@@ -251,6 +322,7 @@ export function HomePage({
               </div>
             ))}
           </div>
+          </>
         )}
 
         {loadError && (

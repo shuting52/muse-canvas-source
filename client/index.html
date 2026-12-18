@@ -15,8 +15,11 @@
       <!-- Boot shell: painted instantly from HTML, before the JS bundle
            downloads/parses, so tapping the space never shows a blank
            page on a slow phone connection. React replaces it on mount.
-           The watchdog below turns a bundle that never arrives into a
-           readable 重新打开 screen instead of an endless black page. -->
+           The watchdog below only escalates after automatic retries:
+           a slow-but-progressing load gets time and a calm status
+           line, a hung load reloads itself a few times, and the
+           打开得有点慢 fault page with its 重新打开 button appears
+           only when every automatic retry has been spent. -->
       <div
         data-boot-shell=""
         style="
@@ -61,24 +64,135 @@
     </div>
     <script>
       (function () {
-        var retry = document.querySelector("[data-boot-retry]");
-        if (retry) {
-          retry.addEventListener("click", function () {
-            window.location.reload();
+        var RETRY_KEY = "muse-canvas-boot-retries";
+        var MAX_AUTO_RETRIES = 3;
+        // How long each attempt may take before it counts as hung
+        // and reloads itself. Generous on purpose: restarting a
+        // slow-but-progressing download makes it slower, so only a
+        // genuinely stalled load (25s+ for a small entry bundle)
+        // is retried, and each retry waits longer than the last.
+        var WAIT_MS = [25000, 30000, 40000];
+
+        function readRetries() {
+          try {
+            var raw = sessionStorage.getItem(RETRY_KEY);
+            if (!raw) return 0;
+            var parsed = JSON.parse(raw);
+            // A counter from an older session must not eat this
+            // open's retries (main.tsx also clears it on mount).
+            if (!parsed || Date.now() - parsed.at > 5 * 60 * 1000) return 0;
+            return typeof parsed.count === "number" ? parsed.count : 0;
+          } catch (e) {
+            return 0;
+          }
+        }
+
+        function writeRetries(count) {
+          try {
+            sessionStorage.setItem(
+              RETRY_KEY,
+              JSON.stringify({ count: count, at: Date.now() }),
+            );
+          } catch (e) {
+            /* storage unavailable: retries still happen this load */
+          }
+        }
+
+        // Reload the way hardReopenCanvas (client/src/reopen.ts)
+        // does, inlined because the bundle has not run: clear saved
+        // viewports and, when a canvas was open, leave a reopen
+        // target so the reload lands back inside that canvas
+        // instead of dumping the user on the home page.
+        function reopen() {
+          try {
+            for (var i = localStorage.length - 1; i >= 0; i--) {
+              var key = localStorage.key(i);
+              if (key && key.indexOf("muse-canvas-viewport") === 0) {
+                localStorage.removeItem(key);
+              }
+            }
+          } catch (e) {
+            /* ignore */
+          }
+          try {
+            var raw = sessionStorage.getItem("muse-canvas-current");
+            if (raw) {
+              var ref = JSON.parse(raw);
+              if (ref && typeof ref.canvasId === "string" && ref.canvasId) {
+                localStorage.setItem(
+                  "muse-canvas-reopen-target",
+                  JSON.stringify({
+                    canvasId: ref.canvasId,
+                    title:
+                      typeof ref.title === "string" ? ref.title : "未命名画布",
+                    at: Date.now(),
+                  }),
+                );
+              }
+            }
+          } catch (e) {
+            /* ignore: reload lands on the home page */
+          }
+          window.location.reload();
+        }
+
+        var retries = readRetries();
+        var retryBtn = document.querySelector("[data-boot-retry]");
+        if (retryBtn) {
+          retryBtn.addEventListener("click", function () {
+            // Manual tap: fresh retry budget, then really reopen
+            // (into the canvas that was open, via the target above).
+            writeRetries(0);
+            reopen();
           });
         }
-        window.setTimeout(function () {
-          // Still showing the boot shell after 15s: the bundle did not
-          // arrive or did not run. Say so and offer a real reload
-          // instead of leaving a silent black page.
-          if (!document.querySelector("[data-boot-shell]")) return;
+
+        function stillBooting() {
+          return Boolean(document.querySelector("[data-boot-shell]"));
+        }
+        function setText(message) {
           var text = document.querySelector("[data-boot-text]");
-          if (text) {
-            text.textContent =
-              "打开得有点慢，可能是网络抖了一下。你的画布和节点都还在，点下面重新打开。";
-          }
-          if (retry) retry.style.display = "inline-block";
-        }, 15000);
+          if (text) text.textContent = message;
+        }
+        function showButton() {
+          if (retryBtn) retryBtn.style.display = "inline-block";
+        }
+
+        if (retries >= MAX_AUTO_RETRIES) {
+          // Automatic retries are spent: this is the fault page.
+          // Show it promptly instead of making the user wait out
+          // another full timeout, and the button reopens for real.
+          window.setTimeout(function () {
+            if (!stillBooting()) return;
+            setText(
+              "打开得有点慢，自动重试了几次还没打开，可能是网络抖了一下。你的画布和节点都还在，点下面重新打开。",
+            );
+            showButton();
+          }, 6000);
+          return;
+        }
+
+        // Slow stage: calm status + an optional manual reopen, no
+        // fault wording while automatic recovery is still ahead.
+        window.setTimeout(function () {
+          if (!stillBooting()) return;
+          setText("打开有点慢，正在继续加载，你的画布和节点都还在…");
+          showButton();
+        }, 6000);
+
+        // Hung stage: reload automatically, counting the attempt
+        // so the next load waits longer and eventually escalates
+        // to the fault page above instead of looping forever.
+        window.setTimeout(function () {
+          if (!stillBooting()) return;
+          writeRetries(retries + 1);
+          setText(
+            "正在自动重新打开（第 " +
+              (retries + 1) +
+              " 次），你的画布和节点都还在…",
+          );
+          window.setTimeout(reopen, 600);
+        }, WAIT_MS[retries] || 40000);
       })();
     </script>
   </body>

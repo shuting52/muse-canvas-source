@@ -30,18 +30,13 @@ import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel
 import { SkillCenter } from "./skillCenter";
 import { VoiceInputButton } from "./voiceInput";
 import { StudioPanel } from "./studioPanel";
-import { HomePage, type CanvasSummary } from "./homePage";
 import {
   PublishCenter,
   SUPPORTED_PLATFORM_IDS,
   platformName,
   type PublishItem,
 } from "./publishCenter";
-import {
-consumeReopenTarget,
-hardReopenCanvas,
-rememberCurrentCanvas,
-} from "./reopen";
+import { hardReopenCanvas } from "./reopen";
 import {
 IconArrowLeft,
 IconAsset,
@@ -3839,19 +3834,23 @@ function sanitizeImport(raw: unknown): {
   };
 }
 
-function CanvasWorkspace({
-  canvasId,
-  initialPublishOpen,
-  onBackHome,
-  onRegisterFlush,
-}: {
+export type CanvasWorkspaceProps = {
   canvasId: string;
   // True when entered from the home page's 待发布 button: land
   // straight in the 待发布中心 instead of making the user hunt.
   initialPublishOpen?: boolean;
   onBackHome: () => Promise<boolean>;
   onRegisterFlush: (flush: (() => Promise<boolean>) | null) => void;
-}) {
+};
+
+// The workspace is lazy-loaded by shell.tsx so the home page never
+// waits on this module's download/parse.
+export function CanvasWorkspace({
+  canvasId,
+  initialPublishOpen,
+  onBackHome,
+  onRegisterFlush,
+}: CanvasWorkspaceProps) {
   // Initial load only: one bounded retry, and no focus/reconnect
   // refetch — live updates come from the polls below, and a failed
   // background refetch must never replace the open canvas. The
@@ -3860,20 +3859,22 @@ function CanvasWorkspace({
   const canvasQuery = useQuery({
     queryKey: ["canvas", canvasId],
     // A hung first request must not spin 正在打开画布 forever: race
-    // each attempt against a 15s timeout so the retry below can
-    // actually fire on a flaky phone connection.
+    // each attempt against an 8s timeout so the retries below can
+    // actually fire on a flaky phone connection. The canvas
+    // document is small (tens of KB), so 8s of silence means a
+    // stalled request, not a big download — retrying beats waiting.
     queryFn: () =>
       Promise.race([
         api.getCanvas({ canvasId }),
         new Promise<never>((_, reject) =>
           window.setTimeout(
             () => reject(new Error("打开画布超时，正在重试")),
-            15000,
+            8000,
           ),
         ),
       ]),
-    retry: 2,
-    retryDelay: 1500,
+    retry: 3,
+    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 4000),
     // Never serve a cached document on (re)entry: returning from the
     // home page must show the latest saved canvas (edits made last
     // visit, generation backfills that landed while away), not the
@@ -4152,7 +4153,10 @@ function CanvasWorkspace({
 
   useEffect(() => {
     if (!loaded) return;
-    void fetchUsage();
+    // Deferred: node thumbnails/posters get the connection first;
+    // the quota badge can land a couple of seconds later.
+    const timer = window.setTimeout(() => void fetchUsage(), 2500);
+    return () => window.clearTimeout(timer);
   }, [loaded, fetchUsage]);
 
   // A generation just finished/failed (terminal set changed): the
@@ -4268,13 +4272,21 @@ function CanvasWorkspace({
     setLoaded(true);
   }, [canvasQuery.data]);
 
-  // Slow first load: after 8s offer a manual reopen instead of an
-  // endless 正在打开画布 spinner. No automatic retry loop.
+  // Slow first load: the manual-reopen prompt waits until several
+  // automatic attempts have already failed (failureCount >= 2,
+  // roughly 18s of timeouts+backoff) — before that the status line
+  // alone says 自动重试中， so a merely slow open never reads as a
+  // fault. A 30s backstop covers a request that hangs without
+  // ever failing an attempt.
   useEffect(() => {
     if (loaded) return;
-    const timer = window.setTimeout(() => setLoadSlow(true), 8000);
+    if (canvasQuery.failureCount >= 2) {
+      setLoadSlow(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setLoadSlow(true), 30000);
     return () => window.clearTimeout(timer);
-  }, [loaded]);
+  }, [loaded, canvasQuery.failureCount]);
 
   // A background refetch failure after load: toast once per episode,
   // canvas stays open and usable.
@@ -7999,10 +8011,14 @@ function CanvasWorkspace({
               </div>
             ))}
           </div>
-          <p className="text-center text-sm">正在打开画布…</p>
+          <p className="text-center text-sm">
+            {canvasQuery.failureCount > 0
+              ? `正在自动重试打开画布（第 ${canvasQuery.failureCount + 1} 次）…`
+              : "正在打开画布…"}
+          </p>
           {loadSlow && (
             <div className="space-y-2 text-center">
-              <p className="text-xs">打开得有点慢，可能是网络或后台生成占着。数据不会丢，可以再等一下，或点重新打开。</p>
+              <p className="text-xs">打开得有点慢，正在自动重试，可能是网络或后台生成占着。数据不会丢，可以再等一下，或点重新打开。</p>
               <div className="flex flex-wrap justify-center gap-2">
                 <button type="button" onClick={hardReopenCanvas}
                   className="min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black">
@@ -10067,135 +10083,5 @@ function CanvasWorkspace({
         </div>
       )}
     </div>
-  );
-}
-
-/* ------------------------------------------------------------------ */
-/* App shell: home (canvas project list) <-> one open canvas.          */
-/* Opening the space lands on the home page; entering a canvas        */
-/* pushes a history entry so the browser/phone back gesture returns   */
-/* to the home page instead of leaving the space, and the canvas's    */
-/* 返回主页 button flushes autosave before going back.                */
-/* ------------------------------------------------------------------ */
-
-type Screen =
-  | { kind: "home" }
-  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean };
-
-type HistoryState = { museCanvasScreen?: Screen } | null;
-
-export function App() {
-  // Fresh opens land on the home page. The one exception: a hard
-  // reopen （重新打开画布） reloads the page mid-rescue and leaves a
-  // short-lived target so the user lands back inside the canvas
-  // they were trying to open instead of the project list.
-  const [screen, setScreen] = useState<Screen>(() => {
-    const target = consumeReopenTarget();
-    return target
-      ? { kind: "canvas", canvasId: target.canvasId, title: target.title }
-      : { kind: "home" };
-  });
-  const screenRef = useRef(screen);
-  screenRef.current = screen;
-  const flushRef = useRef<(() => Promise<boolean>) | null>(null);
-  const registerFlush = useCallback(
-    (flush: (() => Promise<boolean>) | null) => {
-      flushRef.current = flush;
-    },
-    [],
-  );
-
-  const pushHistory = useCallback((next: Screen) => {
-    try {
-      window.history.pushState({ museCanvasScreen: next }, "");
-    } catch {
-      /* history unavailable in this shell: in-page state still works */
-    }
-  }, []);
-
-  const openCanvas = useCallback(
-    (canvas: CanvasSummary, opts?: { openPublish?: boolean }) => {
-      const next: Screen = {
-        kind: "canvas",
-        canvasId: canvas.id,
-        title: canvas.title,
-        openPublish: opts?.openPublish,
-      };
-      pushHistory(next);
-      rememberCurrentCanvas({ canvasId: canvas.id, title: canvas.title });
-      setScreen(next);
-    },
-    [pushHistory],
-  );
-
-  // 返回主页 button: the workspace has already flushed autosave
-  // before calling this. Prefer a real history back so the browser
-  // back/forward stack stays truthful; fall back to plain state.
-  const backHome = useCallback(async (): Promise<boolean> => {
-    rememberCurrentCanvas(null);
-    const state = window.history.state as HistoryState;
-    if (state?.museCanvasScreen?.kind === "canvas") {
-      const leavingCanvasId =
-        screenRef.current.kind === "canvas" ? screenRef.current.canvasId : null;
-      window.history.back();
-      // popstate flips the screen; if the shell swallows it, the
-      // timeout below still lands the user on the home page (only
-      // if they have not already opened another canvas meanwhile).
-      window.setTimeout(() => {
-        if (
-          screenRef.current.kind === "canvas" &&
-          screenRef.current.canvasId === leavingCanvasId
-        ) {
-          setScreen({ kind: "home" });
-        }
-      }, 350);
-      return true;
-    }
-    setScreen({ kind: "home" });
-    return true;
-  }, []);
-
-  useEffect(() => {
-    try {
-      window.history.replaceState(
-        { museCanvasScreen: screenRef.current },
-        "",
-      );
-    } catch {
-      /* ignore */
-    }
-    const onPopState = (event: PopStateEvent) => {
-      const state = event.state as HistoryState;
-      const target = state?.museCanvasScreen;
-      if (target?.kind === "canvas") {
-        rememberCurrentCanvas({
-          canvasId: target.canvasId,
-          title: target.title,
-        });
-        setScreen(target);
-        return;
-      }
-      // Back to home: flush any pending canvas edits in the
-      // background (the workspace also flushes on unmount), then
-      // show the project list.
-      rememberCurrentCanvas(null);
-      void flushRef.current?.();
-      setScreen({ kind: "home" });
-    };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
-  }, []);
-
-  if (screen.kind === "home") {
-    return <HomePage onOpenCanvas={openCanvas} />;
-  }
-  return (
-    <CanvasWorkspace
-      key={screen.canvasId}
-      canvasId={screen.canvasId}
-      initialPublishOpen={screen.openPublish}
-      onBackHome={backHome}
-      onRegisterFlush={registerFlush}
-    />
   );
 }
