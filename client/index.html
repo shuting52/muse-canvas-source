@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
+         lives outside the space's routes and fails auth. -->
+    <link rel="icon" href="data:," />
+    <title>Muse画布大王</title>
+    <script src="./src/main.tsx" type="module"></script>
+  </head>
+  <body style="margin: 0; background: #05070d">
+    <div data-generated-space-root="">
+      <!-- Boot shell: painted instantly from HTML, before the JS bundle
+           downloads/parses, so tapping the space never shows a blank
+           page on a slow phone connection. React replaces it on mount.
+           The watchdog below turns a bundle that never arrives into a
+           readable 重新打开 screen instead of an endless black page. -->
+      <div
+        data-boot-shell=""
+        style="
+          display: grid;
+          place-items: center;
+          height: 100dvh;
+          padding: 0 24px;
+          text-align: center;
+          background: #05070d;
+          color: #f2f5fa;
+          font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+            'Noto Sans SC', system-ui, sans-serif;
+        "
+      >
+        <div>
+          <p style="margin: 0 0 10px; font-size: 20px; font-weight: 700">
+            Muse画布大王
+          </p>
+          <p data-boot-text="" style="margin: 0 0 20px; font-size: 14px; color: #9aa7bd">
+            正在打开…
+          </p>
+          <button
+            type="button"
+            data-boot-retry=""
+            style="
+              display: none;
+              min-height: 44px;
+              padding: 10px 28px;
+              border: none;
+              border-radius: 999px;
+              background: #ffffff;
+              color: #000000;
+              font-size: 15px;
+              font-weight: 600;
+              cursor: pointer;
+            "
+          >
+            重新打开
+          </button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var retry = document.querySelector("[data-boot-retry]");
+        if (retry) {
+          retry.addEventListener("click", function () {
+            window.location.reload();
+          });
+        }
+        window.setTimeout(function () {
+          // Still showing the boot shell after 15s: the bundle did not
+          // arrive or did not run. Say so and offer a real reload
+          // instead of leaving a silent black page.
+          if (!document.querySelector("[data-boot-shell]")) return;
+          var text = document.querySelector("[data-boot-text]");
+          if (text) {
+            text.textContent =
+              "打开得有点慢，可能是网络抖了一下。你的画布和节点都还在，点下面重新打开。";
+          }
+          if (retry) retry.style.display = "inline-block";
+        }, 15000);
+      })();
+    </script>
+  </body>
+</html>

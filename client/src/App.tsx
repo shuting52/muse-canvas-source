@@ -1,0 +1,9475 @@
+// LibTV-style infinite canvas, media-first (v2).
+//
+// Shape follows LibTV's real interaction model: near-black dotted
+// canvas, slim left icon rail, project menu top-left, zoom + minimap
+// bottom-right, media nodes as big preview cards with the title above
+// the card, a script node as an editable storyboard table, and — the
+// soul of LibTV — selecting a node pops a floating generator panel at
+// the bottom center with a large prompt box (@ references, / slash
+// templates), model/aspect/duration/count params and a 生成 button.
+// 生成 runs inside the canvas: it enqueues a generation job on the
+// server, which spawns a background agent task that generates the
+// media and writes it back onto the node. The client polls job
+// status and merges results in place — no copy-to-chat step.
+
+import {
+useCallback,
+useEffect,
+useMemo,
+useRef,
+useState,
+type PointerEvent as ReactPointerEvent,
+type ReactNode,
+} from "react";
+import { useQuery } from "@tanstack/react-query";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
+import { VoiceInputButton } from "./voiceInput";
+import { StudioPanel } from "./studioPanel";
+import { HomePage, type CanvasSummary } from "./homePage";
+import {
+  PublishCenter,
+  SUPPORTED_PLATFORM_IDS,
+  platformName,
+  type PublishItem,
+} from "./publishCenter";
+import {
+consumeReopenTarget,
+hardReopenCanvas,
+rememberCurrentCanvas,
+} from "./reopen";
+import {
+IconArrowLeft,
+IconAsset,
+IconBot,
+IconBulb,
+IconCompose,
+IconFolder,
+IconGauge,
+IconTemplate,
+IconAudio,
+IconCharacter,
+IconCheck,
+IconChevronDown,
+IconChevronUp,
+IconClapper,
+IconCopy,
+IconDownload,
+IconEraser,
+IconFilm,
+IconFit,
+IconGroup,
+IconHistory, IconImage,
+IconChat,
+IconLayout,
+IconLink,
+IconListManage,
+IconExpand,
+IconMenu,
+IconMinus,
+IconPause,
+IconPlay,
+IconPencil,
+IconPlus,
+IconRedo,
+IconScript,
+IconStop,
+IconSearch,
+IconSliders,
+IconSparkles,
+IconText,
+IconTrash,
+IconUndo,
+IconUpload,
+IconVideo,
+IconVolume,
+IconVolumeMute,
+IconWand,
+IconWorkflow,
+IconX
+} from "./icons";
+
+const FIELDS = actionFields<typeof Actions>();
+
+type CanvasData = ApiResponse<typeof api, "getCanvas">;
+type CanvasNode = CanvasData["nodes"][number];
+type CanvasEdge = CanvasData["edges"][number];
+type CanvasGroup = CanvasData["groups"][number];
+type Template = CanvasData["templates"][number];
+type HistoryItem = CanvasData["history"][number];
+type GenJob = ApiResponse<typeof api, "generationStatus">["jobs"][number];
+type GenerationUsage = ApiResponse<typeof api, "generationUsage">;
+type Shot = CanvasNode["shots"][number];
+type NodeType = CanvasNode["type"];
+type NodeStatus = CanvasNode["status"];
+type Aspect = CanvasNode["aspect"];
+type Viewport = { x: number; y: number; k: number };
+
+const MIN_K = 0.12;
+const MAX_K = 2.5;
+const TITLE_H = 28;
+const RAIL_W = 56;
+// Canvas-first on every width (phone app shell removed 2026-12-17,
+// user: 不好操作): the left icon rail is always present, so framing
+// math always reserves RAIL_W for it.
+
+const TYPE_META: Record<
+  NodeType,
+  {
+    label: string;
+    color: string;
+    icon: (props: { size?: number }) => ReactNode;
+    defaultTitle: string;
+    placeholder: string;
+    media: boolean;
+    model: string;
+  }
+> = {
+  script: {
+    label: "脚本",
+    color: "#34d399",
+    icon: IconScript,
+    defaultTitle: "故事脚本",
+    placeholder: "写一句话故事梗概，点「生成分镜表」直接拆成分镜：镜号、时长、景别、画面提示词、台词…",
+    media: false,
+    model: "Muse 脚本",
+  },
+  text: {
+    label: "文本",
+    color: "#38bdf8",
+    icon: IconText,
+    defaultTitle: "文本",
+    placeholder: "写提示词、剧本、台词或任何文本…输入 @ 引用其他节点，输入 / 唤起快捷模板",
+    media: false,
+    model: "Muse 文本",
+  },
+  image: {
+    label: "图片",
+    color: "#a78bfa",
+    icon: IconImage,
+    defaultTitle: "图片",
+    placeholder: "描述想要的画面：主体、场景、光线、风格…输入 @ 引用角色/参考图节点，输入 / 唤起九宫格、三视图等模板",
+    media: true,
+    model: "Muse Image",
+  },
+  video: {
+    label: "视频",
+    color: "#fb7185",
+    icon: IconVideo,
+    defaultTitle: "视频",
+    placeholder: "描述镜头运动、动作和节奏…输入 @ 引用首帧图节点，输入 / 唤起运镜模板",
+    media: true,
+    model: "Muse Video",
+  },
+  compose: {
+    label: "视频合成",
+    color: "#22d3ee",
+    icon: IconCompose,
+    defaultTitle: "视频合成",
+    placeholder: "合成说明（可不写）：片段顺序、转场、配音/BGM 怎么混…把视频和音频节点连到这个节点左侧，点「合成」拼成一条成片",
+    media: true,
+    model: "Muse Video",
+  },
+  audio: {
+    label: "音频",
+    color: "#fbbf24",
+    icon: IconAudio,
+    defaultTitle: "音频",
+    placeholder: "描述配音台词、音色或 BGM 风格…",
+    media: true,
+    model: "Muse Audio",
+  },
+  config: {
+    label: "生成配置",
+    color: "#e879f9",
+    icon: IconSliders,
+    defaultTitle: "生成配置",
+    placeholder: "补充提示词（可不写）：和上游连入的提示词、参考图一起组装后生成…",
+    media: false,
+    model: "Muse Image",
+  },
+};
+
+// 生成配置 hub: the four generation kinds on its card tabs, each
+// with its real Muse model (never a third-party model name).
+type GenKind = CanvasNode["genKind"];
+const GEN_KIND_META: Record<GenKind, { label: string; model: string }> = {
+  image: { label: "生图", model: "Muse Image" },
+  text: { label: "文本", model: "Muse 文本" },
+  video: { label: "视频", model: "Muse Video" },
+  audio: { label: "音频", model: "Muse Audio" },
+};
+const GEN_KINDS: GenKind[] = ["image", "text", "video", "audio"];
+
+const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "compose"];
+const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4"];
+
+const STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
+  draft: { label: "草稿", color: "#9a9aa5" },
+  pending: { label: "待生成", color: "#fbbf24" },
+  generating: { label: "生成中", color: "#22d3ee" },
+  done: { label: "已完成", color: "#34d399" },
+  failed: { label: "生成失败", color: "#fb7185" },
+};
+
+// 短剧工作室 review states shown on studio nodes.
+type ReviewState = CanvasNode["review"];
+const REVIEW_META: Record<Exclude<ReviewState, "none">, { label: string; color: string }> = {
+  pending: { label: "待确认", color: "#fbbf24" },
+  confirmed: { label: "已确认", color: "#34d399" },
+  discarded: { label: "已弃用", color: "#fb7185" },
+};
+
+const STUDIO_ROLE_LABEL: Record<string, string> = {
+  outline: "剧本",
+  character: "角色卡",
+  scene: "场景",
+  prop: "道具",
+  "episode-script": "分镜表",
+  "storyboard-frame": "分镜图",
+  "shot-video": "镜头",
+  dubbing: "配音",
+  timeline: "时间线",
+  doctor: "剧本医生",
+};
+
+// 三视图 → 分镜图 → 镜头视频 chain: what role a node plays as a
+// generation reference. Mirrors the server's referenceRoleOf so the
+// job record, node chips and warnings all agree.
+function referenceRoleOf(node: CanvasNode): string {
+  if (node.studioRole === "storyboard-frame" || /分镜图/.test(node.title))
+    return "storyboard-frame";
+  if (node.studioRole === "character" || /三视图|四视图|角色卡/.test(node.title))
+    return "character-three-view";
+  if (node.studioRole === "scene" || /^场景[-·]/.test(node.title)) return "scene";
+  if (node.studioRole === "prop" || /^道具[-·]/.test(node.title)) return "prop";
+  return "";
+}
+
+function referenceRoleRank(role: string): number {
+  return role === "storyboard-frame"
+    ? 0
+    : role === "character-three-view"
+      ? 1
+      : role === "scene"
+        ? 2
+        : role === "prop"
+          ? 3
+          : 4;
+}
+
+// 角色卡-林晚 → 林晚；场景-林家老屋 → 林家老屋 (for matching a shot's
+// 出场 assets by name in its visual/dialogue text).
+function assetNameOf(node: CanvasNode): string {
+  const match = node.title.match(/^(?:角色卡|场景|道具)[-·](.+)$/);
+  return (match?.[1] ?? node.title).trim();
+}
+
+function shotNoOf(node: CanvasNode): number {
+  const match = node.title.match(/镜\s*(\d+)/);
+  return match ? Number(match[1]) : 0;
+}
+
+function bumpVersion(version: string): string {
+  const match = version.match(/R(\d+)/i);
+  const next = (match ? Number(match[1]) : 1) + 1;
+  return `R${String(next).padStart(2, "0")}`;
+}
+
+const SLASH_TEMPLATES: Array<{ name: string; desc: string; text: string }> = [
+  {
+    name: "多机位九宫格",
+    desc: "同一场景 9 个机位拼成一张图",
+    text: "多机位九宫格：同一场景、同一主体，9 个不同机位（全景、特写、俯拍、仰拍、侧面、背面、过肩、主观视角、远景）拼成 3×3 网格，画面风格与光线保持一致",
+  },
+  {
+    name: "角色三视图",
+    desc: "正面 / 侧面 / 背面设定图",
+    text: "角色三视图：同一角色正面、侧面、背面全身站立并排，纯色背景，服装、发型、体型完全一致，角色设定图风格",
+  },
+  {
+    name: "剧情推演四宫格",
+    desc: "一个动作的四个阶段",
+    text: "剧情推演四宫格：同一角色同一场景，按时间顺序画出动作的四个阶段（起始、发展、高潮、收尾）拼成 2×2 网格，人物与服装保持一致",
+  },
+  {
+    name: "光影校正",
+    desc: "主光方向与氛围光",
+    text: "光影校正：主光从左前方 45° 打入，面部保留柔和阴影层次，背景加一层氛围轮廓光，整体电影感布光，避免死黑和过曝",
+  },
+];
+
+let uidCounter = 0;
+function uid(): string {
+  uidCounter += 1;
+  return `${Date.now().toString(36)}-${uidCounter.toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function nodeW(node: CanvasNode): number {
+  if (node.type === "config") return 340;
+  if (node.type === "script") return 420;
+  if (node.type === "compose") return 340;
+  if (node.type === "text") return 300;
+  if (node.type === "audio") return 320;
+  if (node.aspect === "9:16") return 240;
+  if (node.aspect === "3:4") return 270;
+  if (node.aspect === "1:1") return 300;
+  return 340;
+}
+
+function shotRowH(shot: Shot): number {
+  const lines = Math.max(
+    Math.ceil(shot.visual.length / 6.5),
+    Math.ceil(shot.dialogue.length / 6.5),
+    1,
+  );
+  return Math.max(52, 30 + Math.min(lines, 5) * 23);
+}
+
+// Timeline strip height inside a compose node (ruler + clip blocks).
+const COMPOSE_STRIP_H = 56;
+
+// 生成配置 card fixed height: kind tabs + input counts + supplement
+// prompt + model/params row + 开始生成 button. Fixed rows take ~304px,
+// so 384 leaves the supplement textarea ~80px (status line included).
+const CONFIG_CARD_H = 384;
+
+function cardH(node: CanvasNode): number {
+  if (node.type === "config") return CONFIG_CARD_H;
+  if (node.type === "compose") {
+    const preview =
+      node.aspect === "9:16" ? 380 : node.aspect === "3:4" ? 350 : node.aspect === "1:1" ? 300 : 191;
+    return preview + COMPOSE_STRIP_H;
+  }
+  if (node.type === "image" || node.type === "video") {
+    const w = nodeW(node);
+    if (node.aspect === "16:9") return Math.round((w * 9) / 16);
+    if (node.aspect === "9:16") return 380;
+    if (node.aspect === "3:4") return 350;
+    return w;
+  }
+  if (node.type === "audio") return 104;
+  if (node.type === "script") return 42 + (node.shots.length ? node.shots.reduce((sum, shot) => sum + shotRowH(shot), 0) : 46) + 54;
+  const lines = Math.ceil((node.content.length || 12) / 17) + node.content.split("\n").length - 1;
+  return clamp(56 + lines * 23, 118, 280);
+}
+
+function nodeHeight(node: CanvasNode): number {
+  const caption =
+    TYPE_META[node.type].media && node.type !== "compose" && node.content.trim() ? 36 : 0;
+  const reviewBar = node.review !== "none" ? 42 : 0;
+  const refBar =
+    node.studioRole === "storyboard-frame" || node.studioRole === "shot-video" ? 36 : 0;
+  const composeBar = node.type === "compose" ? 46 : 0;
+  return TITLE_H + cardH(node) + caption + reviewBar + composeBar + refBar;
+}
+
+function portY(node: CanvasNode): number {
+  return TITLE_H + cardH(node) / 2;
+}
+
+function edgePath(x1: number, y1: number, x2: number, y2: number): string {
+  const bend = Math.max(48, Math.abs(x2 - x1) / 2);
+  return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
+}
+
+
+function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasNode>): CanvasNode {
+  return {
+    id: uid(),
+    type,
+    title: TYPE_META[type].defaultTitle,
+    content: "",
+    mediaUrl: "",
+    posterUrl: "",
+    thumbUrl: "",
+    status: "draft",
+    x,
+    y,
+    aspect: "16:9",
+    duration: 5,
+    count: 1,
+    resolution: "2K",
+    groupId: null,
+    shots: type === "script" ? [{ id: uid(), no: "1", duration: "4s", shot: "全景", visual: "", dialogue: "" }] : [],
+    localOnly: false,
+    asset: false,
+    generationError: "",
+    generationJobId: null,
+    generationStartedAt: null,
+    review: "none",
+    version: "",
+    studioRole: "",
+    episode: 0,
+    genKind: "image",
+    genModel: "",
+    ...patch,
+  };
+}
+
+function formatElapsed(startedAt: string | null, now: number): string {
+  if (!startedAt) return "";
+  const secs = Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000));
+  const m = Math.floor(secs / 60);
+  const rest = secs % 60;
+  return m > 0 ? `已等 ${m} 分 ${String(rest).padStart(2, "0")} 秒` : `已等 ${rest} 秒`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 生成配置 hub: input counts + assembled prompt                        */
+/*                                                                    */
+/* Upstream nodes wired into the hub are its inputs: text/script     */
+/* nodes are 提示词， image nodes 参考图， video/compose 参考视频，    */
+/* audio 参考音频. 开始生成 assembles upstream prompt text + the     */
+/* hub's supplement + @reference expansion into one prompt and       */
+/* enqueues real generation into a downstream target node.           */
+/* ------------------------------------------------------------------ */
+
+function configInputCounts(parents: CanvasNode[]): {
+  prompts: number;
+  images: number;
+  videos: number;
+  audios: number;
+} {
+  return {
+    prompts: parents.filter((n) => n.type === "text" || n.type === "script" || n.type === "config").length,
+    images: parents.filter((n) => n.type === "image").length,
+    videos: parents.filter((n) => n.type === "video" || n.type === "compose").length,
+    audios: parents.filter((n) => n.type === "audio").length,
+  };
+}
+
+function assembleConfigPrompt(
+  node: CanvasNode,
+  parents: CanvasNode[],
+  allNodes: CanvasNode[],
+): { prompt: string; referenceNodes: CanvasNode[] } {
+  const promptParents = parents.filter(
+    (n) => n.type === "text" || n.type === "script" || n.type === "config",
+  );
+  const mediaParents = parents.filter(
+    (n) => n.type === "image" || n.type === "video" || n.type === "compose" || n.type === "audio",
+  );
+  const parentText = (n: CanvasNode): string => {
+    if (n.type === "script" && n.shots.length) {
+      const shots = n.shots
+        .map((shot) => `镜${shot.no} ${shot.duration} ${shot.shot}：${shot.visual}${shot.dialogue ? `｜台词：${shot.dialogue}` : ""}`)
+        .join("\n");
+      return [n.content.trim(), shots].filter(Boolean).join("\n");
+    }
+    return n.content.trim();
+  };
+  const supplement = node.content.trim();
+  const scanText = [supplement, ...promptParents.map(parentText)].join("\n");
+  const parentIds = new Set(parents.map((n) => n.id));
+  const refs = allNodes.filter(
+    (n) => n.id !== node.id && !parentIds.has(n.id) && scanText.includes(`@${n.title}`),
+  );
+  const lines: string[] = [];
+  const withText = promptParents.filter((n) => parentText(n));
+  if (withText.length) {
+    lines.push("【上游提示词】");
+    for (const parent of withText) lines.push(`- 「${parent.title}」：${parentText(parent)}`);
+  }
+  if (supplement) lines.push("", "【补充提示词】", supplement);
+  if (refs.length) {
+    lines.push("", "【@引用展开】");
+    for (const ref of refs) {
+      lines.push(
+        `- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 600)}` : ""}${ref.mediaUrl && !ref.mediaUrl.startsWith("blob:") ? `（媒体：${ref.mediaUrl}）` : ""}`,
+      );
+    }
+  }
+  if (mediaParents.length) {
+    lines.push("", "【参考素材】");
+    for (const parent of mediaParents) {
+      const kindLabel =
+        parent.type === "image" ? "参考图" : parent.type === "audio" ? "参考音频" : "参考视频";
+      lines.push(
+        `- ${kindLabel}「${parent.title}」${parent.mediaUrl && !parent.mediaUrl.startsWith("blob:") ? `（媒体：${parent.mediaUrl}）` : "（还没生成/上传）"}${parent.content.trim() ? `，说明：${parent.content.trim().slice(0, 300)}` : ""}`,
+      );
+    }
+  }
+  const referenceNodes = [...mediaParents, ...refs].filter(
+    (n, i, arr) => arr.findIndex((m) => m.id === n.id) === i,
+  );
+  return { prompt: lines.join("\n").trim(), referenceNodes };
+}
+
+/* ------------------------------------------------------------------ */
+/* Video node player — poster image first, video only on play          */
+/*                                                                    */
+/* The old preview fetched every on-screen video's metadata + first   */
+/* frame (concurrency-capped). On the user's network a wall of shot   */
+/* nodes starved: most sat on 正在加载画面 forever and clicking a     */
+/* node selected it / popped the generator instead of playing. Now:   */
+/* the node shows its stored poster frame (a plain small image,       */
+/* extracted server-side by the generating/backfill agent, or        */
+/* locally on upload) and the video file itself is not fetched at     */
+/* all until the user presses play. Play/pause/seek/mute/expand are   */
+/* custom controls inside the node; every pointer event in the        */
+/* player stops propagation so canvas drag/select/generator never     */
+/* fight playback. Double-click or the expand button opens the big    */
+/* modal player. Load failure / slow load surface a retry instead of  */
+/* an endless spinner.                                                */
+/* ------------------------------------------------------------------ */
+
+function formatClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const total = Math.round(seconds);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// Extract one frame as a small JPEG. Used for local uploads (fast,
+// file already on device) and as the client-side fallback when the
+// server backfill has not produced a poster yet. Sequential callers
+// only — never a wall of parallel video loads.
+async function extractPosterJpeg(src: string, timeoutMs = 25000): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
+    // Only external URLs need CORS mode for an untainted canvas.
+    // Same-origin blob paths and local object URLs must NOT set it:
+    // the blob endpoint sends no CORS headers, and a CORS-mode
+    // request without them fails even same-origin.
+    if (/^https?:\/\//.test(src)) video.crossOrigin = "anonymous";
+    let settled = false;
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute("src");
+      try {
+        video.load();
+      } catch {
+        /* already gone */
+      }
+      resolve(blob);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    video.onloadedmetadata = () => {
+      const target =
+        Number.isFinite(video.duration) && video.duration > 0
+          ? Math.min(0.5, video.duration / 2)
+          : 0.5;
+      try {
+        video.currentTime = target;
+      } catch {
+        finish(null);
+      }
+    };
+    video.onseeked = () => {
+      try {
+        const scale = video.videoWidth > 480 ? 480 / video.videoWidth : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+        const ctx2d = canvas.getContext("2d");
+        if (!ctx2d || canvas.width < 2 || canvas.height < 2) {
+          finish(null);
+          return;
+        }
+        ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => finish(blob), "image/jpeg", 0.82);
+      } catch {
+        finish(null);
+      }
+    };
+    video.onerror = () => finish(null);
+    video.src = src;
+  });
+}
+
+async function blobToBase64(blob: Blob): Promise<string> {
+  return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+}
+
+// Shrink an image to a width-480 JPEG thumbnail. Used for local
+// uploads (file already on device) and as the client-side fallback
+// when the server backfill has not produced a thumbnail yet.
+// Sequential callers only. No crossOrigin: same-origin blob paths
+// must not use CORS mode (the blob endpoint sends no CORS headers),
+// and a cross-origin image without CORS would taint the canvas and
+// resolve null — the server backfill covers those.
+async function extractThumbJpeg(src: string, timeoutMs = 25000): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (blob: Blob | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(blob);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => {
+      try {
+        const scale = img.naturalWidth > 480 ? 480 / img.naturalWidth : 1;
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx2d = canvas.getContext("2d");
+        if (!ctx2d || canvas.width < 2 || canvas.height < 2) {
+          finish(null);
+          return;
+        }
+        ctx2d.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => finish(blob), "image/jpeg", 0.82);
+      } catch {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
+    img.src = src;
+  });
+}
+
+// Cache-busting query for image reload retries. Local object URLs
+// and data URLs must stay untouched.
+function withRetryBust(url: string, bust: number): string {
+  if (!bust || url.startsWith("blob:") || url.startsWith("data:")) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}r=${bust}`;
+}
+
+const VIDEO_PLAY_EVENT = "canvas-video-play";
+
+/* Playable-video hook shared by the in-node player and the big modal.
+   Two real-device failure modes shaped this:
+   1. The <video> element must already exist when the user taps, and
+      play() must be called synchronously inside that tap. Mounting
+      the element on click and calling play() from an effect loses
+      the user gesture, and mobile browsers (iOS especially) then
+      reject playback with sound — the poster just sits there.
+      So the element is always mounted with preload="none" (nothing
+      is fetched until play) under the poster image.
+   2. Some blob gateways serve the whole file without byte-range
+      support; iOS Safari refuses to stream MP4 that way and seeking
+      is impossible, while desktop Chromium tolerates it. If direct
+      playback errors or stalls, we download the file once into a
+      local object URL (with progress) and play from memory, which
+      also makes seeking instant. If that async play() is blocked,
+      a big tap-to-play button is shown — that tap is the gesture. */
+function usePlayableVideo(mediaUrl: string, playEventId: string) {
+  const [started, setStarted] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [buffering, setBuffering] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [downloadPct, setDownloadPct] = useState<number | null>(null);
+  const [blockedSound, setBlockedSound] = useState(false);
+  const [needsTap, setNeedsTap] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [localSrc, setLocalSrc] = useState("");
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const localSrcRef = useRef("");
+  const fallbackTriedRef = useRef(false);
+  const downloadingRef = useRef(false);
+  const seekingRef = useRef(false);
+  const wantPlayRef = useRef(false);
+  const [hasPlayed, setHasPlayed] = useState(false);
+  const mutedRef = useRef(false);
+  mutedRef.current = muted;
+
+  // Reset everything when the node gets a different video.
+  useEffect(() => {
+    setStarted(false);
+    setPlaying(false);
+    setBuffering(false);
+    setError("");
+    setNotice("");
+    setDownloadPct(null);
+    setBlockedSound(false);
+    setNeedsTap(false);
+    setTime(0);
+    setDuration(0);
+    setHasPlayed(false);
+    wantPlayRef.current = false;
+    setLocalSrc("");
+    fallbackTriedRef.current = false;
+    downloadingRef.current = false;
+    if (localSrcRef.current) {
+      URL.revokeObjectURL(localSrcRef.current);
+      localSrcRef.current = "";
+    }
+  }, [mediaUrl]);
+
+  useEffect(
+    () => () => {
+      if (localSrcRef.current) URL.revokeObjectURL(localSrcRef.current);
+    },
+    [],
+  );
+
+  // Only one video plays at a time (nodes and the modal share this).
+  useEffect(() => {
+    const onOtherPlay = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (detail !== playEventId) videoRef.current?.pause();
+    };
+    window.addEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
+    return () => window.removeEventListener(VIDEO_PLAY_EVENT, onOtherPlay);
+  }, [playEventId]);
+
+  const fallbackDownload = useCallback(
+    async (reason: string) => {
+      if (fallbackTriedRef.current || downloadingRef.current || !mediaUrl) return;
+      fallbackTriedRef.current = true;
+      downloadingRef.current = true;
+      setError("");
+      setBlockedSound(false);
+      setNotice(reason);
+      setDownloadPct(0);
+      setBuffering(true);
+      try {
+        const res = await fetch(mediaUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const total = Number(res.headers.get("content-length") ?? 0);
+        let blob: Blob;
+        if (res.body && total > 0) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.length;
+              setDownloadPct(Math.min(99, Math.round((received / total) * 100)));
+            }
+          }
+          blob = new Blob(chunks as BlobPart[], {
+            type: res.headers.get("content-type") || "video/mp4",
+          });
+        } else {
+          blob = await res.blob();
+        }
+        if (blob.size === 0) throw new Error("文件为空");
+        const url = URL.createObjectURL(
+          blob.type ? blob : new Blob([blob], { type: "video/mp4" }),
+        );
+        localSrcRef.current = url;
+        setLocalSrc(url);
+        setDownloadPct(null);
+        setNotice(wantPlayRef.current ? "视频已下载到本地" : "");
+        setNeedsTap(wantPlayRef.current);
+      } catch (err) {
+        setDownloadPct(null);
+        setBuffering(false);
+        setNotice("");
+        setError(
+          `视频下载失败（${err instanceof Error ? err.message : "网络错误"}），检查网络后重试，或先下载到本地看`,
+        );
+      } finally {
+        downloadingRef.current = false;
+      }
+    },
+    [mediaUrl],
+  );
+
+  const playNow = useCallback(
+    (mutedOverride?: boolean) => {
+      const video = videoRef.current;
+      if (!video) return;
+      setStarted(true);
+      wantPlayRef.current = true;
+      setError("");
+      setNeedsTap(false);
+      window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: playEventId }));
+      video.muted = mutedOverride ?? mutedRef.current;
+      setBuffering(video.readyState < 3);
+      void video.play().catch((err: unknown) => {
+        wantPlayRef.current = false;
+        setPlaying(false);
+        setBuffering(false);
+        const name = err instanceof Error ? err.name : "";
+        if (name === "NotAllowedError") {
+          if (!video.muted) setBlockedSound(true);
+          else setNeedsTap(true);
+        } else if (name === "NotSupportedError") {
+          void fallbackDownload("浏览器不支持直连播放这个视频，正在下载到本地播放…");
+        } else if (name !== "AbortError") {
+          setNeedsTap(true);
+        }
+      });
+    },
+    [playEventId, fallbackDownload],
+  );
+
+  // Local copy ready: try to play immediately; if the browser wants
+  // a fresh gesture, needsTap keeps the big play button up.
+  useEffect(() => {
+    if (localSrc && started && wantPlayRef.current) playNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [localSrc]);
+
+  const togglePlay = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused || video.ended) {
+      if (video.ended) video.currentTime = 0;
+      playNow();
+    } else {
+      wantPlayRef.current = false;
+      video.pause();
+    }
+  }, [playNow]);
+
+  const retry = useCallback(() => {
+    const video = videoRef.current;
+    setError("");
+    setNotice("");
+    setBlockedSound(false);
+    if (localSrcRef.current) {
+      playNow();
+      return;
+    }
+    fallbackTriedRef.current = false;
+    if (video) {
+      video.load();
+      playNow();
+    }
+  }, [playNow]);
+
+  // Stall watchdog: direct streaming that never becomes playable
+  // (no range support, dead connection) falls back to local download
+  // instead of spinning forever.
+  useEffect(() => {
+    if (!started || playing || error || downloadPct !== null) return;
+    const timer = window.setTimeout(() => {
+      const video = videoRef.current;
+      if (!video || !wantPlayRef.current || video.readyState >= 3) return;
+      if (!localSrcRef.current) {
+        void fallbackDownload("直连加载太慢，正在把视频下载到本地播放…");
+      } else {
+        setNotice("本地视频加载有点慢，点播放键再试一次");
+        setNeedsTap(true);
+        setBuffering(false);
+      }
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [started, playing, error, downloadPct, fallbackDownload]);
+
+  const handlers = {
+    onLoadedMetadata: (e: { currentTarget: HTMLVideoElement }) =>
+      setDuration(e.currentTarget.duration || 0),
+    onCanPlay: () => {
+      setBuffering(false);
+      setNotice("");
+    },
+    onPlaying: () => {
+      setPlaying(true);
+      setHasPlayed(true);
+      setBuffering(false);
+      setNotice("");
+      setNeedsTap(false);
+      setBlockedSound(false);
+    },
+    onPause: () => {
+      // Paused by another node starting, or by the user: no longer
+      // "trying to play", so the stall watchdog must not fire.
+      wantPlayRef.current = false;
+      setPlaying(false);
+    },
+    onWaiting: () => setBuffering(true),
+    onStalled: () => setBuffering(true),
+    onTimeUpdate: (e: { currentTarget: HTMLVideoElement }) => {
+      if (!seekingRef.current) setTime(e.currentTarget.currentTime);
+    },
+    onEnded: () => setPlaying(false),
+    onError: () => {
+      const code = videoRef.current?.error?.code ?? 0;
+      setPlaying(false);
+      setBuffering(false);
+      if (!localSrcRef.current && !fallbackTriedRef.current) {
+        void fallbackDownload(
+          code === 4
+            ? "浏览器不支持直连播放这个视频，正在下载到本地播放…"
+            : "视频直连加载失败，正在下载到本地播放…",
+        );
+        return;
+      }
+      setError(
+        code === 2
+          ? "网络中断，视频没加载完，检查网络后重试"
+          : code === 3
+            ? "视频解码失败，这个文件可能损坏了，可以下载下来用本地播放器试试"
+            : code === 4
+              ? "这个浏览器不支持该视频格式，可以下载下来用本地播放器看"
+              : "视频加载失败，检查网络后重试",
+      );
+    },
+  };
+
+  const seekTo = useCallback((next: number) => {
+    const video = videoRef.current;
+    setTime(next);
+    if (video) {
+      try {
+        video.currentTime = next;
+      } catch {
+        /* metadata not ready yet */
+      }
+    }
+  }, []);
+
+  return {
+    videoRef,
+    src: localSrc || mediaUrl,
+    isLocal: Boolean(localSrc),
+    started,
+    setStarted,
+    playing,
+    buffering,
+    error,
+    notice,
+    downloadPct,
+    blockedSound,
+    needsTap,
+    time,
+    duration,
+    muted,
+    setMuted: (m: boolean) => {
+      setMuted(m);
+      if (videoRef.current) videoRef.current.muted = m;
+    },
+    seekingRef,
+    hasPlayed,
+    playNow,
+    togglePlay,
+    retry,
+    seekTo,
+    handlers,
+  };
+}
+
+function VideoNodePlayer({
+  node,
+  nearView,
+  onOpenBig,
+  onRetryPoster,
+}: {
+  node: CanvasNode;
+  nearView: boolean;
+  onOpenBig: () => void;
+  onRetryPoster: () => void;
+}) {
+  const [posterFailed, setPosterFailed] = useState(false);
+  // Poster loads from canvas near-viewport math (latched), not the
+  // browser's loading=lazy heuristic inside the scaled canvas.
+  const [posterStarted, setPosterStarted] = useState(nearView);
+  useEffect(() => {
+    if (nearView) setPosterStarted(true);
+  }, [nearView]);
+  const player = usePlayableVideo(node.mediaUrl, node.id);
+  const isTimeline = node.studioRole === "timeline" || node.type === "compose";
+  const showPoster = Boolean(node.posterUrl) && !posterFailed;
+  const {
+    started,
+    playing,
+    buffering,
+    error,
+    notice,
+    downloadPct,
+    blockedSound,
+    needsTap,
+    time,
+    duration,
+    muted,
+  } = player;
+
+  const ctrlBtn =
+    "grid h-8 w-8 shrink-0 place-items-center rounded-full text-white transition hover:bg-white/15 active:scale-95";
+
+  return (
+    <div
+      role="group"
+      aria-label={`视频：${node.title}`}
+      className="relative h-full w-full cursor-pointer bg-black"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        player.togglePlay();
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        player.videoRef.current?.pause();
+        onOpenBig();
+      }}
+    >
+      {/* Always mounted so play() can run inside the tap gesture;
+          preload="none" means nothing downloads until then. */}
+      <video
+        key={player.src}
+        ref={player.videoRef}
+        src={player.src}
+        aria-label={node.title}
+        playsInline
+        preload="none"
+        muted={muted}
+        className="absolute inset-0 h-full w-full bg-black object-contain"
+        {...player.handlers}
+      />
+      {showPoster && posterStarted && !player.hasPlayed && (
+        <img
+          src={node.posterUrl}
+          alt={`${node.title} 封面`}
+          draggable={false}
+          loading="eager"
+          decoding="async"
+          onError={() => setPosterFailed(true)}
+          className="absolute inset-0 h-full w-full object-cover"
+        />
+      )}
+      {!showPoster && !player.hasPlayed && (
+        <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)] px-5 text-center">
+          <div className="space-y-2 pb-10">
+            <div className="flex justify-center text-[#55555f]">
+              <IconVideo size={40} />
+            </div>
+            <p className="text-xs text-[var(--dim)]">
+              {posterFailed ? "封面没加载出来，点播放键直接看视频" : "封面生成中…点播放键也能直接看"}
+            </p>
+            <button
+              type="button"
+              aria-label={`重新生成封面：${node.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPosterFailed(false);
+                onRetryPoster();
+              }}
+              className="rounded-full border border-white/15 px-3 py-1 text-xs text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+            >
+              重新生成封面
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* buffering / downloading overlay — poster stays visible */}
+      {started && (buffering || downloadPct !== null) && !error && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 grid place-items-center bg-black/25"
+        >
+          <div className="flex w-3/4 max-w-[220px] flex-col items-center gap-2">
+            <span className="h-9 w-9 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+            {downloadPct !== null && (
+              <>
+                <span className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                  <span
+                    className="block h-full rounded-full bg-cyan-300 transition-[width]"
+                    style={{ width: `${downloadPct}%` }}
+                  />
+                </span>
+                <span className="text-center text-[11px] leading-snug text-white/90">
+                  {notice} {downloadPct}%
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* error / blocked-sound / needs-tap message with real exits */}
+      {started && (error || blockedSound || (needsTap && notice)) && !playing && (
+        <div
+          className="absolute inset-x-2 bottom-12 rounded-xl border border-white/10 bg-black/85 px-3 py-2.5 text-center backdrop-blur"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <p className="text-xs leading-relaxed text-[#e6e6eb]">
+            {error ||
+              (blockedSound
+                ? "浏览器拦截了带声音播放，可以先静音播放，再点喇叭打开声音"
+                : notice)}
+          </p>
+          <div className="mt-1.5 flex flex-wrap justify-center gap-2">
+            {blockedSound && !error ? (
+              <button
+                type="button"
+                aria-label={`静音播放：${node.title}`}
+                onClick={() => {
+                  player.setMuted(true);
+                  player.playNow(true);
+                }}
+                className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+              >
+                静音播放
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label={`重新加载视频：${node.title}`}
+                onClick={player.retry}
+                className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+              >
+                重试
+              </button>
+            )}
+            <a
+              aria-label={`下载视频：${node.title}`}
+              href={node.mediaUrl}
+              download
+              target="_blank"
+              rel="noreferrer"
+              className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10"
+            >
+              下载
+            </a>
+            <button
+              type="button"
+              aria-label={`放大播放：${node.title}`}
+              onClick={() => {
+                player.videoRef.current?.pause();
+                onOpenBig();
+              }}
+              className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10 active:scale-[0.98]"
+            >
+              放大播放
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* center play button */}
+      {!playing && downloadPct === null && (
+        <button
+          type="button"
+          aria-label={`播放视频：${node.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            player.togglePlay();
+          }}
+          className="absolute left-1/2 top-1/2 grid h-14 w-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/55 text-white shadow-[0_8px_28px_rgba(0,0,0,0.55)] backdrop-blur-sm transition hover:bg-black/70 hover:scale-105 active:scale-95"
+        >
+          <span className="translate-x-[2px]">
+            <IconPlay size={26} />
+          </span>
+        </button>
+      )}
+
+      {/* badges + expand + download */}
+      <div className="absolute left-2 top-2 flex items-center gap-1.5">
+        {isTimeline && (
+          <span className="rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white shadow">
+            成片
+          </span>
+        )}
+        {!started && node.duration > 0 && (
+          <span className="rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm">
+            {formatClock(node.duration)}
+          </span>
+        )}
+      </div>
+      <div className="absolute right-2 top-2 flex items-center gap-1.5">
+        <a
+          aria-label={`下载视频：${node.title}`}
+          title="下载视频"
+          href={node.mediaUrl}
+          download
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75 active:scale-95"
+        >
+          <IconDownload size={15} />
+        </a>
+        <button
+          type="button"
+          aria-label={`放大播放：${node.title}`}
+          title="放大播放（双击画面也可以）"
+          onClick={(e) => {
+            e.stopPropagation();
+            player.videoRef.current?.pause();
+            onOpenBig();
+          }}
+          className="grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75 active:scale-95"
+        >
+          <IconExpand size={15} />
+        </button>
+      </div>
+
+      {/* in-node controls once playback has started */}
+      {started && (
+        <div
+          className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/85 via-black/50 to-transparent px-1.5 pb-1 pt-5"
+          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label={playing ? `暂停视频：${node.title}` : `播放视频：${node.title}`}
+            onClick={player.togglePlay}
+            className={ctrlBtn}
+          >
+            {playing ? <IconPause size={16} /> : <IconPlay size={16} />}
+          </button>
+          <span className="shrink-0 text-[11px] tabular-nums text-white/90">
+            {formatClock(time)}/{formatClock(duration || node.duration)}
+          </span>
+          <input
+            type="range"
+            aria-label={`播放进度：${node.title}`}
+            min={0}
+            max={duration > 0 ? duration : node.duration || 1}
+            step={0.1}
+            value={Math.min(time, duration > 0 ? duration : time)}
+            onPointerDown={() => {
+              player.seekingRef.current = true;
+            }}
+            onPointerUp={() => {
+              player.seekingRef.current = false;
+            }}
+            onChange={(e) => player.seekTo(Number(e.target.value))}
+            className="h-1 min-h-0 min-w-0 flex-1 cursor-pointer accent-cyan-300"
+          />
+          <button
+            type="button"
+            aria-label={muted ? `取消静音：${node.title}` : `静音：${node.title}`}
+            onClick={() => player.setMuted(!muted)}
+            className={ctrlBtn}
+          >
+            {muted ? <IconVolumeMute size={16} /> : <IconVolume size={16} />}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* Big modal player: native controls for seek/fullscreen, plus the
+   same gesture-safe start, local-download fallback and error exits
+   as the node player. Autoplay is attempted on open; when the
+   browser blocks it, a big play button is the gesture. */
+function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
+  const player = usePlayableVideo(node.mediaUrl, `modal-${node.id}`);
+  const { playing, buffering, error, notice, downloadPct, blockedSound } = player;
+
+  useEffect(() => {
+    player.playNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] grid place-items-center bg-black/88 p-3 backdrop-blur-sm sm:p-6"
+      role="dialog"
+      aria-label={`放大播放：${node.title}`}
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-full w-full max-w-3xl flex-col items-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-2 flex w-full items-center gap-2 px-1">
+          <p className="min-w-0 flex-1 truncate text-sm font-medium text-white">
+            {node.title}
+            {(node.studioRole === "timeline" || node.type === "compose") && (
+              <span className="ml-2 rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white">
+                成片
+              </span>
+            )}
+          </p>
+          <a
+            aria-label={`下载视频：${node.title}`}
+            href={node.mediaUrl}
+            download
+            target="_blank"
+            rel="noreferrer"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10"
+          >
+            <IconDownload size={16} />
+          </a>
+          <button
+            type="button"
+            aria-label="关闭大窗播放"
+            autoFocus
+            onClick={onClose}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10"
+          >
+            <IconX size={16} />
+          </button>
+        </div>
+        <div className="relative">
+          <video
+            key={player.src}
+            ref={player.videoRef}
+            src={player.src}
+            poster={node.posterUrl || undefined}
+            aria-label={node.title}
+            controls
+            playsInline
+            preload="auto"
+            className="max-h-[80dvh] w-auto max-w-full rounded-2xl bg-black shadow-2xl"
+            {...player.handlers}
+          />
+          {!playing && downloadPct === null && !error && (
+            <button
+              type="button"
+              aria-label={`播放视频：${node.title}`}
+              onClick={() => player.togglePlay()}
+              className="absolute left-1/2 top-1/2 grid h-16 w-16 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-white shadow-[0_8px_28px_rgba(0,0,0,0.55)] backdrop-blur-sm transition hover:bg-black/75 active:scale-95"
+            >
+              <span className="translate-x-[2px]">
+                <IconPlay size={30} />
+              </span>
+            </button>
+          )}
+          {(buffering || downloadPct !== null) && !error && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 grid place-items-center"
+            >
+              <div className="flex w-3/4 max-w-[260px] flex-col items-center gap-2">
+                <span className="h-10 w-10 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+                {downloadPct !== null && (
+                  <>
+                    <span className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                      <span
+                        className="block h-full rounded-full bg-cyan-300 transition-[width]"
+                        style={{ width: `${downloadPct}%` }}
+                      />
+                    </span>
+                    <span className="text-center text-xs leading-snug text-white/90">
+                      {notice} {downloadPct}%
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+        {(error || blockedSound) && !playing && (
+          <div className="mt-3 w-full max-w-md rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-center">
+            <p className="text-xs leading-relaxed text-[#e6e6eb]">
+              {error || "浏览器拦截了带声音播放，可以先静音播放，再用播放器喇叭打开声音"}
+            </p>
+            <div className="mt-1.5 flex flex-wrap justify-center gap-2">
+              {blockedSound && !error ? (
+                <button
+                  type="button"
+                  aria-label={`静音播放：${node.title}`}
+                  onClick={() => {
+                    player.setMuted(true);
+                    player.playNow(true);
+                  }}
+                  className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                >
+                  静音播放
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`重新加载视频：${node.title}`}
+                  onClick={player.retry}
+                  className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                >
+                  重试
+                </button>
+              )}
+              <a
+                aria-label={`下载视频：${node.title}`}
+                href={node.mediaUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10"
+              >
+                下载
+              </a>
+            </div>
+          </div>
+        )}
+        <p className="mt-2 text-xs text-white/60">点空白处或按 Esc 关闭</p>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Image node — thumbnail first, click for the original               */
+/*                                                                    */
+/* Generated images are ~1MB webp originals. Rendering them          */
+/* full-size with loading="lazy" inside the scaled canvas left a     */
+/* wall of asset cards black on slow networks (lazy-load thresholds  */
+/* are computed against the unscaled layout, and a failed/slow load  */
+/* showed only black + alt text, with no retry). Now the node shows  */
+/* its width-480 thumbnail (backfilled server-side for older nodes), */
+/* loading starts from the canvas's own near-viewport math instead   */
+/* of the browser's lazy heuristic, a labelled placeholder covers    */
+/* the wait, failures auto-retry twice then offer a manual reload,   */
+/* and clicking the picture opens the original in the big viewer.    */
+/* Selection/drag happen via the title bar, same as video nodes.     */
+/* ------------------------------------------------------------------ */
+
+function NodeImage({
+  node,
+  nearView,
+  onOpenBig,
+}: {
+  node: CanvasNode;
+  nearView: boolean;
+  onOpenBig: () => void;
+}) {
+  const thumb = node.thumbUrl;
+  const full = node.mediaUrl;
+  // Latch: once the node has been near the viewport its picture
+  // loads (eagerly) and stays loaded when panning away.
+  const [started, setStarted] = useState(nearView);
+  const [useFull, setUseFull] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [bust, setBust] = useState(0);
+  const retryTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    if (nearView) setStarted(true);
+  }, [nearView]);
+  useEffect(() => () => window.clearTimeout(retryTimerRef.current), []);
+
+  const baseSrc = useFull || !thumb ? full : thumb;
+  const src = started ? withRetryBust(baseSrc, bust) : "";
+
+  // A load that is merely slow must say so (and offer a manual
+  // reload) instead of sitting black forever; the in-flight load
+  // keeps going and clears this when it lands.
+  useEffect(() => {
+    if (!started || loaded || failed) return;
+    const timer = window.setTimeout(() => setSlow(true), 15000);
+    return () => window.clearTimeout(timer);
+  }, [started, loaded, failed, src]);
+
+  const reload = () => {
+    window.clearTimeout(retryTimerRef.current);
+    setFailed(false);
+    setLoaded(false);
+    setSlow(false);
+    setAttempt(0);
+    setBust((b) => b + 1);
+  };
+
+  const onError = () => {
+    // Thumbnail broken but original may be fine: fall through to it.
+    if (!useFull && thumb && thumb !== full) {
+      setUseFull(true);
+      setAttempt(0);
+      return;
+    }
+    if (attempt < 2) {
+      const next = attempt + 1;
+      setAttempt(next);
+      retryTimerRef.current = window.setTimeout(
+        () => setBust((b) => b + 1),
+        next === 1 ? 800 : 2000,
+      );
+    } else {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <div
+      role="group"
+      aria-label={`图片：${node.title}`}
+      className="relative h-full w-full cursor-zoom-in bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)]"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenBig();
+      }}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      {src && !failed && (
+        <img
+          key={src}
+          src={src}
+          alt={node.title}
+          draggable={false}
+          loading="eager"
+          decoding="async"
+          onLoad={() => {
+            setLoaded(true);
+            setSlow(false);
+          }}
+          onError={onError}
+          className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${loaded ? "opacity-100" : "opacity-0"}`}
+        />
+      )}
+      {!loaded && !failed && (
+        <div className="absolute inset-0 grid place-items-center px-5 text-center">
+          <div className="space-y-2">
+            <span
+              aria-hidden="true"
+              className="mx-auto block h-8 w-8 animate-spin rounded-full border-[3px] border-cyan-300/25 border-t-cyan-300"
+            />
+            <p className="text-xs text-[var(--dim)]">
+              {slow ? "图片加载较慢，网络可能不稳" : "图片加载中…"}
+            </p>
+            {slow && (
+              <button
+                type="button"
+                aria-label={`重新加载图片：${node.title}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  reload();
+                }}
+                className="rounded-full border border-white/15 px-3 py-1 text-xs text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+              >
+                重新加载
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {failed && (
+        <div className="absolute inset-0 grid place-items-center px-5 text-center">
+          <div className="space-y-2">
+            <div className="flex justify-center text-[#55555f]">
+              <IconImage size={36} />
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--dim)]">
+              图片没加载出来，网络可能不稳
+            </p>
+            <button
+              type="button"
+              aria-label={`重新加载图片：${node.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                reload();
+              }}
+              className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+            >
+              重新加载
+            </button>
+          </div>
+        </div>
+      )}
+      {loaded && (
+        <button
+          type="button"
+          aria-label={`放大看图：${node.title}`}
+          title="点开看原图"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBig();
+          }}
+          className="absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75 active:scale-95"
+        >
+          <IconExpand size={15} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/* Big image viewer: the original file, with the thumbnail shown
+   instantly underneath while it loads, auto-retry on failure, and
+   download / close exits. Esc and backdrop click close it. */
+function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [bust, setBust] = useState(0);
+  const retryTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retryTimerRef.current), []);
+
+  const src = withRetryBust(node.mediaUrl, bust);
+  const onError = () => {
+    if (attempt < 2) {
+      const next = attempt + 1;
+      setAttempt(next);
+      retryTimerRef.current = window.setTimeout(
+        () => setBust((b) => b + 1),
+        next === 1 ? 800 : 2000,
+      );
+    } else {
+      setFailed(true);
+    }
+  };
+  const reload = () => {
+    window.clearTimeout(retryTimerRef.current);
+    setFailed(false);
+    setLoaded(false);
+    setAttempt(0);
+    setBust((b) => b + 1);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] grid place-items-center bg-black/88 p-3 backdrop-blur-sm sm:p-6"
+      role="dialog"
+      aria-label={`放大看图：${node.title}`}
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-full w-full max-w-3xl flex-col items-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-2 flex w-full items-center gap-2 px-1">
+          <p className="min-w-0 flex-1 truncate text-sm font-medium text-white">{node.title}</p>
+          <a
+            aria-label={`下载原图：${node.title}`}
+            href={node.mediaUrl}
+            download
+            target="_blank"
+            rel="noreferrer"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10"
+          >
+            <IconDownload size={16} />
+          </a>
+          <button
+            type="button"
+            aria-label="关闭大图"
+            autoFocus
+            onClick={onClose}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10"
+          >
+            <IconX size={16} />
+          </button>
+        </div>
+        <div className="relative grid min-h-[240px] w-full place-items-center">
+          {node.thumbUrl && !loaded && !failed && (
+            <img
+              src={node.thumbUrl}
+              alt=""
+              draggable={false}
+              className="max-h-[80dvh] w-auto max-w-full rounded-2xl object-contain opacity-70"
+            />
+          )}
+          {!failed && (
+            <img
+              key={src}
+              src={src}
+              alt={node.title}
+              draggable={false}
+              loading="eager"
+              decoding="async"
+              onLoad={() => setLoaded(true)}
+              onError={onError}
+              className={`max-h-[80dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl ${loaded ? "" : "absolute opacity-0"}`}
+            />
+          )}
+          {!loaded && !failed && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 grid place-items-center"
+            >
+              <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/45 px-4 py-3">
+                <span className="h-9 w-9 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
+                <span className="text-xs text-white/90">原图加载中…</span>
+              </div>
+            </div>
+          )}
+          {failed && (
+            <div className="space-y-2 px-5 py-10 text-center">
+              <div className="flex justify-center text-[#55555f]">
+                <IconImage size={40} />
+              </div>
+              <p className="text-sm text-[#d8d8de]">原图没加载出来，网络可能不稳</p>
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  aria-label={`重新加载原图：${node.title}`}
+                  onClick={reload}
+                  className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                >
+                  重新加载
+                </button>
+                <a
+                  aria-label={`下载原图：${node.title}`}
+                  href={node.mediaUrl}
+                  download
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10"
+                >
+                  下载原图
+                </a>
+              </div>
+            </div>
+          )}
+        </div>
+        <p className="mt-2 text-xs text-white/60">点空白处或按 Esc 关闭</p>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Node card — media first, title above the card, no form fields       */
+/* ------------------------------------------------------------------ */
+
+/* Timeline strip inside a 视频合成 node: ruler ticks + one block per
+   connected clip (poster thumb when the clip has one), widths
+   proportional to clip durations — the LibTV compose-node look. */
+function ComposeTimeline({ clips }: { clips: CanvasNode[] }) {
+  const videos = clips.filter((c) => c.type === "video" || c.type === "compose");
+  const audios = clips.filter((c) => c.type === "audio");
+  const total = Math.max(
+    20,
+    videos.reduce((sum, c) => sum + (c.duration || 5), 0),
+  );
+  const ticks: number[] = [];
+  for (let t = 0; t <= total; t += 5) ticks.push(t);
+  return (
+    <div
+      className="shrink-0 border-t border-white/8 bg-black/35 px-2.5 pb-2 pt-1"
+      style={{ height: COMPOSE_STRIP_H }}
+      aria-label={`合成时间线：${videos.length} 个视频片段${audios.length ? `，${audios.length} 条音频` : ""}`}
+    >
+      <div className="relative h-3.5 text-[9px] leading-none text-[var(--dim)]">
+        {ticks.map((t) => (
+          <span
+            key={t}
+            className="absolute -translate-x-1/2 whitespace-nowrap"
+            style={{ left: `${(t / total) * 100}%` }}
+          >
+            {Math.floor(t / 60)}:{String(t % 60).padStart(2, "0")}
+          </span>
+        ))}
+      </div>
+      <div className="mt-1 flex h-7 gap-1 overflow-hidden rounded-lg">
+        {videos.length === 0 ? (
+          <div className="grid flex-1 place-items-center rounded-lg border border-dashed border-white/15 text-[11px] text-[var(--dim)]">
+            把视频节点连到左侧，这里按顺序排成片段
+          </div>
+        ) : (
+          videos.map((clip) => (
+            <div
+              key={clip.id}
+              className="relative min-w-8 overflow-hidden rounded-md bg-cyan-400/15"
+              style={{ flexGrow: clip.duration || 5, flexBasis: 0 }}
+              title={`${clip.title} · ${clip.duration || 5}s${clip.mediaUrl ? "" : "（还没生成）"}`}
+            >
+              {clip.posterUrl && (
+                <img
+                  src={clip.posterUrl}
+                  alt=""
+                  draggable={false}
+                  loading="lazy"
+                  decoding="async"
+                  className="absolute inset-0 h-full w-full object-cover opacity-80"
+                />
+              )}
+              <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1 text-[9px] leading-3.5 text-white/90">
+                {clip.title}
+              </span>
+              {!clip.mediaUrl && (
+                <span className="absolute right-0.5 top-0.5 rounded bg-amber-400/85 px-1 text-[8px] font-semibold leading-3 text-black">
+                  待生成
+                </span>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+      {audios.length > 0 && (
+        <p className="mt-1 truncate text-[10px] leading-none text-amber-200/90">
+          音频轨：{audios.map((a) => a.title).join("、")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* 生成配置 hub card                                                    */
+/*                                                                    */
+/* Tabs switch the generation kind （生图/文本/视频/音频）; the      */
+/* middle summarises wired-in inputs by kind and edits the           */
+/* supplement prompt; 组装提示词 shows the full assembled prompt;    */
+/* the bottom picks the (real Muse) model + params and 开始生成     */
+/* enqueues into a downstream target node. While generating the      */
+/* button becomes 停止生成 (real cancel: late backfill is ignored).  */
+/* ------------------------------------------------------------------ */
+
+function ConfigCard({
+  node,
+  parents,
+  downstream,
+  assembledPrompt,
+  genJob,
+  queueAhead,
+  onPatch,
+  onGenerate,
+  onCancel,
+}: {
+  node: CanvasNode;
+  parents: CanvasNode[];
+  downstream: CanvasNode[];
+  assembledPrompt: string;
+  genJob: GenJob | null;
+  queueAhead: number;
+  onPatch: (id: string, patch: Partial<CanvasNode>) => void;
+  onGenerate: (node: CanvasNode) => void;
+  onCancel: (node: CanvasNode) => void;
+}) {
+  const [view, setView] = useState<"main" | "assembled" | "params">("main");
+  const [now, setNow] = useState(() => Date.now());
+  const generating = node.status === "generating";
+  useEffect(() => {
+    if (!generating) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
+
+  const kind = node.genKind;
+  const kindMeta = GEN_KIND_META[kind];
+  const counts = configInputCounts(parents);
+  const modelOptions = ["智能模型", kindMeta.model];
+  const modelValue = modelOptions.includes(node.genModel) ? node.genModel : kindMeta.model;
+  const imageRes = ["1K", "2K", "4K"].includes(node.resolution) ? node.resolution : "2K";
+  const videoRes = node.resolution === "720p" ? "720p" : "1080p";
+  const resLabel = imageRes === "4K" ? "最高" : imageRes === "2K" ? "高清" : "标准";
+  const paramSummary =
+    kind === "image"
+      ? `${resLabel} · ${node.aspect} · ${node.count}张`
+      : kind === "video"
+        ? `${videoRes} · ${node.aspect} · ${node.duration}s`
+        : kind === "audio"
+          ? `约 ${node.duration}s`
+          : "文本生成";
+  const target = downstream.find((n) => n.type === kind) ?? null;
+  const cancelled = !generating && genJob?.status === "cancelled";
+
+  const switchKind = (next: GenKind) => {
+    onPatch(node.id, {
+      genKind: next,
+      genModel: "",
+      resolution:
+        next === "image"
+          ? ["1K", "2K", "4K"].includes(node.resolution)
+            ? node.resolution
+            : "2K"
+          : next === "video"
+            ? node.resolution === "720p"
+              ? "720p"
+              : "1080p"
+            : node.resolution,
+    });
+  };
+
+  const countChip = (label: string, value: number, icon: ReactNode) => (
+    <div className="rounded-2xl bg-black/35 px-2 py-2 text-center">
+      <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--dim)]">
+        {icon}
+        {label}
+      </div>
+      <div className={`mt-0.5 text-base font-semibold ${value > 0 ? "text-fuchsia-200" : "text-[#55555f]"}`}>
+        {value}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex h-full flex-col px-3.5 pb-3.5 pt-3">
+      {/* kind tabs */}
+      <div className="flex rounded-full bg-black/40 p-1" role="tablist" aria-label="生成类型">
+        {GEN_KINDS.map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={kind === k}
+            aria-label={`生成类型 ${GEN_KIND_META[k].label}`}
+            onClick={() => switchKind(k)}
+            className={`min-h-9 flex-1 rounded-full text-sm transition ${
+              kind === k ? "bg-fuchsia-300 font-semibold text-[#2b0a2e]" : "text-[#c9c9d1] hover:bg-white/8"
+            }`}
+          >
+            {GEN_KIND_META[k].label}
+          </button>
+        ))}
+      </div>
+
+      {/* middle: inputs / assembled prompt / params */}
+      <div className="min-h-0 flex-1 pt-2.5">
+        {view === "main" && (
+          <div className="flex h-full flex-col">
+            <div className="grid grid-cols-4 gap-1.5" aria-label="输入汇总">
+              {countChip("提示词", counts.prompts, <IconText size={12} />)}
+              {countChip("参考图", counts.images, <IconImage size={12} />)}
+              {countChip("参考视频", counts.videos, <IconVideo size={12} />)}
+              {countChip("参考音频", counts.audios, <IconAudio size={12} />)}
+            </div>
+            <p className="mt-1.5 truncate text-[11px] text-[var(--dim)]" title={parents.map((n) => n.title).join("、")}>
+              {parents.length
+                ? `上游：${parents.map((n) => n.title).join("、")}`
+                : "还没连上游：把文本 / 图片 / 视频 / 音频节点连到左侧圆点"}
+            </p>
+            <textarea
+              aria-label={`${node.title} 补充提示词`}
+              value={node.content}
+              {...FIELDS.saveCanvas.nodes.content}
+              rows={2}
+              placeholder={TYPE_META.config.placeholder}
+              onChange={(e) => onPatch(node.id, { content: e.target.value })}
+              className="mt-1.5 w-full flex-1 resize-none rounded-2xl border border-white/5 bg-black/40 px-3 py-2 text-sm leading-relaxed outline-none placeholder:text-[var(--dim)]/80 focus:border-fuchsia-300/40"
+            />
+            <div className="mt-1.5 flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="查看组装提示词"
+                onClick={() => setView("assembled")}
+                className="flex items-center gap-1.5 rounded-full border border-fuchsia-300/30 bg-fuchsia-400/10 px-3 py-1.5 text-xs font-medium text-fuchsia-200 transition hover:bg-fuchsia-400/20"
+              >
+                <IconSparkles size={13} /> 组装提示词
+              </button>
+              <span className="min-w-0 flex-1 truncate text-right text-[11px] text-[var(--dim)]">
+                {target ? `回填到下游「${target.title}」` : `生成后自动新建${TYPE_META[kind].label}节点回填`}
+              </span>
+            </div>
+          </div>
+        )}
+        {view === "assembled" && (
+          <div className="flex h-full flex-col">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-xs font-medium text-fuchsia-200">
+                组装后的完整提示词（上游 + 补充 + @展开）
+              </span>
+              <button
+                type="button"
+                aria-label="返回编辑补充提示词"
+                onClick={() => setView("main")}
+                className="rounded-full border border-white/10 px-3 py-1 text-xs hover:bg-white/5"
+              >
+                返回编辑
+              </button>
+            </div>
+            <div className="agent-scroll mt-1.5 min-h-0 flex-1 overflow-y-auto rounded-2xl bg-black/40 px-3 py-2">
+              {assembledPrompt ? (
+                <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[#e6e6eb]">{assembledPrompt}</p>
+              ) : (
+                <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                  还没有可组装的内容：连入上游文本/参考节点，或在补充提示词里写一句。
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+        {view === "params" && (
+          <div className="flex h-full flex-col gap-2.5 overflow-y-auto">
+            <div className="flex items-center gap-2">
+              <span className="flex-1 text-xs font-medium text-fuchsia-200">生成参数</span>
+              <button
+                type="button"
+                aria-label="完成参数设置"
+                onClick={() => setView("main")}
+                className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-black hover:brightness-90"
+              >
+                完成
+              </button>
+            </div>
+            {(kind === "image" || kind === "video") && (
+              <Seg label="画幅" value={node.aspect} options={ASPECTS.map((a) => ({ value: a, label: a }))}
+                onChange={(v) => onPatch(node.id, { aspect: v })} />
+            )}
+            {kind === "image" && (
+              <>
+                <Seg label="清晰度" value={imageRes}
+                  options={[
+                    { value: "1K", label: "标准 1K" },
+                    { value: "2K", label: "高清 2K" },
+                    { value: "4K", label: "最高 4K" },
+                  ]}
+                  onChange={(v) => onPatch(node.id, { resolution: v })} />
+                <Seg label="数量" value={node.count}
+                  options={[1, 2, 4].map((c) => ({ value: c, label: `${c}张` }))}
+                  onChange={(v) => onPatch(node.id, { count: v })} />
+              </>
+            )}
+            {kind === "video" && (
+              <>
+                <Seg label="清晰度" value={videoRes}
+                  options={[{ value: "720p", label: "720p" }, { value: "1080p", label: "1080p" }]}
+                  onChange={(v) => onPatch(node.id, { resolution: v })} />
+                <Seg label="时长" value={node.duration}
+                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                  onChange={(v) => onPatch(node.id, { duration: v })} />
+              </>
+            )}
+            {kind === "audio" && (
+              <Seg label="时长" value={node.duration}
+                options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                onChange={(v) => onPatch(node.id, { duration: v })} />
+            )}
+            {kind === "text" && (
+              <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                文本生成没有画幅/时长参数，组装提示词会整段喂给 {kindMeta.model}。
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* status line */}
+      {generating && (
+        <p className="flex items-center gap-1.5 pt-1.5 text-xs text-cyan-200" role="status">
+          <span aria-hidden="true" className="h-3 w-3 animate-spin rounded-full border-2 border-cyan-300/25 border-t-cyan-300" />
+          {genJob?.status === "queued" || queueAhead > 0
+            ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个生成任务` : ""}`
+            : "生成中"}
+          <span className="text-[var(--dim)]">
+            {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)} · 好了自动填回下游节点
+          </span>
+        </p>
+      )}
+      {!generating && node.status === "failed" && (
+        <p className="line-clamp-2 pt-1.5 text-xs leading-relaxed text-rose-300" role="status">
+          生成失败：{node.generationError || genJob?.error || "没有返回原因，再试一次。"}
+        </p>
+      )}
+      {cancelled && (
+        <p className="pt-1.5 text-xs text-[var(--dim)]" role="status">
+          已停止生成，后台即使生成完也不会填回。
+        </p>
+      )}
+
+      {/* model + params + start */}
+      <div className="flex items-center gap-2 pt-2.5">
+        <select
+          aria-label="生成模型"
+          value={modelValue}
+          onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
+          className="min-h-10 min-w-0 flex-1 rounded-full border border-white/10 bg-white/5 px-3 text-[13px] font-medium text-[var(--text)] outline-none"
+        >
+          {modelOptions.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          aria-label={`生成参数：${paramSummary}，点击修改`}
+          onClick={() => setView(view === "params" ? "main" : "params")}
+          className="min-h-10 shrink-0 rounded-full border border-white/10 bg-white/5 px-3.5 text-[13px] text-[#d8d8de] transition hover:bg-white/10"
+        >
+          {paramSummary}
+        </button>
+      </div>
+      {generating ? (
+        <button
+          type="button"
+          aria-label={`停止生成：${node.title}`}
+          onClick={() => onCancel(node)}
+          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-rose-500 text-[15px] font-semibold text-white shadow-[0_10px_28px_rgba(244,63,94,0.35)] transition hover:brightness-110 active:scale-[0.98]"
+        >
+          <IconStop size={15} /> 停止生成
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label={`开始生成：${node.title}`}
+          onClick={() => onGenerate(node)}
+          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-fuchsia-300 text-[15px] font-semibold text-[#2b0a2e] shadow-[0_10px_28px_rgba(232,121,249,0.35)] transition hover:brightness-110 active:scale-[0.98]"
+        >
+          <IconSparkles size={16} /> {node.status === "failed" ? "重新开始生成" : "开始生成"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function NodeCard({
+  node,
+  selected,
+  highlighted,
+  dimmed,
+  k,
+  renaming,
+  toolbar,
+  genJob,
+  inView,
+  nearView,
+  onPatch,
+  onRenameDone,
+  onGenerateShots,
+  onFillStoryboard,
+  onRetry,
+  onReshoot,
+  onOpenVideo,
+  onOpenImage,
+  onRetryPoster,
+  upstreamClips,
+  downstreamNodes,
+  assembledPrompt,
+  queueAhead,
+  onAddDownstream,
+  onConfigGenerate,
+  onCancelGenerate,
+}: {
+  node: CanvasNode;
+  selected: boolean;
+  highlighted: boolean;
+  dimmed: boolean;
+  k: number;
+  renaming: boolean;
+  toolbar: ReactNode;
+  genJob: GenJob | null;
+  inView: boolean;
+  // Within a generous margin of the viewport: media starts loading
+  // from this (canvas math), not the browser's lazy heuristic.
+  nearView: boolean;
+  onPatch: (id: string, patch: Partial<CanvasNode>) => void;
+  onRenameDone: () => void;
+  onGenerateShots: (node: CanvasNode) => void;
+  onFillStoryboard: (node: CanvasNode) => void;
+  onRetry: (node: CanvasNode) => void;
+  onReshoot: (node: CanvasNode) => void;
+  onOpenVideo: (node: CanvasNode) => void;
+  onOpenImage: (node: CanvasNode) => void;
+  onRetryPoster: (node: CanvasNode) => void;
+  // Direct parents, for the compose node's timeline strip and the
+  // 生成配置 hub's input summary.
+  upstreamClips: CanvasNode[];
+  // Direct children + assembled prompt, 生成配置 hub only.
+  downstreamNodes: CanvasNode[];
+  assembledPrompt: string;
+  // Active generation jobs ahead of this node's job (queue position).
+  queueAhead: number;
+  onAddDownstream: (node: CanvasNode) => void;
+  onConfigGenerate: (node: CanvasNode) => void;
+  onCancelGenerate: (node: CanvasNode) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const generating = node.status === "generating";
+  useEffect(() => {
+    if (!generating) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [generating]);
+  const meta = TYPE_META[node.type];
+  const Icon = meta.icon;
+  const status = STATUS_META[node.status];
+  const w = nodeW(node);
+  const h = cardH(node);
+  // Port dot stays ~14px on screen at any zoom; the invisible hit
+  // area around it stays ~30px so touch still works zoomed out.
+  const dot = clamp(16 / k, 8, 34);
+  const hit = clamp(46 / k, 30, 76);
+  const py = portY(node);
+
+  const port = (side: "in" | "out") => (
+    <div
+      data-port={side}
+      data-node-id={node.id}
+      title={side === "in" ? "输入端口：把上游节点的线拖到这里" : "输出端口：拖到下游节点左侧圆点连线"}
+      className="absolute z-10 grid cursor-crosshair place-items-center"
+      style={{
+        width: hit,
+        height: hit,
+        left: side === "in" ? -hit / 2 : w - hit / 2,
+        top: py - hit / 2,
+      }}
+    >
+      <span
+        className="rounded-full border-2 transition-transform hover:scale-125"
+        style={{
+          width: dot,
+          height: dot,
+          background: selected ? "var(--accent)" : "#26262e",
+          borderColor: selected ? "var(--accent)" : "#55555f",
+        }}
+      />
+    </div>
+  );
+
+  const patchShot = (shotId: string, patch: Partial<Shot>) =>
+    onPatch(node.id, { shots: node.shots.map((s) => (s.id === shotId ? { ...s, ...patch } : s)) });
+
+  const reviewMeta = node.review !== "none" ? REVIEW_META[node.review] : null;
+  const isTimeline = node.studioRole === "timeline" || node.type === "compose";
+  // 三视图 → 分镜图 → 镜头视频 reference bar: chips naming the real
+  // reference sources wired into this node, or a loud warning when
+  // a stage is missing (frame without three-view, video without
+  // frame) so the gap is visible before anyone hits 生成.
+  const refParents = [...upstreamClips]
+    .filter((n) => referenceRoleOf(n))
+    .sort((a, b) => referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b)));
+  const frameParent = refParents.find((n) => referenceRoleOf(n) === "storyboard-frame");
+  const threeViewParents = refParents.filter(
+    (n) => referenceRoleOf(n) === "character-three-view",
+  );
+  const showRefBar =
+    node.studioRole === "storyboard-frame" || node.studioRole === "shot-video";
+  const refWarning =
+    node.studioRole === "storyboard-frame" && !threeViewParents.length
+      ? "⚠ 缺三视图参考：把出场角色三视图连到左侧，分镜图必须根据三视图生成"
+      : node.studioRole === "storyboard-frame" &&
+          !threeViewParents.some((n) => n.mediaUrl)
+        ? "⚠ 三视图还没生成好，先生成三视图再生成分镜图"
+        : node.studioRole === "shot-video" && !frameParent
+          ? "⚠ 缺分镜图：先按三视图补分镜图，再生成视频"
+          : node.studioRole === "shot-video" && frameParent && !frameParent.mediaUrl
+            ? "⚠ 分镜图还没生成好，等分镜图完成再生成视频"
+            : "";
+
+  return (
+    <div
+      data-node={node.id}
+      className={`absolute ${highlighted ? "node-highlight rounded-2xl" : ""}`}
+      style={{
+        left: node.x,
+        top: node.y,
+        width: w,
+        zIndex: selected ? 6 : 2,
+        // Selection focus fade only (upstream/downstream stay bright).
+        // 0.38, not near-invisible: at 0.14 the board looked like a
+        // dark overlay was stuck over it.
+        opacity: dimmed ? 0.38 : 1,
+        transition: "opacity 0.2s",
+      }}
+    >
+      {toolbar}
+      {port("in")}
+      {port("out")}
+      {selected && (
+        <button
+          type="button"
+          aria-label={`添加下游节点：${node.title}`}
+          title="添加下游节点（也可以从右侧圆点拖线到空白处）"
+          className="glass-circle absolute z-20 grid place-items-center rounded-full text-white"
+          style={{
+            width: 46,
+            height: 46,
+            left: w + 30 / k,
+            top: py,
+            transform: `translate(-50%, -50%) scale(${1 / k})`,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddDownstream(node);
+          }}
+        >
+          <IconPlus size={22} />
+        </button>
+      )}
+
+      {/* Title above the card, LibTV style. Drag/select handle = title bar (video card clicks play instead). */}
+      <div className="flex cursor-grab items-center gap-1.5 px-0.5 active:cursor-grabbing" style={{ height: TITLE_H }}>
+        <span style={{ color: meta.color }}>
+          <Icon size={14} />
+        </span>
+        {renaming ? (
+          <input
+            aria-label="节点改名"
+            autoFocus
+            defaultValue={node.title}
+            {...FIELDS.saveCanvas.nodes.title}
+            onBlur={(e) => {
+              onPatch(node.id, { title: e.target.value.trim() || node.title });
+              onRenameDone();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+              if (e.key === "Escape") onRenameDone();
+            }}
+            className="min-w-0 flex-1 rounded-md border border-cyan-300/50 bg-black/60 px-1.5 py-0.5 text-[13px] text-[var(--text)] outline-none"
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#d8d8de]" title="双击改名">
+            {node.title}
+          </span>
+        )}
+        {node.studioRole && STUDIO_ROLE_LABEL[node.studioRole] && (
+          <span className="shrink-0 rounded-full bg-rose-400/15 px-1.5 py-0.5 text-[10px] text-rose-300">
+            {STUDIO_ROLE_LABEL[node.studioRole]}
+            {node.episode > 0 ? ` · 第${node.episode}集` : ""}
+          </span>
+        )}
+        {reviewMeta && (
+          <span
+            className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+            style={{ background: `${reviewMeta.color}22`, color: reviewMeta.color }}
+          >
+            {reviewMeta.label}
+            {node.version ? ` ${node.version}` : ""}
+          </span>
+        )}
+        {node.asset && (
+          <span className="shrink-0 rounded-full bg-cyan-400/15 px-1.5 py-0.5 text-[10px] text-cyan-300">资产</span>
+        )}
+        {node.status !== "draft" && (
+          <span
+            className="flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+            style={{ background: `${status.color}22`, color: status.color }}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${node.status === "generating" ? "status-blink" : ""}`} style={{ background: status.color }} />
+            {status.label}
+          </span>
+        )}
+      </div>
+
+      <div
+        className="glass-soft relative overflow-hidden rounded-[20px] border"
+        style={{
+          height: h,
+          borderColor: selected ? "rgba(125,211,252,0.85)" : "rgba(255,255,255,0.12)",
+          boxShadow: selected
+            ? "inset 0 1px 0 rgba(255,255,255,0.35), 0 0 0 1.5px rgba(34,211,238,0.75), 0 0 26px rgba(34,211,238,0.28), 0 18px 44px rgba(0,0,0,0.55)"
+            : undefined,
+          opacity: node.review === "discarded" ? 0.45 : 1,
+          filter: node.review === "discarded" ? "grayscale(0.7)" : undefined,
+        }}
+      >
+        {(node.type === "image" || node.type === "video") &&
+          (node.mediaUrl ? (
+            node.type === "image" ? (
+              <NodeImage
+                key={`${node.mediaUrl}|${node.thumbUrl}`}
+                node={node}
+                nearView={nearView}
+                onOpenBig={() => onOpenImage(node)}
+              />
+            ) : (
+              <VideoNodePlayer
+                key={node.mediaUrl}
+                node={node}
+                nearView={nearView}
+                onOpenBig={() => onOpenVideo(node)}
+                onRetryPoster={() => onRetryPoster(node)}
+              />
+            )
+          ) : (
+            <div className="grid h-full place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)] px-5 text-center">
+              <div className="space-y-2">
+                <div className="flex justify-center text-[#55555f]">
+                  <Icon size={44} />
+                </div>
+                <p className="text-sm font-medium text-[#c9c9d1]">
+                  {node.localOnly ? "文件需重新拖入" : "上传或生成"}
+                </p>
+                <p className="text-xs leading-relaxed text-[var(--dim)]">
+                  {node.localOnly
+                    ? "上次拖入的文件太大没能存下，刷新后要重新拖一次"
+                    : node.status === "failed"
+                      ? "上次生成没成功，点下面「重试」直接在画布里重新生成"
+                      : "把文件拖进画布，或选中后在底部写提示词点「立即生成」，直接在画布里出图"}
+                </p>
+              </div>
+            </div>
+          ))}
+
+        {node.type === "config" && (
+          <ConfigCard
+            node={node}
+            parents={upstreamClips}
+            downstream={downstreamNodes}
+            assembledPrompt={assembledPrompt}
+            genJob={genJob}
+            queueAhead={queueAhead}
+            onPatch={onPatch}
+            onGenerate={onConfigGenerate}
+            onCancel={onCancelGenerate}
+          />
+        )}
+
+        {node.type === "compose" && (
+          <div className="flex h-full flex-col">
+            <div className="relative min-h-0 flex-1">
+              {node.mediaUrl ? (
+                <VideoNodePlayer
+                  key={node.mediaUrl}
+                  node={node}
+                  nearView={nearView}
+                  onOpenBig={() => onOpenVideo(node)}
+                  onRetryPoster={() => onRetryPoster(node)}
+                />
+              ) : (
+                <div className="grid h-full place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#173042_0%,#0b1220_72%)] px-5 text-center">
+                  <div className="space-y-2">
+                    <div className="flex justify-center text-cyan-300/80">
+                      <IconCompose size={44} />
+                    </div>
+                    <p className="text-sm font-medium text-[#dbeafe]">
+                      {upstreamClips.some((c) => c.type === "video" || c.type === "compose")
+                        ? `${upstreamClips.filter((c) => c.type === "video" || c.type === "compose").length} 个片段已连入`
+                        : "视频合成"}
+                    </p>
+                    <p className="text-xs leading-relaxed text-[var(--dim)]">
+                      {node.status === "failed"
+                        ? "上次合成没成功，看下面原因，点「重新合成」再试"
+                        : "把视频 / 音频节点连到左侧，点下面「合成」拼成一条成片"}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+            <ComposeTimeline clips={upstreamClips} />
+          </div>
+        )}
+
+        {node.type === "audio" && (
+          <div className="flex h-full flex-col justify-center gap-2.5 px-4">
+            <div className="flex h-9 items-center gap-[3px]" aria-hidden="true">
+              {Array.from({ length: 42 }, (_, i) => (
+                <span
+                  key={i}
+                  className="w-[3px] shrink-0 rounded-full"
+                  style={{
+                    height: `${22 + Math.abs(Math.sin(i * 1.7)) * 72}%`,
+                    background: node.mediaUrl ? "#fbbf24" : "#3a3a44",
+                    opacity: node.mediaUrl ? 0.9 : 1,
+                  }}
+                />
+              ))}
+            </div>
+            {node.mediaUrl ? (
+              <audio src={node.mediaUrl} controls preload="none" className="w-full" />
+            ) : (
+              <p className="text-xs text-[var(--dim)]">
+                {node.localOnly ? "文件需重新拖入" : node.status === "failed" ? "生成失败，点「重试」重新生成" : "上传或生成 · 选中后在底部写配音 / BGM 描述点「立即生成」"}
+              </p>
+            )}
+          </div>
+        )}
+
+        {node.type === "text" && (
+          <div className="h-full overflow-hidden px-4 py-3.5">
+            {node.content.trim() ? (
+              <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-[#e6e6eb]">{node.content}</p>
+            ) : (
+              <p className="text-sm leading-relaxed text-[var(--dim)]">空文本节点。选中后在底部生成器里写提示词，或双击直接编辑。</p>
+            )}
+          </div>
+        )}
+
+        {node.type === "script" && (
+          <div className="flex h-full flex-col">
+            <div
+              className="grid shrink-0 items-center gap-1 border-b border-white/5 px-2.5 text-[11px] text-[var(--dim)]"
+              style={{ gridTemplateColumns: "28px 38px 44px 1fr 1fr 18px", height: 42 }}
+            >
+              <span>镜号</span>
+              <span>时长</span>
+              <span>景别</span>
+              <span>画面提示词</span>
+              <span>台词</span>
+              <span />
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {node.shots.map((shot) => (
+                <div
+                  key={shot.id}
+                  className="grid items-start gap-1 border-b border-white/5 px-2.5 py-2"
+                  style={{ gridTemplateColumns: "28px 38px 44px 1fr 1fr 18px", minHeight: shotRowH(shot) }}
+                >
+                  <input aria-label={`镜号 ${shot.no}`} value={shot.no} {...FIELDS.saveCanvas.nodes.shots.no}
+                    onChange={(e) => patchShot(shot.id, { no: e.target.value })}
+                    className="w-full min-w-0 bg-transparent text-[13px] text-[var(--dim)] outline-none" />
+                  <input aria-label={`镜头 ${shot.no} 时长`} value={shot.duration} {...FIELDS.saveCanvas.nodes.shots.duration}
+                    onChange={(e) => patchShot(shot.id, { duration: e.target.value })}
+                    className="w-full min-w-0 bg-transparent text-[13px] outline-none" />
+                  <input aria-label={`镜头 ${shot.no} 景别`} value={shot.shot} {...FIELDS.saveCanvas.nodes.shots.shot}
+                    onChange={(e) => patchShot(shot.id, { shot: e.target.value })}
+                    className="w-full min-w-0 bg-transparent text-[13px] outline-none" />
+                  <textarea aria-label={`镜头 ${shot.no} 画面提示词`} value={shot.visual} {...FIELDS.saveCanvas.nodes.shots.visual}
+                    rows={clamp(Math.ceil(shot.visual.length / 6.5), 1, 5)}
+                    onChange={(e) => patchShot(shot.id, { visual: e.target.value })}
+                    className="w-full min-w-0 resize-none bg-transparent text-[13px] leading-snug outline-none" />
+                  <textarea aria-label={`镜头 ${shot.no} 台词`} value={shot.dialogue} {...FIELDS.saveCanvas.nodes.shots.dialogue}
+                    rows={clamp(Math.ceil(shot.dialogue.length / 6.5), 1, 5)}
+                    onChange={(e) => patchShot(shot.id, { dialogue: e.target.value })}
+                    className="w-full min-w-0 resize-none bg-transparent text-[13px] leading-snug text-[#c9c9d1] outline-none" />
+                  <button type="button" aria-label={`删除镜头 ${shot.no}`}
+                    onClick={() => onPatch(node.id, { shots: node.shots.filter((s) => s.id !== shot.id) })}
+                    className="grid h-6 w-5 place-items-center rounded text-[var(--dim)] hover:text-rose-300">
+                    <IconX size={12} />
+                  </button>
+                </div>
+              ))}
+              {node.shots.length === 0 && (
+                <p className="px-3 py-4 text-sm text-[var(--dim)]">还没有分镜。选中后在底部写一句话故事，点「立即生成分镜表」直接拆好，或手动添加一行。</p>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2 border-t border-white/5 px-2.5" style={{ height: 54 }}>
+              <button type="button" aria-label="添加一行分镜"
+                onClick={() =>
+                  onPatch(node.id, {
+                    shots: [...node.shots, { id: uid(), no: String(node.shots.length + 1), duration: "4s", shot: "", visual: "", dialogue: "" }],
+                  })
+                }
+                className="flex items-center gap-1 rounded-full border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/5">
+                <IconPlus size={13} /> 添加一行
+              </button>
+              <span className="flex-1" />
+              <button type="button" aria-label="按三视图生成分镜图"
+                title="逐镜建分镜图节点，以出场角色三视图+场景图为参考生成，并连到对应镜头视频"
+                onClick={() => onGenerateShots(node)}
+                className="flex items-center gap-1.5 rounded-full bg-white px-3.5 py-1.5 text-[13px] font-semibold text-black transition hover:brightness-90">
+                <IconImage size={14} /> 按三视图生成分镜图
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {meta.media && node.type !== "compose" && node.content.trim() && (
+        <p className="mt-1.5 line-clamp-2 px-0.5 text-xs leading-snug text-[var(--dim)]">{node.content}</p>
+      )}
+
+      {showRefBar && (
+        <div
+          className="mt-1.5 flex min-h-[30px] items-center gap-1.5 px-0.5"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {refWarning ? (
+            <span className="min-w-0 flex-1 truncate rounded-full bg-amber-400/15 px-2.5 py-1 text-[11px] font-medium text-amber-200" title={refWarning}>
+              {refWarning}
+            </span>
+          ) : (
+            <span
+              className="min-w-0 flex-1 truncate rounded-full bg-cyan-400/10 px-2.5 py-1 text-[11px] text-cyan-200"
+              title={`参考：${refParents.map((n) => n.title).join("、")}`}
+            >
+              参考：{refParents.map((n) => n.title).join("、")}
+            </span>
+          )}
+          {node.studioRole === "shot-video" && !frameParent && (
+            <button
+              type="button"
+              aria-label={`补分镜图：${node.title}`}
+              onClick={() => onFillStoryboard(node)}
+              className="shrink-0 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+            >
+              补分镜图
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 视频合成 action bar: merge upstream clips into one film. */}
+      {node.type === "compose" && (
+        <div className="mt-2 flex items-center gap-2" onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            aria-label={`合成成片：${node.title}`}
+            disabled={generating}
+            onClick={() => onRetry(node)}
+            className="flex min-h-10 items-center gap-1.5 rounded-full bg-cyan-300 px-5 text-sm font-semibold text-[#04121d] shadow-[0_8px_24px_rgba(34,211,238,0.35)] transition hover:brightness-110 active:scale-[0.97] disabled:cursor-wait disabled:opacity-60"
+          >
+            <IconCompose size={16} />
+            {generating ? "合成中…" : node.mediaUrl ? "重新合成" : "合成"}
+          </button>
+          <span className="text-xs text-[var(--dim)]">
+            {upstreamClips.filter((c) => c.type === "video" || c.type === "compose").length} 个视频
+            {upstreamClips.some((c) => c.type === "audio")
+              ? ` · ${upstreamClips.filter((c) => c.type === "audio").length} 条音频`
+              : ""}
+          </span>
+        </div>
+      )}
+
+      {/* 短剧工作室 review bar: 确认 / 弃用 / 重拍 (+ 时间线一键合成） */}
+      {reviewMeta && (
+        <div
+          className="mt-2 flex items-center gap-1.5"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {isTimeline && (
+            <button
+              type="button"
+              aria-label={`一键合成整集：${node.title}`}
+              disabled={generating}
+              onClick={() => onRetry(node)}
+              className="flex items-center gap-1 rounded-full bg-rose-400 px-3 py-1.5 text-xs font-semibold text-black transition hover:brightness-110 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+            >
+              <IconFilm size={13} />
+              {generating ? "合成中…" : node.mediaUrl ? "重新合成" : "一键合成"}
+            </button>
+          )}
+          {node.review !== "confirmed" && (
+            <button
+              type="button"
+              aria-label={`确认节点：${node.title}`}
+              onClick={() => onPatch(node.id, { review: "confirmed" })}
+              className="flex items-center gap-1 rounded-full bg-emerald-400/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-400/25 active:scale-[0.98]"
+            >
+              <IconCheck size={13} /> 确认
+            </button>
+          )}
+          {node.review !== "discarded" ? (
+            <button
+              type="button"
+              aria-label={`弃用节点：${node.title}`}
+              onClick={() => onPatch(node.id, { review: "discarded" })}
+              className="rounded-full bg-white/5 px-3 py-1.5 text-xs text-[#c9c9d1] transition hover:bg-rose-500/20 hover:text-rose-200 active:scale-[0.98]"
+            >
+              弃用
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={`恢复待确认：${node.title}`}
+              onClick={() => onPatch(node.id, { review: "pending" })}
+              className="rounded-full bg-white/5 px-3 py-1.5 text-xs text-[#c9c9d1] transition hover:bg-white/10 active:scale-[0.98]"
+            >
+              恢复
+            </button>
+          )}
+          {!isTimeline && (
+            <button
+              type="button"
+              aria-label={`重拍节点：${node.title}（生成新版本 ${bumpVersion(node.version)}）`}
+              disabled={generating}
+              onClick={() => onReshoot(node)}
+              className="flex items-center gap-1 rounded-full bg-white/5 px-3 py-1.5 text-xs text-[#c9c9d1] transition hover:bg-white/10 hover:text-white active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+            >
+              <IconSparkles size={13} /> 重拍 {bumpVersion(node.version)}
+            </button>
+          )}
+        </div>
+      )}
+      {generating && node.type !== "config" && (
+        <div
+          className="absolute left-0 z-10 flex flex-col items-center justify-center gap-2 rounded-2xl px-5 text-center"
+          style={{
+            top: TITLE_H,
+            width: w,
+            height: h,
+            background: "rgba(10,10,14,0.72)",
+            backdropFilter: "blur(2px)",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            className="h-9 w-9 animate-spin rounded-full border-[3px] border-cyan-300/25 border-t-cyan-300"
+          />
+          <p className="text-sm font-medium text-cyan-100">
+            {genJob?.status === "queued" || queueAhead > 0
+              ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个` : "，马上开始生成…"}`
+              : "生成中…"}
+          </p>
+          <p className="text-xs text-[#b9b9c2]">
+            {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)}
+            {" · "}好了会自动出现在这里
+          </p>
+          <button
+            type="button"
+            aria-label={`停止生成：${node.title}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancelGenerate(node);
+            }}
+            className="mt-1 flex items-center gap-1.5 rounded-full bg-rose-500 px-4 py-1.5 text-[13px] font-semibold text-white transition hover:brightness-110 active:scale-[0.98]"
+          >
+            <IconStop size={13} /> 停止生成
+          </button>
+        </div>
+      )}
+      {node.status === "failed" && node.type !== "config" && (
+        <div
+          className="absolute left-0 z-20 rounded-xl border border-rose-300/25 bg-[#1c1116]/95 px-3.5 py-2.5 shadow-xl"
+          style={{
+            top:
+              TITLE_H +
+              h +
+              (meta.media && node.type !== "compose" && node.content.trim() ? 44 : 8) +
+              (reviewMeta ? 42 : 0) +
+              (node.type === "compose" ? 46 : 0),
+            width: w,
+          }}
+        >
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-[13px] font-medium text-rose-200">生成失败</p>
+              <p className="mt-0.5 line-clamp-3 text-xs leading-relaxed text-[#d8d8de]">
+                {node.generationError || genJob?.error || "没有返回原因，再试一次。"}
+              </p>
+            </div>
+            {inView && (
+              <button
+                type="button"
+                aria-label={`关闭失败提示：${node.title}`}
+                onClick={() => onPatch(node.id, { status: "draft", generationError: "" })}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]"
+              >
+                <IconX size={13} />
+              </button>
+            )}
+          </div>
+          {inView && (
+            <button
+              type="button"
+              aria-label={`重试生成：${node.title}`}
+              onClick={() => onRetry(node)}
+              className="mt-2 flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-[13px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+            >
+              <IconSparkles size={14} /> 重试生成
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 待确认 / 已确认清单弹窗                                               */
+/*                                                                    */
+/* Tapping 待确认 N (or 已确认 N) opens the full list instead of      */
+/* only dimming the canvas: every node in that review state with     */
+/* thumbnail, role, group/episode, version and generation status;    */
+/* tap a row to locate it on the canvas, confirm/discard inline, or  */
+/* multi-select for batch confirm/discard. State lives on the nodes  */
+/* themselves, so it persists through the normal autosave.           */
+/* ------------------------------------------------------------------ */
+
+const REVIEW_ROLE_LABEL: Record<string, string> = {
+  outline: "剧本",
+  character: "角色三视图",
+  scene: "场景",
+  prop: "道具",
+  "episode-script": "分镜表",
+  "storyboard-frame": "分镜图",
+  "shot-video": "镜头视频",
+  dubbing: "配音",
+  timeline: "时间线",
+  doctor: "剧本医生",
+};
+
+function reviewNodeTypeLabel(node: CanvasNode): string {
+  return REVIEW_ROLE_LABEL[node.studioRole] ?? TYPE_META[node.type].label;
+}
+
+function ReviewListModal({
+  kind,
+  nodes,
+  groups,
+  onClose,
+  onLocate,
+  onSetReview,
+}: {
+  kind: "pending" | "confirmed";
+  nodes: CanvasNode[];
+  groups: CanvasGroup[];
+  onClose: () => void;
+  onLocate: (node: CanvasNode) => void;
+  onSetReview: (ids: string[], review: "pending" | "confirmed" | "discarded") => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [groupFilter, setGroupFilter] = useState("all");
+  const [checked, setChecked] = useState<string[]>([]);
+  const listAll = nodes.filter((n) => n.review === kind);
+  const typeOptions = [...new Set(listAll.map((n) => reviewNodeTypeLabel(n)))];
+  const groupTitleOf = (node: CanvasNode) =>
+    groups.find((g) => g.id === node.groupId)?.title ?? "";
+  const groupOptions = [...new Set(listAll.map(groupTitleOf).filter(Boolean))];
+  const filtered = listAll.filter((n) => {
+    if (query.trim() && !n.title.includes(query.trim())) return false;
+    if (typeFilter !== "all" && reviewNodeTypeLabel(n) !== typeFilter) return false;
+    if (groupFilter !== "all" && groupTitleOf(n) !== groupFilter) return false;
+    return true;
+  });
+  const effectiveChecked = checked.filter((id) => listAll.some((n) => n.id === id));
+  const allFilteredChecked =
+    filtered.length > 0 && filtered.every((n) => effectiveChecked.includes(n.id));
+  const statusLabel = (node: CanvasNode) =>
+    node.status === "done"
+      ? "已生成"
+      : node.status === "generating"
+        ? "生成中"
+        : node.status === "failed"
+          ? "生成失败"
+          : "未生成";
+  const thumbOf = (node: CanvasNode) =>
+    node.thumbUrl ||
+    node.posterUrl ||
+    (node.type === "image" && node.mediaUrl && !node.mediaUrl.startsWith("blob:")
+      ? node.mediaUrl
+      : "");
+  const toggleChecked = (id: string) =>
+    setChecked((list) =>
+      list.includes(id) ? list.filter((x) => x !== id) : [...list, id],
+    );
+  const batch = (review: "pending" | "confirmed" | "discarded") => {
+    if (!effectiveChecked.length) return;
+    onSetReview(effectiveChecked, review);
+    setChecked([]);
+  };
+  const title = kind === "pending" ? "待确认清单" : "已确认清单";
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-6"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-label={title}
+        className="glass-strong sheet-up flex max-h-[92dvh] w-full flex-col rounded-t-[28px] pb-safe sm:max-w-[640px] sm:rounded-[28px]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-2 px-5 pb-2 pt-4">
+          <h2 className="text-base font-semibold">{title}</h2>
+          <span
+            className="rounded-full px-2 py-0.5 text-xs font-medium"
+            style={{
+              background: kind === "pending" ? "rgba(251,191,36,0.16)" : "rgba(52,211,153,0.16)",
+              color: kind === "pending" ? "#fcd34d" : "#6ee7b7",
+            }}
+          >
+            {listAll.length} 个
+          </span>
+          <span className="flex-1" />
+          <button
+            type="button"
+            aria-label={`关闭${title}`}
+            onClick={onClose}
+            className="grid h-9 w-9 place-items-center rounded-full text-[#c9c9d1] transition hover:bg-white/10 hover:text-white"
+          >
+            <IconX size={17} />
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-5 pb-3">
+          <input
+            aria-label="搜索节点标题"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索标题…"
+            className="min-w-[140px] flex-1 rounded-full border border-white/10 bg-black/40 px-3.5 py-2 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+          />
+          <select
+            aria-label="按类型筛选"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            className="rounded-full border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none"
+          >
+            <option value="all">全部类型</option>
+            {typeOptions.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="按分组筛选"
+            value={groupFilter}
+            onChange={(e) => setGroupFilter(e.target.value)}
+            className="rounded-full border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none"
+          >
+            <option value="all">全部分组</option>
+            {groupOptions.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-2">
+          {listAll.length === 0 ? (
+            <p className="px-3 py-10 text-center text-sm text-[var(--dim)]">
+              {kind === "pending"
+                ? "全部确认完了，没有待确认节点。"
+                : "还没有已确认节点。"}
+            </p>
+          ) : filtered.length === 0 ? (
+            <p className="px-3 py-10 text-center text-sm text-[var(--dim)]">
+              没有符合筛选的节点，换个关键词或类型试试。
+            </p>
+          ) : (
+            filtered.map((node) => {
+              const thumb = thumbOf(node);
+              const Icon = TYPE_META[node.type].icon;
+              const meta = [
+                reviewNodeTypeLabel(node),
+                groupTitleOf(node),
+                node.episode > 0 ? `第${node.episode}集` : "",
+                node.version,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return (
+                <div
+                  key={node.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`定位节点：${node.title}`}
+                  onClick={() => onLocate(node)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") onLocate(node);
+                  }}
+                  className="flex cursor-pointer items-center gap-3 rounded-2xl px-2 py-2 transition hover:bg-white/5"
+                >
+                  <input
+                    type="checkbox"
+                    aria-label={`选择节点：${node.title}`}
+                    checked={effectiveChecked.includes(node.id)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggleChecked(node.id)}
+                    className="h-5 w-5 shrink-0 accent-cyan-300"
+                  />
+                  {thumb ? (
+                    <img
+                      src={thumb}
+                      alt=""
+                      loading="lazy"
+                      className="h-14 w-14 shrink-0 rounded-xl object-cover"
+                    />
+                  ) : (
+                    <span className="grid h-14 w-14 shrink-0 place-items-center rounded-xl bg-white/5 text-[var(--dim)]">
+                      <Icon size={22} />
+                    </span>
+                  )}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-medium text-[var(--text)]">
+                      {node.title}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-[var(--dim)]">
+                      {meta}
+                    </span>
+                    <span
+                      className="mt-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        background: `${STATUS_META[node.status].color}22`,
+                        color: STATUS_META[node.status].color,
+                      }}
+                    >
+                      {statusLabel(node)}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 flex-col gap-1.5 sm:flex-row">
+                    {kind === "pending" ? (
+                      <button
+                        type="button"
+                        aria-label={`确认节点：${node.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetReview([node.id], "confirmed");
+                        }}
+                        className="rounded-full bg-emerald-400/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-400/25 active:scale-[0.98]"
+                      >
+                        确认
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`恢复待确认：${node.title}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSetReview([node.id], "pending");
+                        }}
+                        className="rounded-full bg-white/5 px-3 py-1.5 text-xs text-[#c9c9d1] transition hover:bg-white/10 active:scale-[0.98]"
+                      >
+                        恢复待确认
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`弃用节点：${node.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSetReview([node.id], "discarded");
+                      }}
+                      className="rounded-full bg-white/5 px-3 py-1.5 text-xs text-[#c9c9d1] transition hover:bg-rose-500/20 hover:text-rose-200 active:scale-[0.98]"
+                    >
+                      弃用
+                    </button>
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
+        {listAll.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/5 px-5 py-3">
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-[#c9c9d1]">
+              <input
+                type="checkbox"
+                aria-label="全选当前筛选节点"
+                checked={allFilteredChecked}
+                onChange={() =>
+                  setChecked(
+                    allFilteredChecked ? [] : filtered.map((n) => n.id),
+                  )
+                }
+                className="h-5 w-5 accent-cyan-300"
+              />
+              全选
+            </label>
+            <span className="text-xs text-[var(--dim)]">
+              已选 {effectiveChecked.length} 个
+            </span>
+            <span className="flex-1" />
+            {kind === "pending" ? (
+              <button
+                type="button"
+                aria-label="批量确认所选节点"
+                disabled={!effectiveChecked.length}
+                onClick={() => batch("confirmed")}
+                className="rounded-full bg-emerald-400 px-4 py-2 text-sm font-semibold text-black transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                批量确认
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="批量恢复待确认所选节点"
+                disabled={!effectiveChecked.length}
+                onClick={() => batch("pending")}
+                className="rounded-full bg-white/10 px-4 py-2 text-sm font-medium text-white transition hover:bg-white/15 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                批量恢复待确认
+              </button>
+            )}
+            <button
+              type="button"
+              aria-label="批量弃用所选节点"
+              disabled={!effectiveChecked.length}
+              onClick={() => batch("discarded")}
+              className="rounded-full bg-rose-500/15 px-4 py-2 text-sm font-medium text-rose-200 transition hover:bg-rose-500/25 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              批量弃用
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Floating generator panel — LibTV's soul                             */
+/* ------------------------------------------------------------------ */
+
+function Seg<T extends string | number>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Array<{ value: T; label: string }>;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex items-center gap-1" role="group" aria-label={label}>
+      <span className="mr-0.5 hidden text-[11px] text-[var(--dim)] sm:inline">{label}</span>
+      <div className="flex rounded-full bg-white/5 p-0.5">
+        {options.map((opt) => (
+          <button
+            key={String(opt.value)}
+            type="button"
+            aria-label={`${label} ${opt.label}`}
+            aria-pressed={value === opt.value}
+            onClick={() => onChange(opt.value)}
+            className={`min-h-11 rounded-full px-3.5 py-1 text-[13px] transition sm:min-h-8 sm:px-2.5 sm:text-xs ${
+              value === opt.value ? "bg-white font-semibold text-black" : "text-[#c9c9d1] hover:bg-white/10"
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function GeneratorPanel({
+  node,
+  allNodes,
+  upstream,
+  collapsed,
+  textareaRef,
+  onToggleCollapse,
+  onClose,
+  onPatch,
+  onGenerate,
+  onUpload,
+  showToast,
+}: {
+  node: CanvasNode;
+  allNodes: CanvasNode[];
+  upstream: CanvasNode[];
+  collapsed: boolean;
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  onToggleCollapse: () => void;
+  onClose: () => void;
+  onPatch: (id: string, patch: Partial<CanvasNode>) => void;
+  onGenerate: (node: CanvasNode) => void;
+  onUpload: (node: CanvasNode) => void;
+  showToast: (msg: string) => void;
+}) {
+  const meta = TYPE_META[node.type];
+  const Icon = meta.icon;
+  const [menu, setMenu] = useState<{ kind: "at" | "slash"; query: string; start: number } | null>(null);
+
+  const detectMenu = (value: string, cursor: number) => {
+    const before = value.slice(0, cursor);
+    const at = before.match(/@([^\s@]*)$/);
+    if (at) {
+      setMenu({ kind: "at", query: at[1] ?? "", start: cursor - (at[0]?.length ?? 0) });
+      return;
+    }
+    const slash = before.match(/(?:^|\s)\/([^\s/]*)$/);
+    if (slash) {
+      const token = `/${slash[1] ?? ""}`;
+      setMenu({ kind: "slash", query: slash[1] ?? "", start: cursor - token.length });
+      return;
+    }
+    setMenu(null);
+  };
+
+  const insertAtCursor = (replacement: string) => {
+    const el = textareaRef.current;
+    const value = node.content;
+    const start = menu ? menu.start : (el?.selectionStart ?? value.length);
+    const end = el?.selectionStart ?? value.length;
+    const next = `${value.slice(0, start)}${replacement}${value.slice(end)}`;
+    onPatch(node.id, { content: next.slice(0, 20000) });
+    setMenu(null);
+    requestAnimationFrame(() => {
+      el?.focus();
+      const pos = start + replacement.length;
+      el?.setSelectionRange(pos, pos);
+    });
+  };
+
+  const atCandidates = allNodes
+    .filter((n) => n.id !== node.id && (!menu?.query || n.title.includes(menu.query)))
+    .slice(0, 8);
+  const slashCandidates = SLASH_TEMPLATES.filter(
+    (t) => !menu?.query || t.name.includes(menu.query) || t.desc.includes(menu.query),
+  );
+
+  return (
+    <section
+      aria-label={`${node.title} 生成器`}
+      className="glass-strong sheet-up absolute bottom-safe-offset-3 left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)]"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
+      <div className="flex items-center gap-2 px-4 pt-3 max-md:pt-1.5">
+        <span style={{ color: meta.color }}>
+          <Icon size={16} />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+          {node.title}
+          <span className="ml-2 text-xs font-normal text-[var(--dim)]">{meta.label}节点 · 点立即生成直接出结果</span>
+        </span>
+        {upstream.length > 0 && (
+          <span className="hidden max-w-[40%] truncate text-xs text-[var(--dim)] md:inline" title={upstream.map((u) => u.title).join("、")}>
+            上游：{upstream.map((u) => u.title).join("、")}
+          </span>
+        )}
+        <button type="button" aria-label={collapsed ? "展开生成器" : "收起生成器"} onClick={onToggleCollapse}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)] sm:h-8 sm:w-8">
+          {collapsed ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
+        </button>
+        <button type="button" aria-label="关闭生成器（取消选中）" onClick={onClose}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)] sm:h-8 sm:w-8">
+          <IconX size={16} />
+        </button>
+      </div>
+
+      {!collapsed && (
+        <div className="px-4 pb-3.5 pt-2">
+          <div className="relative">
+            {menu && (
+              <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
+                aria-label={menu.kind === "at" ? "引用节点" : "快捷模板"}>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
+                  {menu.kind === "at" ? "引用节点（@）" : "快捷模板（/）"}
+                </p>
+                {menu.kind === "at" &&
+                  (atCandidates.length === 0 ? (
+                    <p className="px-2.5 py-2 text-sm text-[var(--dim)]">没有可引用的节点</p>
+                  ) : (
+                    atCandidates.map((n) => {
+                      const NIcon = TYPE_META[n.type].icon;
+                      return (
+                        <button key={n.id} type="button" role="menuitem" aria-label={`引用节点 ${n.title}`}
+                          onClick={() => insertAtCursor(`@${n.title} `)}
+                          className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                          <span style={{ color: TYPE_META[n.type].color }}>
+                            <NIcon size={15} />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                          <span className="text-xs text-[var(--dim)]">{TYPE_META[n.type].label}</span>
+                        </button>
+                      );
+                    })
+                  ))}
+                {menu.kind === "slash" &&
+                  slashCandidates.map((t) => (
+                    <button key={t.name} type="button" role="menuitem" aria-label={`插入模板 ${t.name}`}
+                      onClick={() => insertAtCursor(t.text)}
+                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 max-md:min-h-12">
+                      <span className="text-cyan-300">
+                        <IconWand size={15} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{t.name}</span>
+                        <span className="block truncate text-xs text-[var(--dim)]">{t.desc}</span>
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
+            <textarea
+              ref={textareaRef}
+              aria-label={`${node.title} 提示词`}
+              value={node.content}
+              {...FIELDS.saveCanvas.nodes.content}
+              rows={3}
+              placeholder={meta.placeholder}
+              onChange={(e) => {
+                onPatch(node.id, { content: e.target.value });
+                detectMenu(e.target.value, e.target.selectionStart ?? e.target.value.length);
+              }}
+              onClick={(e) => detectMenu(node.content, (e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setMenu(null);
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") onGenerate(node);
+              }}
+              className="w-full resize-none rounded-2xl border border-white/5 bg-black/40 py-3 pl-3.5 pr-16 text-[15px] leading-relaxed outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
+            />
+            <div className="absolute bottom-2 right-2">
+              <VoiceInputButton
+                value={node.content}
+                onChange={(text) => onPatch(node.id, { content: text.slice(0, 20000) })}
+                showToast={showToast}
+                label={`语音输入提示词到 ${node.title}`}
+              />
+            </div>
+          </div>
+
+          {node.type === "compose" && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5" aria-label="已连入的片段">
+              {upstream.filter((u) => u.type === "video" || u.type === "compose" || u.type === "audio").length === 0 ? (
+                <span className="rounded-full border border-dashed border-white/20 px-3 py-2 text-xs text-[var(--dim)]">
+                  还没连片段：把视频 / 音频节点拖线连到这个节点左侧
+                </span>
+              ) : (
+                upstream
+                  .filter((u) => u.type === "video" || u.type === "compose" || u.type === "audio")
+                  .map((u, i) => (
+                    <span
+                      key={u.id}
+                      className="flex items-center gap-1.5 rounded-full bg-white/8 px-3 py-2 text-xs text-[#dbeafe]"
+                    >
+                      <span className="font-semibold text-cyan-300">{i + 1}</span>
+                      <span className="max-w-28 truncate">{u.title}</span>
+                      {!u.mediaUrl && <span className="text-amber-300">待生成</span>}
+                    </span>
+                  ))
+              )}
+            </div>
+          )}
+
+          {meta.media && node.type !== "compose" && (
+            <div className="mt-2 flex items-center gap-2">
+              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-white/5 bg-black/30 px-3">
+                <span className="shrink-0 text-[var(--dim)]">
+                  <IconLink size={13} />
+                </span>
+                <input
+                  aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
+                  value={node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl}
+                  {...FIELDS.saveCanvas.nodes.mediaUrl}
+                  placeholder="也可以粘贴媒体链接到这里预览…"
+                  onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
+                  className="min-w-0 flex-1 bg-transparent py-1.5 text-xs outline-none placeholder:text-[var(--dim)]/70"
+                />
+              </label>
+              <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5">
+                <IconUpload size={13} /> 上传文件
+              </button>
+            </div>
+          )}
+
+          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+            <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+              模型
+              <select aria-label="生成模型" value={meta.model}
+                onChange={() => undefined}
+                className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] font-medium text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
+                <option value={meta.model}>{meta.model}</option>
+              </select>
+            </label>
+            {(node.type === "image" || node.type === "video" || node.type === "compose") && (
+              <Seg label="画幅" value={node.aspect} options={ASPECTS.map((a) => ({ value: a, label: a }))}
+                onChange={(v) => onPatch(node.id, { aspect: v })} />
+            )}
+            {node.type === "image" && (
+              <Seg label="分辨率" value={node.resolution}
+                options={["1K", "2K", "4K"].map((r) => ({ value: r, label: r }))}
+                onChange={(v) => onPatch(node.id, { resolution: v })} />
+            )}
+            {node.type === "video" && (
+              <>
+                <Seg label="分辨率" value={node.resolution === "720p" ? "720p" : "1080p"}
+                  options={[{ value: "720p", label: "720p" }, { value: "1080p", label: "1080p" }]}
+                  onChange={(v) => onPatch(node.id, { resolution: v })} />
+                <Seg label="时长" value={node.duration}
+                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                  onChange={(v) => onPatch(node.id, { duration: v })} />
+              </>
+            )}
+            {node.type === "audio" && (
+              <Seg label="时长" value={node.duration}
+                options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                onChange={(v) => onPatch(node.id, { duration: v })} />
+            )}
+            {(node.type === "image" || node.type === "video") && (
+              <Seg label="数量" value={node.count}
+                options={[1, 2, 4].map((c) => ({ value: c, label: `×${c}` }))}
+                onChange={(v) => onPatch(node.id, { count: v })} />
+            )}
+            <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+              状态
+              <select aria-label={`${node.title} 状态`} value={node.status}
+                onChange={(e) => onPatch(node.id, { status: e.target.value as NodeStatus })}
+                className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
+                {(Object.keys(STATUS_META) as NodeStatus[]).filter((key) => key !== "pending").map((key) => (
+                  <option key={key} value={key}>{STATUS_META[key].label}</option>
+                ))}
+              </select>
+            </label>
+            <span className="flex-1" />
+            <button type="button" aria-label={`立即生成：${node.title}`} onClick={() => onGenerate(node)}
+              disabled={node.status === "generating"}
+              className="flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-base font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60 sm:min-h-11 sm:flex-none sm:text-[15px]">
+              {node.status === "generating" ? (
+                <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
+              ) : (
+                <IconSparkles size={17} />
+              )}
+              {node.status === "generating"
+                ? node.studioRole === "timeline" || node.type === "compose"
+                  ? "合成中…"
+                  : "生成中…"
+                : node.type === "compose"
+                  ? node.mediaUrl
+                    ? "重新合成"
+                    : "合成"
+                  : node.studioRole === "timeline"
+                    ? "一键合成"
+                    : node.status === "failed"
+                      ? "重新生成"
+                      : node.type === "script"
+                        ? "立即生成分镜表"
+                        : "立即生成"}
+            </button>
+          </div>
+          <p className="mt-2 text-[11px] text-[var(--dim)]">
+            {node.type === "compose"
+              ? "点「合成」把连入的片段按顺序拼成成片（音频轨自动混音），好了自动填回这个节点。"
+              : "点「立即生成」就在画布里直接生成，好了自动填回这个节点，不用复制提示词、不用去聊天（Ctrl+Enter 也可以）。"}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Minimap                                                             */
+/* ------------------------------------------------------------------ */
+
+function Minimap({
+  nodes,
+  viewport,
+  wrapSize,
+  onJump,
+}: {
+  nodes: CanvasNode[];
+  viewport: Viewport;
+  wrapSize: { w: number; h: number };
+  onJump: (worldX: number, worldY: number) => void;
+}) {
+  const compact = wrapSize.w > 0 && wrapSize.w < 640;
+  const W = compact ? 104 : 168;
+  const H = compact ? 70 : 112;
+  const k = viewport.k > 0 ? viewport.k : 1;
+  const viewRect = { x: -viewport.x / k, y: -viewport.y / k, w: wrapSize.w / k, h: wrapSize.h / k };
+  let minX = viewRect.x;
+  let minY = viewRect.y;
+  let maxX = viewRect.x + viewRect.w;
+  let maxY = viewRect.y + viewRect.h;
+  for (const node of nodes) {
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x + nodeW(node));
+    maxY = Math.max(maxY, node.y + nodeHeight(node));
+  }
+  const pad = 90;
+  minX -= pad;
+  minY -= pad;
+  maxX += pad;
+  maxY += pad;
+  const scale = Math.min(W / (maxX - minX), H / (maxY - minY));
+  const offX = (W - (maxX - minX) * scale) / 2;
+  const offY = (H - (maxY - minY) * scale) / 2;
+  const toMapX = (x: number) => offX + (x - minX) * scale;
+  const toMapY = (y: number) => offY + (y - minY) * scale;
+
+  const jumpFromEvent = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const mx = ((e.clientX - rect.left) / rect.width) * W;
+    const my = ((e.clientY - rect.top) / rect.height) * H;
+    onJump(minX + (mx - offX) / scale, minY + (my - offY) / scale);
+  };
+
+  return (
+    <div
+      role="button"
+      aria-label="小地图，点击或拖动跳转视口"
+      title="小地图：点击跳转"
+      className="relative cursor-pointer touch-none overflow-hidden rounded-xl border border-white/10 bg-black/60 shadow-xl backdrop-blur"
+      style={{ width: W, height: H }}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        jumpFromEvent(e);
+      }}
+      onPointerMove={(e) => {
+        if (e.buttons > 0) jumpFromEvent(e);
+      }}
+    >
+      {nodes.map((node) => (
+        <div key={node.id} className="absolute rounded-[2px] opacity-75"
+          style={{
+            left: toMapX(node.x),
+            top: toMapY(node.y),
+            width: Math.max(3, nodeW(node) * scale),
+            height: Math.max(3, nodeHeight(node) * scale),
+            background: TYPE_META[node.type].color,
+          }} />
+      ))}
+      <div className="absolute rounded-[3px] border border-cyan-300/80 bg-cyan-300/10"
+        style={{ left: toMapX(viewRect.x), top: toMapY(viewRect.y), width: viewRect.w * scale, height: viewRect.h * scale }} />
+    </div>
+  );
+}
+
+function MenuItem({
+  icon,
+  label,
+  hint,
+  danger,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  hint?: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button type="button" role="menuitem" aria-label={label} onClick={onClick}
+      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px] ${danger ? "text-rose-300" : ""}`}>
+      <span className={danger ? "" : "text-[var(--dim)]"}>{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {hint && <span className="shrink-0 text-[11px] text-[var(--dim)]">{hint}</span>}
+    </button>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Canvas app                                                          */
+/* ------------------------------------------------------------------ */
+
+type Gesture =
+  | { kind: "pan"; pointerId: number; startX: number; startY: number; orig: Viewport; moved: boolean; background: boolean }
+  | { kind: "node"; pointerId: number; ids: string[]; startWorld: { x: number; y: number }; orig: Map<string, { x: number; y: number }> }
+  | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out" }
+  | { kind: "marquee"; pointerId: number; startX: number; startY: number }
+  | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport };
+
+type SaveState = "saved" | "dirty" | "saving" | "error";
+type RailPanel = "workflow" | "assets" | "history" | "files" | "library" | null;
+
+type ContextMenuState = {
+  x: number;
+  y: number;
+  worldX: number;
+  worldY: number;
+  kind: "blank" | "node" | "group";
+  nodeId?: string;
+  groupId?: string;
+} | null;
+
+function sanitizeImport(raw: unknown): {
+  title: string;
+  nodes: CanvasNode[];
+  edges: CanvasEdge[];
+  groups: CanvasGroup[];
+  templates: Template[];
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const data = raw as Record<string, unknown>;
+  if (!Array.isArray(data.nodes)) return null;
+  const types = Object.keys(TYPE_META) as NodeType[];
+  const statuses = Object.keys(STATUS_META) as NodeStatus[];
+  const nodes: CanvasNode[] = [];
+  for (const item of data.nodes.slice(0, 500)) {
+    if (!item || typeof item !== "object") continue;
+    const n = item as Record<string, unknown>;
+    const type = types.includes(n.type as NodeType) ? (n.type as NodeType) : "text";
+    const base = blankNode(type, 0, 0);
+    nodes.push({
+      ...base,
+      id: typeof n.id === "string" && n.id ? n.id.slice(0, 64) : uid(),
+      title: typeof n.title === "string" ? n.title.slice(0, 200) : TYPE_META[type].defaultTitle,
+      content: typeof n.content === "string" ? n.content.slice(0, 20000) : "",
+      mediaUrl: typeof n.mediaUrl === "string" && !n.mediaUrl.startsWith("blob:") ? n.mediaUrl.slice(0, 4000) : "",
+      posterUrl:
+        typeof n.posterUrl === "string" && !n.posterUrl.startsWith("blob:") ? n.posterUrl.slice(0, 4000) : "",
+      thumbUrl:
+        typeof n.thumbUrl === "string" && !n.thumbUrl.startsWith("blob:") ? n.thumbUrl.slice(0, 4000) : "",
+      status:
+        n.status === "pending" || n.status === "generating"
+          ? "failed"
+          : statuses.includes(n.status as NodeStatus)
+            ? (n.status as NodeStatus)
+            : "draft",
+      x: typeof n.x === "number" && Number.isFinite(n.x) ? n.x : 0,
+      y: typeof n.y === "number" && Number.isFinite(n.y) ? n.y : 0,
+      aspect: ASPECTS.includes(n.aspect as Aspect) ? (n.aspect as Aspect) : "16:9",
+      duration: typeof n.duration === "number" ? clamp(n.duration, 1, 60) : 5,
+      count: typeof n.count === "number" ? clamp(Math.round(n.count), 1, 8) : 1,
+      resolution: typeof n.resolution === "string" ? n.resolution.slice(0, 20) : "2K",
+      groupId: typeof n.groupId === "string" ? n.groupId.slice(0, 64) : null,
+      shots: Array.isArray(n.shots)
+        ? (n.shots as Array<Record<string, unknown>>).slice(0, 60).map((s, i) => ({
+            id: typeof s.id === "string" && s.id ? s.id.slice(0, 64) : uid(),
+            no: typeof s.no === "string" ? s.no.slice(0, 20) : String(i + 1),
+            duration: typeof s.duration === "string" ? s.duration.slice(0, 20) : "4s",
+            shot: typeof s.shot === "string" ? s.shot.slice(0, 40) : "",
+            visual: typeof s.visual === "string" ? s.visual.slice(0, 2000) : "",
+            dialogue: typeof s.dialogue === "string" ? s.dialogue.slice(0, 1000) : "",
+          }))
+        : base.shots,
+      localOnly: n.localOnly === true,
+      asset: n.asset === true,
+      generationError:
+        n.status === "pending" || n.status === "generating"
+          ? "导入的节点生成状态已重置，点「重试」重新生成。"
+          : typeof n.generationError === "string"
+            ? n.generationError.slice(0, 1000)
+            : "",
+      generationJobId: null,
+      generationStartedAt: null,
+      review: (["none", "pending", "confirmed", "discarded"] as const).includes(
+        n.review as ReviewState,
+      )
+        ? (n.review as ReviewState)
+        : "none",
+      version: typeof n.version === "string" ? n.version.slice(0, 10) : "",
+      studioRole: (typeof n.studioRole === "string" && n.studioRole in STUDIO_ROLE_LABEL
+        ? n.studioRole
+        : "") as CanvasNode["studioRole"],
+      episode:
+        typeof n.episode === "number" && Number.isFinite(n.episode)
+          ? clamp(Math.round(n.episode), 0, 100)
+          : 0,
+      genKind: (["image", "text", "video", "audio"] as const).includes(n.genKind as GenKind)
+        ? (n.genKind as GenKind)
+        : "image",
+      genModel: typeof n.genModel === "string" ? n.genModel.slice(0, 60) : "",
+    });
+  }
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges: CanvasEdge[] = [];
+  if (Array.isArray(data.edges)) {
+    for (const item of data.edges.slice(0, 1000)) {
+      if (!item || typeof item !== "object") continue;
+      const e = item as Record<string, unknown>;
+      if (typeof e.from === "string" && typeof e.to === "string" && ids.has(e.from) && ids.has(e.to) && e.from !== e.to) {
+        edges.push({ id: typeof e.id === "string" && e.id ? e.id.slice(0, 64) : uid(), from: e.from, to: e.to });
+      }
+    }
+  }
+  const groups: CanvasGroup[] = Array.isArray(data.groups)
+    ? (data.groups as Array<Record<string, unknown>>)
+        .filter((g) => typeof g.id === "string")
+        .map((g) => ({ id: (g.id as string).slice(0, 64), title: typeof g.title === "string" ? g.title.slice(0, 120) : "组" }))
+    : [];
+  return {
+    title: typeof data.title === "string" ? data.title.slice(0, 120) : "未命名项目",
+    nodes,
+    edges,
+    groups,
+    templates: [],
+  };
+}
+
+function CanvasWorkspace({
+  canvasId,
+  initialPublishOpen,
+  onBackHome,
+  onRegisterFlush,
+}: {
+  canvasId: string;
+  // True when entered from the home page's 待发布 button: land
+  // straight in the 待发布中心 instead of making the user hunt.
+  initialPublishOpen?: boolean;
+  onBackHome: () => Promise<boolean>;
+  onRegisterFlush: (flush: (() => Promise<boolean>) | null) => void;
+}) {
+  // Initial load only: one bounded retry, and no focus/reconnect
+  // refetch — live updates come from the polls below, and a failed
+  // background refetch must never replace the open canvas. The
+  // workspace is remounted per canvasId (key in App), so every
+  // piece of state below belongs to exactly one canvas.
+  const canvasQuery = useQuery({
+    queryKey: ["canvas", canvasId],
+    // A hung first request must not spin 正在打开画布 forever: race
+    // each attempt against a 15s timeout so the retry below can
+    // actually fire on a flaky phone connection.
+    queryFn: () =>
+      Promise.race([
+        api.getCanvas({ canvasId }),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(
+            () => reject(new Error("打开画布超时，正在重试")),
+            15000,
+          ),
+        ),
+      ]),
+    retry: 2,
+    retryDelay: 1500,
+    // Never serve a cached document on (re)entry: returning from the
+    // home page must show the latest saved canvas (edits made last
+    // visit, generation backfills that landed while away), not the
+    // snapshot from the first visit. gcTime 0 drops the cache on
+    // unmount so each entry fetches fresh; while mounted nothing
+    // refetches this query (polls merge updates in place).
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  const [loadSlow, setLoadSlow] = useState(false);
+
+  const [loaded, setLoaded] = useState(false);
+  const [title, setTitle] = useState("未命名项目");
+  const [nodes, setNodes] = useState<CanvasNode[]>([]);
+  const [edges, setEdges] = useState<CanvasEdge[]>([]);
+  const [groups, setGroups] = useState<CanvasGroup[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 0.85 });
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [saveState, setSaveState] = useState<SaveState>("saved");
+  const [savedAt, setSavedAt] = useState("");
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [spaceDown, setSpaceDown] = useState(false);
+  const [connecting, setConnecting] = useState<{ nodeId: string; side: "in" | "out"; x: number; y: number } | null>(null);
+  const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
+  const [createMenu, setCreateMenu] = useState<{ x: number; y: number; worldX: number; worldY: number } | null>(null);
+  const [railPanel, setRailPanel] = useState<RailPanel>(null);
+  const [projectMenu, setProjectMenu] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  // 节点库 (left library panel): search + type filter + multi-check.
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [libraryType, setLibraryType] = useState<"all" | NodeType>("all");
+  const [libraryChecked, setLibraryChecked] = useState<string[]>([]);
+  const [libraryLimit, setLibraryLimit] = useState(60);
+  const [generatorCollapsed, setGeneratorCollapsed] = useState(false);
+  const [genJobs, setGenJobs] = useState<GenJob[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [toast, setToast] = useState("");
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentSignal, setAgentSignal] = useState<AgentSignal>(null);
+  const [agentActive, setAgentActive] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
+  // 待确认/已确认 buttons only open the list modal. They must NOT
+  // leave a persistent canvas filter behind: the old reviewFilter
+  // stayed on after the modal closed and dimmed every non-matching
+  // node to 14% opacity, which read as a dark overlay stuck over
+  // the whole canvas (user bug report 2026-12-18).
+  const [reviewListOpen, setReviewListOpen] = useState<"pending" | "confirmed" | null>(null);
+  // 待发布 queue (persisted in the canvas document) + center open
+  // state + items with an Agent copy/publish task in flight.
+  const [publishQueue, setPublishQueue] = useState<PublishItem[]>([]);
+  const [publishOpen, setPublishOpen] = useState(initialPublishOpen ?? false);
+  const [publishBusyIds, setPublishBusyIds] = useState<string[]>([]);
+  // 视频额度可视化： usage stats from generation_jobs (all canvases),
+  // refreshed on open and whenever a generation finishes/fails.
+  const [usage, setUsage] = useState<GenerationUsage | null>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageError, setUsageError] = useState("");
+  // 连接线显示开关： on = all lines bright with flow + arrows,
+  // off = lines faded back. Remembered per device.
+  const [edgesVisible, setEdgesVisible] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("libtv-edges-visible") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [hoverEdgeId, setHoverEdgeId] = useState<string | null>(null);
+  // 找上游/找下游 picker when a node has several neighbours.
+  const [neighborMenu, setNeighborMenu] = useState<{
+    nodeId: string;
+    dir: "up" | "down";
+  } | null>(null);
+  // 一键整理 undo chip: positions before the last organize.
+  const [layoutUndo, setLayoutUndo] = useState<Map<string, { x: number; y: number }> | null>(null);
+  const [videoModalId, setVideoModalId] = useState<string | null>(null);
+  const [imageModalId, setImageModalId] = useState<string | null>(null);
+  const [startCardsOpen, setStartCardsOpen] = useState(false);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  // Downstream/upstream add menu (node right-side + / port drag).
+  const [downstreamMenu, setDownstreamMenu] = useState<{
+    nodeId: string;
+    side: "in" | "out";
+    x: number;
+    y: number;
+    worldX: number;
+    worldY: number;
+  } | null>(null);
+  const [undoCount, setUndoCount] = useState(0);
+  const [redoCount, setRedoCount] = useState(0);
+
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadTargetRef = useRef<string | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const initializedRef = useRef(false);
+  const framedRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const gestureRef = useRef<Gesture | null>(null);
+  const longPressRef = useRef<{ timer: number; x: number; y: number } | null>(null);
+  const lastTapRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const toastTimerRef = useRef<number | undefined>(undefined);
+  const genJobsRef = useRef<GenJob[]>([]);
+  // Poster backfill bookkeeping: which missing posters we already
+  // asked the server about, and which the client extractor tried.
+  const posterSeenRef = useRef(new Set<string>());
+  const posterAttemptedRef = useRef(new Set<string>());
+  const posterExtractRunningRef = useRef(false);
+  const posterExtractTimerRef = useRef<number | undefined>(undefined);
+  const prevMissingPosterCountRef = useRef(0);
+  // Same bookkeeping for image thumbnails.
+  const thumbSeenRef = useRef(new Set<string>());
+  const thumbAttemptedRef = useRef(new Set<string>());
+  const thumbExtractRunningRef = useRef(false);
+  const thumbExtractTimerRef = useRef<number | undefined>(undefined);
+  // Every node/edge id this client has ever seen; sent with autosave
+  // so the server preserves Agent-added nodes we have not merged yet
+  // while still honoring deletions of nodes we did see.
+  const seenNodeIdsRef = useRef(new Set<string>());
+  const seenPublishIdsRef = useRef(new Set<string>());
+  const seenEdgeIdsRef = useRef(new Set<string>());
+  const savingRef = useRef(false);
+  const saveQueuedRef = useRef(false);
+  const lastSavedHashRef = useRef("");
+  const bgErrorToastedRef = useRef(false);
+  genJobsRef.current = genJobs;
+  const stateRef = useRef({ canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen });
+  stateRef.current = { canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen };
+
+  // Overlay self-heal: a modal whose content node is gone (deleted,
+  // media cleared) must not linger as an invisible layer — clear
+  // the stale open state so the canvas is never covered by nothing.
+  useEffect(() => {
+    if (videoModalId && !nodes.some((n) => n.id === videoModalId && n.mediaUrl)) {
+      setVideoModalId(null);
+    }
+    if (imageModalId && !nodes.some((n) => n.id === imageModalId && n.mediaUrl)) {
+      setImageModalId(null);
+    }
+    if (neighborMenu && !nodes.some((n) => n.id === neighborMenu.nodeId)) {
+      setNeighborMenu(null);
+    }
+  }, [nodes, videoModalId, imageModalId, neighborMenu]);
+
+  useEffect(() => {
+    for (const node of nodes) seenNodeIdsRef.current.add(node.id);
+  }, [nodes]);
+  useEffect(() => {
+    for (const edge of edges) seenEdgeIdsRef.current.add(edge.id);
+  }, [edges]);
+  useEffect(() => {
+    for (const item of publishQueue) seenPublishIdsRef.current.add(item.id);
+  }, [publishQueue]);
+
+  const openAgent = useCallback((signal?: Omit<NonNullable<AgentSignal>, "seq">) => {
+    setAgentOpen(true);
+    setStudioOpen(false);
+    setRailPanel(null);
+    setProjectMenu(false);
+    if (signal) setAgentSignal({ ...signal, seq: Date.now() });
+  }, []);
+
+  const openStudio = useCallback(() => {
+    setStudioOpen(true);
+    setAgentOpen(false);
+    setRailPanel(null);
+    setProjectMenu(false);
+    setStartCardsOpen(false);
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(""), 3000);
+  }, []);
+
+  // 节点加入对话： open the Agent panel with these nodes as reference
+  // chips in the composer (node id + type + title + prompt/media),
+  // so 「这个视频帮我写发布文案」 points at exactly those nodes.
+  const joinChat = useCallback(
+    (ids: string[]) => {
+      if (!ids.length) return;
+      setContextMenu(null);
+      openAgent({ referenceNodeIds: ids, focus: true });
+      showToast(
+        ids.length > 1
+          ? `已把 ${ids.length} 个节点加入对话，在右侧直接说要求`
+          : "已加入对话，在右侧直接说要求，比如「这个视频帮我写发布文案」",
+      );
+    },
+    [openAgent, showToast],
+  );
+
+  const markDirty = useCallback(() => {
+    dirtyRef.current = true;
+    setSaveState((prev) => (prev === "saving" ? prev : "dirty"));
+  }, []);
+
+  /* ---------- 视频额度可视化 (auto-detect from real job records) ---------- */
+  // Muse does not expose an exact account video-quota balance, so
+  // the badge/panel visualize this space's own generation_jobs:
+  // successes, failures and quota-wall hits in the last 24h / 7d.
+  // Refreshed when the canvas opens, when the panel opens, and
+  // whenever a generation finishes or fails (see polling effect) —
+  // never on a tight timer.
+  const usageInFlightRef = useRef(false);
+  const fetchUsage = useCallback(async () => {
+    if (usageInFlightRef.current) return;
+    usageInFlightRef.current = true;
+    setUsageLoading(true);
+    try {
+      const data = await api.generationUsage({
+        tzOffsetMinutes: -new Date().getTimezoneOffset(),
+      });
+      setUsage(data);
+      setUsageError("");
+    } catch {
+      setUsageError("额度统计没拉到，网络恢复后点「重新检测」。");
+    } finally {
+      usageInFlightRef.current = false;
+      setUsageLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    void fetchUsage();
+  }, [loaded, fetchUsage]);
+
+  // A generation just finished/failed (terminal set changed): the
+  // usage numbers moved, so re-detect once, debounced.
+  const terminalSigRef = useRef("");
+  useEffect(() => {
+    if (!loaded) return;
+    const sig = genJobs
+      .filter((j) => j.status === "done" || j.status === "failed")
+      .map((j) => `${j.id}:${j.status}`)
+      .join(",");
+    if (!sig || sig === terminalSigRef.current) return;
+    terminalSigRef.current = sig;
+    const timer = window.setTimeout(() => void fetchUsage(), 800);
+    return () => window.clearTimeout(timer);
+  }, [genJobs, loaded, fetchUsage]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("libtv-edges-visible", edgesVisible ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }, [edgesVisible]);
+
+  // The 撤销整理 chip lingers long enough to use, then gets out of
+  // the way (Ctrl+Z still undoes the layout afterwards).
+  useEffect(() => {
+    if (!layoutUndo) return;
+    const timer = window.setTimeout(() => setLayoutUndo(null), 15000);
+    return () => window.clearTimeout(timer);
+  }, [layoutUndo]);
+
+  /* ---------- viewport helpers ---------- */
+
+  const boundsOf = useCallback((list: CanvasNode[]) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const node of list) {
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+      maxX = Math.max(maxX, node.x + nodeW(node));
+      maxY = Math.max(maxY, node.y + nodeHeight(node));
+    }
+    return { minX, minY, maxX, maxY, bw: maxX - minX, bh: maxY - minY };
+  }, []);
+
+  // Opening frame: readable zoom floor (>= 0.75), anchored at the
+  // first nodes clear of the left rail. Only the manual 适应全部
+  // button may shrink below that to show the whole board.
+  const frameReadable = useCallback(
+    (list: CanvasNode[]) => {
+      const { w, h } = stateRef.current.size;
+      if (w === 0 || h === 0) return;
+      if (list.length === 0) {
+        setViewport({ x: w / 2, y: h / 2, k: 1 });
+        return;
+      }
+      const b = boundsOf(list);
+      const fitK = Math.min((w - RAIL_W - 48) / b.bw, (h - 150) / b.bh);
+      if (fitK >= 0.78) {
+        const k = Math.min(fitK, 1);
+        setViewport({ x: RAIL_W + (w - RAIL_W) / 2 - (b.minX + b.bw / 2) * k, y: h / 2 - (b.minY + b.bh / 2) * k, k });
+        return;
+      }
+      const k = w < 640 ? 0.75 : 0.85;
+      setViewport({ x: RAIL_W + 14 - b.minX * k, y: (w <= 768 ? 76 : 72) - b.minY * k, k });
+    },
+    [boundsOf],
+  );
+
+  const fitAll = useCallback(
+    (list: CanvasNode[]) => {
+      const { w, h } = stateRef.current.size;
+      if (w === 0 || list.length === 0) return;
+      const b = boundsOf(list);
+      const k = clamp(Math.min((w - RAIL_W - 56) / b.bw, (h - 140) / b.bh), MIN_K, 1.05);
+      setViewport({ x: RAIL_W + (w - RAIL_W) / 2 - (b.minX + b.bw / 2) * k, y: h / 2 - (b.minY + b.bh / 2) * k, k });
+    },
+    [boundsOf],
+  );
+
+  const centerOnNode = useCallback((node: CanvasNode, minK = 0) => {
+    const { size: s, viewport: vp } = stateRef.current;
+    const k = clamp(Math.max(vp.k, minK), MIN_K, MAX_K);
+    setViewport({
+      x: RAIL_W + (s.w - RAIL_W) / 2 - (node.x + nodeW(node) / 2) * k,
+      y: s.h / 2 - (node.y + nodeHeight(node) / 2) * k,
+      k,
+    });
+  }, []);
+
+  const zoomAt = useCallback((relX: number, relY: number, factor: number) => {
+    setViewport((vp) => {
+      const k = clamp(vp.k * factor, MIN_K, MAX_K);
+      const ratio = k / vp.k;
+      return { x: relX - (relX - vp.x) * ratio, y: relY - (relY - vp.y) * ratio, k };
+    });
+  }, []);
+
+  /* ---------- load + autosave (dirty-only; load never writes back) ---------- */
+
+  useEffect(() => {
+    const data = canvasQuery.data;
+    if (!data || initializedRef.current) return;
+    initializedRef.current = true;
+    setTitle(data.title);
+    setNodes(data.nodes);
+    setEdges(data.edges);
+    setGroups(data.groups);
+    setTemplates(data.templates);
+    setHistory(data.history);
+    setPublishQueue(data.publishQueue ?? []);
+    setLoaded(true);
+  }, [canvasQuery.data]);
+
+  // Slow first load: after 8s offer a manual reopen instead of an
+  // endless 正在打开画布 spinner. No automatic retry loop.
+  useEffect(() => {
+    if (loaded) return;
+    const timer = window.setTimeout(() => setLoadSlow(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [loaded]);
+
+  // A background refetch failure after load: toast once per episode,
+  // canvas stays open and usable.
+  useEffect(() => {
+    if (!loaded) return;
+    if (canvasQuery.isError && !bgErrorToastedRef.current) {
+      bgErrorToastedRef.current = true;
+      showToast("后台同步抖了一下，画布照常能用，生成结果会自动填回");
+    }
+    if (canvasQuery.isSuccess) bgErrorToastedRef.current = false;
+  }, [loaded, canvasQuery.isError, canvasQuery.isSuccess, showToast]);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    observer.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => observer.disconnect();
+  }, [loaded]);
+
+  // First frame once we know the screen size: restore this size
+  // bucket's viewport from localStorage (zoom clamped readable), or
+  // frame the first nodes. The server never stores a viewport.
+  useEffect(() => {
+    if (!loaded || framedRef.current || size.w === 0) return;
+    framedRef.current = true;
+    const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
+    try {
+      const raw =
+        localStorage.getItem(`libtv-viewport-${canvasId}-${bucket}`) ??
+        (canvasId === "legacy-main"
+          ? localStorage.getItem(`libtv-viewport-${bucket}`)
+          : null);
+      if (raw) {
+        const saved = JSON.parse(raw) as Viewport;
+        if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && saved.k > 0) {
+          const k = clamp(saved.k, 0.75, MAX_K);
+          const ratio = k / saved.k;
+          const restored = {
+            x: size.w / 2 - (size.w / 2 - saved.x) * ratio,
+            y: size.h / 2 - (size.h / 2 - saved.y) * ratio,
+            k,
+          };
+          // Sanity: nodes move between visits (Agent builds new
+          // zones, 整理画布 re-lays the board), so a saved viewport
+          // can point at empty space with every node off-screen —
+          // which reads exactly like 画布打不开. Only restore it
+          // when at least one node would actually be visible.
+          const list = stateRef.current.nodes;
+          const margin = 240;
+          const anyVisible =
+            list.length === 0 ||
+            list.some(
+              (node) =>
+                node.x * k + restored.x + nodeW(node) * k > -margin &&
+                node.x * k + restored.x < size.w + margin &&
+                node.y * k + restored.y + nodeHeight(node) * k > -margin &&
+                node.y * k + restored.y < size.h + margin,
+            );
+          if (anyVisible) {
+            setViewport(restored);
+            return;
+          }
+        }
+      }
+    } catch {
+      /* localStorage unavailable: frame readable below */
+    }
+    frameReadable(stateRef.current.nodes);
+  }, [loaded, size, frameReadable, canvasId]);
+
+  useEffect(() => {
+    if (!framedRef.current || size.w === 0) return;
+    const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(`libtv-viewport-${canvasId}-${bucket}`, JSON.stringify(viewport));
+      } catch {
+        /* ignore */
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [viewport, size.w, canvasId]);
+
+  const doSave = useCallback(async () => {
+    // Single-flight: a save requested mid-save queues exactly one
+    // follow-up with the latest state instead of racing full-document
+    // writes against generation/Agent writes on the server.
+    if (savingRef.current) {
+      saveQueuedRef.current = true;
+      return;
+    }
+    const s = stateRef.current;
+    const payload = {
+      canvasId,
+      version: 2 as const,
+      title: s.title,
+      nodes: s.nodes,
+      edges: s.edges,
+      groups: s.groups,
+      templates: s.templates,
+      history: s.history,
+      viewport: { x: 0, y: 0, k: 0 },
+      baseNodeIds: [...seenNodeIdsRef.current].slice(0, 1000),
+      baseEdgeIds: [...seenEdgeIdsRef.current].slice(0, 2000),
+      publishQueue: s.publishQueue,
+      basePublishIds: [...seenPublishIdsRef.current].slice(0, 200),
+    };
+    // Hash the document only (seen-id lists grow without edits).
+    const hash = JSON.stringify({
+      canvasId: payload.canvasId,
+      title: payload.title, nodes: payload.nodes, edges: payload.edges,
+      groups: payload.groups, templates: payload.templates, history: payload.history,
+      publishQueue: payload.publishQueue,
+    });
+    if (hash === lastSavedHashRef.current) {
+      dirtyRef.current = false;
+      setSaveState("saved");
+      return;
+    }
+    savingRef.current = true;
+    setSaveState("saving");
+    try {
+      const res = await api.saveCanvas(payload);
+      lastSavedHashRef.current = hash;
+      // Edits made while saving stay dirty and trigger the follow-up.
+      if (!saveQueuedRef.current) dirtyRef.current = false;
+      setSaveState(saveQueuedRef.current ? "dirty" : "saved");
+      setSavedAt(new Date(res.updatedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }));
+    } catch {
+      // Inline indicator only （保存失败，点重试） — never a popup, and
+      // no automatic retry loop; the next edit or a tap retries.
+      setSaveState("error");
+    } finally {
+      savingRef.current = false;
+      if (saveQueuedRef.current) {
+        saveQueuedRef.current = false;
+        void doSave();
+      }
+    }
+  }, [canvasId]);
+
+  // Flush pending edits before returning home / switching canvas:
+  // wait out the debounce and any in-flight save, and report
+  // failure honestly so the caller can stay on the canvas instead
+  // of silently dropping edits.
+  const flushSave = useCallback(async (): Promise<boolean> => {
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (savingRef.current || saveQueuedRef.current) {
+        await new Promise((resolve) => window.setTimeout(resolve, 100));
+        continue;
+      }
+      if (!dirtyRef.current) return true;
+      await doSave();
+      if (!dirtyRef.current && !savingRef.current && !saveQueuedRef.current) {
+        return true;
+      }
+      if (!savingRef.current && dirtyRef.current) {
+        // doSave failed (inline 保存失败 state) or edits landed
+        // during the save; one more pass decides.
+        await new Promise((resolve) => window.setTimeout(resolve, 120));
+        if (!dirtyRef.current) return true;
+        await doSave();
+        return !dirtyRef.current;
+      }
+    }
+    return !dirtyRef.current;
+  }, [doSave]);
+
+  const flushSaveRef = useRef(flushSave);
+  flushSaveRef.current = flushSave;
+
+  /* ---------- 待发布 queue ---------- */
+
+  const updatePublishItemLocal = useCallback(
+    (id: string, patch: Partial<PublishItem>) => {
+      markDirty();
+      setPublishQueue((list) =>
+        list.map((it) =>
+          it.id === id ? { ...it, ...patch, updatedAt: new Date().toISOString() } : it,
+        ),
+      );
+    },
+    [markDirty],
+  );
+
+  // 加入待发布： snapshot the video + its cover (same-group 封面 image
+  // first, then the video poster) into the queue. One active entry
+  // per video node — re-adding opens the existing entry instead of
+  // duplicating it.
+  const addToPublish = useCallback(
+    (nodeId: string) => {
+      const s = stateRef.current;
+      const node = s.nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+      const existing = s.publishQueue.find((it) => it.nodeId === nodeId);
+      setContextMenu(null);
+      setPublishOpen(true);
+      if (existing) {
+        showToast(`「${node.title}」已在待发布队列里（${existing.platforms.length} 个平台）`);
+        return;
+      }
+      const cover =
+        s.nodes.find(
+          (n) =>
+            n.type === "image" &&
+            n.mediaUrl &&
+            n.title.includes("封面") &&
+            ((node.groupId && n.groupId === node.groupId) ||
+              (node.episode > 0 && n.episode === node.episode)),
+        ) ??
+        s.nodes.find(
+          (n) => n.type === "image" && n.mediaUrl && n.title.includes("封面"),
+        );
+      const now = new Date().toISOString();
+      const item: PublishItem = {
+        id: `pub-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        nodeId: node.id,
+        title: node.title,
+        videoUrl: node.mediaUrl,
+        coverUrl: cover ? cover.thumbUrl || cover.mediaUrl : node.posterUrl,
+        coverNodeId: cover?.id ?? "",
+        platforms: [...SUPPORTED_PLATFORM_IDS],
+        status: "pending",
+        scheduledAt: "",
+        copies: [],
+        results: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      markDirty();
+      setPublishQueue((list) => [item, ...list]);
+      showToast(
+        node.mediaUrl
+          ? `已加入待发布：${node.title}（默认抖音/快手/小红书/视频号/微博）`
+          : `已加入待发布：${node.title}，视频生成好后才能发布`,
+      );
+    },
+    [markDirty, showToast],
+  );
+
+  const removePublishItem = useCallback(
+    (id: string) => {
+      markDirty();
+      setPublishQueue((list) => list.filter((it) => it.id !== id));
+      showToast("已移出待发布队列");
+    },
+    [markDirty, showToast],
+  );
+
+  // Copy generation / publishing run as Agent tasks (browser
+  // automation on the user's logged-in creator accounts). The item
+  // must be saved first so the Agent reads the same queue entry.
+  const sendPublishAgentTask = useCallback(
+    async (item: PublishItem, kind: "copy" | "publish") => {
+      const node = stateRef.current.nodes.find((n) => n.id === item.nodeId);
+      const published = new Set(
+        item.results.filter((r) => r.status === "published").map((r) => r.platform),
+      );
+      const targets = item.platforms.filter(
+        (id) => SUPPORTED_PLATFORM_IDS.includes(id) && !published.has(id),
+      );
+      if (kind === "publish") {
+        if (!item.videoUrl && !node?.mediaUrl) {
+          showToast("视频还没生成好，生成完成后再全自动发布");
+          return;
+        }
+        if (targets.length === 0) {
+          showToast("所选平台全部已发布，不会重复发布");
+          return;
+        }
+      } else if (item.platforms.length === 0) {
+        showToast("先勾选至少一个目标平台，再生成文案");
+        return;
+      }
+      setPublishBusyIds((list) => [...new Set([...list, item.id])]);
+      try {
+        await flushSave();
+        const platformList = (kind === "publish" ? targets : item.platforms)
+          .map((id) => `${platformName(id)}(${id})`)
+          .join("、");
+        const copyLines = item.copies
+          .filter((c) => targets.includes(c.platform))
+          .map(
+            (c) =>
+              `- ${platformName(c.platform)}：标题「${c.title}」正文「${c.body}」话题「${c.hashtags}」活动「${c.activity}」`,
+          )
+          .join("\n");
+        const content =
+          kind === "copy"
+            ? `为待发布条目生成发布文案。条目 id：${item.id}，画布 id：${canvasId}，标题：《${item.title}》，视频节点：${item.nodeId}，目标平台：${platformList}。先 getCanvas 读 publishQueue 该条目和视频节点/分镜内容理解视频讲什么，再按「待发布规则」为每个平台分别写标题/正文/话题标签/活动标签，用 updatePublishItem 回填 copies 并置 status=copy-ready。`
+            : `全自动发布待发布条目。条目 id：${item.id}，画布 id：${canvasId}，标题：《${item.title}》，视频节点：${item.nodeId}，视频 url：${node?.mediaUrl || item.videoUrl}，封面 url：${item.coverUrl || "无（用视频截帧）"}，本次发布平台：${platformList}${item.scheduledAt ? `，排期时间：${item.scheduledAt}（在平台里设定时发布）` : ""}。${published.size ? `已发布平台 ${[...published].map(platformName).join("、")} 必须跳过防重复。` : ""}各平台文案：\n${copyLines || "（条目里还没有文案，先按待发布规则补写并回填，再发布）"}\n按「待发布规则」逐平台打开创作者中心检查登录态：已登录就上传发布并回填真实结果链接，未登录/要验证码就置 needs-login 停下让我扫码，绝不代输密码验证码，绝不编造发布成功。`;
+        if (kind === "publish") {
+          updatePublishItemLocal(item.id, {
+            status: "publishing",
+            videoUrl: node?.mediaUrl || item.videoUrl,
+          });
+        }
+        const res = await api.sendAgentMessage({
+          canvasId,
+          sessionId: null,
+          content,
+          skillName: kind === "copy" ? "发布文案生成" : "全自动发布",
+          skillTemplate: "",
+          settings: { mode: "fullauto" },
+          attachments: [],
+          references: node
+            ? [
+                {
+                  nodeId: node.id,
+                  title: node.title,
+                  type: node.type,
+                  url: node.mediaUrl,
+                  content: node.content.slice(0, 500),
+                  thumbUrl: node.thumbUrl,
+                  posterUrl: node.posterUrl,
+                  status: node.status,
+                },
+              ]
+            : [],
+        });
+        setPublishOpen(false);
+        openAgent({ sessionId: res.sessionId });
+        showToast(
+          kind === "copy"
+            ? "Agent 正在按平台写发布文案，写好回填到待发布条目"
+            : `Agent 正在逐平台发布（${targets.map(platformName).join("、")}），登录失效会停下让你扫码`,
+        );
+      } catch {
+        showToast("任务没发出去，网络恢复后再点一次");
+        if (kind === "publish") updatePublishItemLocal(item.id, { status: "pending" });
+      } finally {
+        setPublishBusyIds((list) => list.filter((id) => id !== item.id));
+      }
+    },
+    [canvasId, flushSave, openAgent, showToast, updatePublishItemLocal],
+  );
+
+  useEffect(() => {
+    onRegisterFlush(() => flushSaveRef.current());
+    return () => onRegisterFlush(null);
+  }, [onRegisterFlush]);
+
+  // Browser/phone back or a canvas switch unmounts the workspace:
+  // fire the pending save from the still-live refs so the last
+  // edits land server-side even without the 返回主页 button.
+  useEffect(
+    () => () => {
+      if (dirtyRef.current) void flushSaveRef.current();
+    },
+    [],
+  );
+
+  const handleBackHome = useCallback(async () => {
+    const saved = await flushSave();
+    if (!saved) {
+      showToast("还没保存成功，先点顶部保存状态重试，再返回主页");
+      return;
+    }
+    await onBackHome();
+  }, [flushSave, onBackHome, showToast]);
+
+  useEffect(() => {
+    if (!loaded || !dirtyRef.current) return;
+    const timer = window.setTimeout(() => void doSave(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [nodes, edges, groups, templates, history, title, publishQueue, loaded, doSave]);
+
+  /* ---------- node operations ---------- */
+
+  const patchNode = useCallback(
+    (id: string, patch: Partial<CanvasNode>) => {
+      markDirty();
+      setNodes((list) => list.map((n) => (n.id === id ? { ...n, ...patch } : n)));
+    },
+    [markDirty],
+  );
+
+  const addNodes = useCallback(
+    (newNodes: CanvasNode[], newEdges: CanvasEdge[], select = true) => {
+      markDirty();
+      setNodes((list) => [...list, ...newNodes]);
+      if (newEdges.length) setEdges((list) => [...list, ...newEdges]);
+      if (select && newNodes.length) {
+        setSelectedIds(newNodes.map((n) => n.id));
+        setSelectedEdgeId(null);
+        setSelectedGroupId(null);
+        setGeneratorCollapsed(false);
+      }
+    },
+    [markDirty],
+  );
+
+  const viewCenterWorld = useCallback(() => {
+    const s = stateRef.current;
+    return {
+      x: (RAIL_W + (s.size.w - RAIL_W) / 2 - s.viewport.x) / s.viewport.k,
+      y: (s.size.h / 2 - s.viewport.y) / s.viewport.k,
+    };
+  }, []);
+
+  const addNode = useCallback(
+    (type: NodeType, at?: { x: number; y: number }, patch?: Partial<CanvasNode>) => {
+      const s = stateRef.current;
+      const cascade = (s.nodes.length % 5) * 28;
+      const center = viewCenterWorld();
+      const node = blankNode(
+        type,
+        at ? at.x : center.x - 160 + cascade,
+        at ? at.y : center.y - 130 + cascade,
+        patch,
+      );
+      if (type === "compose" && !patch?.title) {
+        const count = s.nodes.filter((n) => n.type === "compose").length;
+        node.title = `视频合成 ${count + 1}`;
+      }
+      addNodes([node], []);
+      setCreateMenu(null);
+      setContextMenu(null);
+      setRailPanel(null);
+      showToast(
+        type === "compose"
+          ? "已添加视频合成节点，把视频 / 音频连到它左侧，点「合成」拼成片"
+          : type === "config"
+            ? "已添加生成配置节点，把上游文本/参考连到它左侧，点「开始生成」生成到下游"
+            : `已添加${TYPE_META[type].label}节点，底部写提示词点「立即生成」`,
+      );
+      return node;
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  const deleteNodes = useCallback(
+    (ids: string[]) => {
+      if (!ids.length) return;
+      const idSet = new Set(ids);
+      markDirty();
+      setNodes((list) => list.filter((n) => !idSet.has(n.id)));
+      setEdges((list) => list.filter((e) => !idSet.has(e.from) && !idSet.has(e.to)));
+      setSelectedIds((cur) => cur.filter((id) => !idSet.has(id)));
+      showToast(ids.length > 1 ? `已删除 ${ids.length} 个节点` : "节点已删除");
+    },
+    [markDirty, showToast],
+  );
+
+  const duplicateNodes = useCallback(
+    (ids: string[]) => {
+      const s = stateRef.current;
+      const sources = s.nodes.filter((n) => ids.includes(n.id));
+      if (!sources.length) return;
+      const idMap = new Map<string, string>();
+      const copies = sources.map((source) => {
+        const id = uid();
+        idMap.set(source.id, id);
+        return {
+          ...source,
+          id,
+          title: source.title.endsWith("副本") ? source.title : `${source.title} 副本`,
+          x: source.x + 44,
+          y: source.y + 44,
+          groupId: null,
+          status: source.status === "generating" || source.status === "pending" ? "draft" : source.status,
+          generationError: "",
+          generationJobId: null,
+          generationStartedAt: null,
+          shots: source.shots.map((shot) => ({ ...shot, id: uid() })),
+        };
+      });
+      const copyEdges = s.edges
+        .filter((e) => idMap.has(e.from) && idMap.has(e.to))
+        .map((e) => ({ id: uid(), from: idMap.get(e.from) ?? e.from, to: idMap.get(e.to) ?? e.to }));
+      addNodes(copies, copyEdges);
+      showToast("已复制节点");
+    },
+    [addNodes, showToast],
+  );
+
+  /* ---------- 一键整理画布 (workstation layout, instant local) ---------- */
+  // Every node goes to its 工位： existing groups keep their zone
+  // (剧本 → 资产区 → 第N集/分镜 → 配音 → 时间线/封面 in pipeline
+  // order), ungrouped nodes fall into semantic lanes by role/type.
+  // Inside a zone, nodes form aligned columns by upstream→downstream
+  // topological depth with uniform gaps and no overlap; tall columns
+  // wrap into side-by-side stacks. Only x/y change — content, edges,
+  // status and media are untouched — and the pre-layout positions
+  // are kept for one-tap undo. The Agent 整理画布 skill remains for
+  // semantic re-zoning by conversation.
+  const layoutAnimRef = useRef<number | undefined>(undefined);
+  const autoLayout = useCallback(() => {
+    const { nodes: list, edges: links, groups: groupList } = stateRef.current;
+    if (!list.length) {
+      showToast("画布是空的，先建几个节点再整理");
+      return;
+    }
+    window.cancelAnimationFrame(layoutAnimRef.current ?? 0);
+
+    // Topological depth (upstream → downstream), cycle-safe.
+    const depth = new Map<string, number>(list.map((n) => [n.id, 0]));
+    for (let i = 0; i < list.length; i++) {
+      let changed = false;
+      for (const e of links) {
+        const next = (depth.get(e.from) ?? 0) + 1;
+        if (next > (depth.get(e.to) ?? 0) && next <= list.length) {
+          depth.set(e.to, next);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    const roleRank = (node: CanvasNode): number => {
+      switch (node.studioRole) {
+        case "outline":
+        case "doctor":
+          return 0;
+        case "character":
+        case "scene":
+        case "prop":
+          return 1;
+        case "episode-script":
+          return 2;
+        case "storyboard-frame":
+          return 3;
+        case "shot-video":
+          return 4;
+        case "dubbing":
+          return 5;
+        case "timeline":
+          return 6;
+        default:
+          break;
+      }
+      if (node.asset) return 1;
+      switch (node.type) {
+        case "script":
+        case "text":
+          return 0;
+        case "image":
+          return 1;
+        case "config":
+          return 2;
+        case "video":
+          return 4;
+        case "audio":
+          return 5;
+        case "compose":
+          return 6;
+        default:
+          return 3;
+      }
+    };
+    const zoneRank = (title: string, members: CanvasNode[]): number => {
+      if (/剧本|大纲|梗概/.test(title)) return 0;
+      if (/资产|角色|场景|道具/.test(title)) return 1;
+      const ep = title.match(/第\s*(\d+)\s*集/);
+      if (ep) return 20 + Number(ep[1]);
+      if (/分镜|镜头/.test(title)) return 30;
+      if (/配音|音频|音乐/.test(title)) return 40;
+      if (/时间线|成片|合成|封面/.test(title)) return 50;
+      const ranks = members.map(roleRank);
+      return 10 + (ranks.length ? Math.min(...ranks) : 3);
+    };
+
+    type Zone = { key: string; rank: number; members: CanvasNode[] };
+    const zones: Zone[] = [];
+    for (const group of groupList) {
+      const members = list.filter((n) => n.groupId === group.id);
+      if (members.length) {
+        zones.push({ key: group.id, rank: zoneRank(group.title, members), members });
+      }
+    }
+    const groupedIds = new Set(zones.flatMap((z) => z.members.map((n) => n.id)));
+    const laneNames = ["剧本区", "资产/图片区", "分镜表/配置区", "分镜图区", "视频区", "配音区", "合成区"];
+    const lanes = new Map<number, CanvasNode[]>();
+    for (const node of list) {
+      if (groupedIds.has(node.id)) continue;
+      const rank = roleRank(node);
+      const lane = lanes.get(rank) ?? [];
+      lane.push(node);
+      lanes.set(rank, lane);
+    }
+    for (const [rank, members] of lanes) {
+      zones.push({
+        key: `lane-${rank}-${laneNames[rank] ?? ""}`,
+        rank: rank === 0 ? 0 : rank === 1 ? 1 : 10 + rank,
+        members,
+      });
+    }
+    zones.sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key));
+
+    // Lay out one zone at a local origin; returns placed positions
+    // plus the zone's width/height for shelf packing.
+    const GAP_X = 120;
+    const GAP_Y = 64;
+    const MAX_STACK_H = 1180;
+    const layoutZone = (members: CanvasNode[]) => {
+      const columns = new Map<number, CanvasNode[]>();
+      for (const node of members) {
+        const d = depth.get(node.id) ?? 0;
+        const col = columns.get(d) ?? [];
+        col.push(node);
+        columns.set(d, col);
+      }
+      const placed = new Map<string, { x: number; y: number }>();
+      let zoneW = 0;
+      let zoneH = 0;
+      let colX = 0;
+      for (const d of [...columns.keys()].sort((a, b) => a - b)) {
+        const col = (columns.get(d) ?? []).sort(
+          (a, b) =>
+            a.episode - b.episode ||
+            roleRank(a) - roleRank(b) ||
+            a.title.localeCompare(b.title, "zh-CN", { numeric: true }) ||
+            a.y - b.y,
+        );
+        // Wrap a tall column into parallel stacks so an asset wall
+        // becomes a tidy grid instead of one endless tower.
+        let stackX = colX;
+        let y = 0;
+        let stackW = 0;
+        for (const node of col) {
+          const h = nodeHeight(node);
+          if (y > 0 && y + h > MAX_STACK_H) {
+            stackX += stackW + GAP_X;
+            y = 0;
+            stackW = 0;
+          }
+          placed.set(node.id, { x: stackX, y });
+          y += h + GAP_Y;
+          stackW = Math.max(stackW, nodeW(node));
+          zoneH = Math.max(zoneH, y - GAP_Y);
+        }
+        colX = stackX + stackW + GAP_X;
+        zoneW = Math.max(zoneW, colX - GAP_X);
+      }
+      return { placed, w: zoneW, h: zoneH };
+    };
+
+    // Shelf-pack zones left → right in pipeline order, wrapping to
+    // a new row when the row gets too wide to read.
+    const ROW_MAX_W = 4200;
+    const ZONE_GAP_X = 220;
+    const ZONE_GAP_Y = 260;
+    const target = new Map<string, { x: number; y: number }>();
+    let rowX = 40;
+    let rowY = 40;
+    let rowH = 0;
+    for (const zone of zones) {
+      const { placed, w, h } = layoutZone(zone.members);
+      if (rowX > 40 && rowX + w > ROW_MAX_W) {
+        rowX = 40;
+        rowY += rowH + ZONE_GAP_Y;
+        rowH = 0;
+      }
+      for (const [id, pos] of placed) {
+        target.set(id, { x: rowX + pos.x, y: rowY + pos.y });
+      }
+      rowX += w + ZONE_GAP_X;
+      rowH = Math.max(rowH, h);
+    }
+
+    const before = new Map(list.map((n) => [n.id, { x: n.x, y: n.y }]));
+    setLayoutUndo(before);
+    // Clear selection so the whole tidy board (and its lines) shows
+    // at full strength instead of selection-focus dimming.
+    setSelectedIds([]);
+    setSelectedEdgeId(null);
+    markDirty();
+    const finalNodes = list.map((n) => ({ ...n, ...(target.get(n.id) ?? { x: n.x, y: n.y }) }));
+
+    // Smooth glide into place (skipped for reduced motion / huge
+    // boards), then fit the whole board once.
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || list.length > 220) {
+      setNodes(finalNodes);
+      fitAll(finalNodes);
+    } else {
+      const start = performance.now();
+      const DURATION = 480;
+      let finished = false;
+      // rAF can stall in a backgrounded/throttled tab; never leave
+      // the board un-moved while claiming it was organized.
+      const fallback = window.setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        setNodes(finalNodes);
+        fitAll(finalNodes);
+      }, DURATION + 220);
+      const step = (nowMs: number) => {
+        if (finished) return;
+        const t = clamp((nowMs - start) / DURATION, 0, 1);
+        const ease = 1 - Math.pow(1 - t, 3);
+        setNodes(
+          stateRef.current.nodes.map((n) => {
+            const from = before.get(n.id);
+            const to = target.get(n.id);
+            if (!from || !to) return n;
+            return {
+              ...n,
+              x: from.x + (to.x - from.x) * ease,
+              y: from.y + (to.y - from.y) * ease,
+            };
+          }),
+        );
+        if (t < 1) {
+          layoutAnimRef.current = window.requestAnimationFrame(step);
+        } else {
+          finished = true;
+          window.clearTimeout(fallback);
+          fitAll(finalNodes);
+        }
+      };
+      layoutAnimRef.current = window.requestAnimationFrame(step);
+    }
+    showToast(`已一键整理 ${list.length} 个节点到各自工位，点「撤销整理」可恢复原位`);
+  }, [fitAll, markDirty, showToast]);
+
+  const undoLayout = useCallback(() => {
+    const before = layoutUndo;
+    if (!before) return;
+    window.cancelAnimationFrame(layoutAnimRef.current ?? 0);
+    markDirty();
+    setNodes(
+      stateRef.current.nodes.map((n) => {
+        const pos = before.get(n.id);
+        return pos ? { ...n, x: pos.x, y: pos.y } : n;
+      }),
+    );
+    setLayoutUndo(null);
+    showToast("已撤销整理，节点回到原位");
+  }, [layoutUndo, markDirty, showToast]);
+
+  /* ---------- groups & workflow templates ---------- */
+
+  const groupSelected = useCallback(() => {
+    const s = stateRef.current;
+    if (s.selectedIds.length < 2) {
+      showToast("先框选（Shift+拖拽）或 Shift 点选至少 2 个节点再打组");
+      return;
+    }
+    const group: CanvasGroup = { id: uid(), title: `组 ${s.groups.length + 1}` };
+    markDirty();
+    setGroups((list) => [...list, group]);
+    setNodes((list) => list.map((n) => (s.selectedIds.includes(n.id) ? { ...n, groupId: group.id } : n)));
+    setSelectedGroupId(group.id);
+    showToast("已打组：拖组标题整体移动，右键组可解组 / 存为工作流");
+  }, [markDirty, showToast]);
+
+  const ungroup = useCallback(
+    (groupId: string) => {
+      markDirty();
+      setGroups((list) => list.filter((g) => g.id !== groupId));
+      setNodes((list) => list.map((n) => (n.groupId === groupId ? { ...n, groupId: null } : n)));
+      setSelectedGroupId(null);
+      setContextMenu(null);
+      showToast("已解组");
+    },
+    [markDirty, showToast],
+  );
+
+  const saveAsWorkflow = useCallback(
+    (nodeIds: string[], name: string) => {
+      const s = stateRef.current;
+      const members = s.nodes.filter((n) => nodeIds.includes(n.id));
+      if (!members.length) return;
+      const minX = Math.min(...members.map((n) => n.x));
+      const minY = Math.min(...members.map((n) => n.y));
+      const template: Template = {
+        id: uid(),
+        title: name,
+        nodes: members.map((n) => ({
+          ...n,
+          x: n.x - minX,
+          y: n.y - minY,
+          groupId: null,
+          mediaUrl: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+          posterUrl: n.mediaUrl.startsWith("blob:") || n.posterUrl.startsWith("blob:") ? "" : n.posterUrl,
+          thumbUrl: n.mediaUrl.startsWith("blob:") || n.thumbUrl.startsWith("blob:") ? "" : n.thumbUrl,
+          status: n.status === "generating" || n.status === "pending" ? "draft" : n.status,
+          generationError: "",
+          generationJobId: null,
+          generationStartedAt: null,
+        })),
+        edges: s.edges.filter((e) => nodeIds.includes(e.from) && nodeIds.includes(e.to)),
+      };
+      markDirty();
+      setTemplates((list) => [template, ...list].slice(0, 50));
+      setContextMenu(null);
+      showToast(`已存为工作流「${name}」，在左侧工作流栏点击即可再次插入`);
+    },
+    [markDirty, showToast],
+  );
+
+  const insertTemplate = useCallback(
+    (template: Template) => {
+      const center = viewCenterWorld();
+      const idMap = new Map<string, string>();
+      const newNodes = template.nodes.map((n) => {
+        const id = uid();
+        idMap.set(n.id, id);
+        return {
+          ...n,
+          id,
+          x: center.x - 200 + n.x,
+          y: center.y - 160 + n.y,
+          groupId: null,
+          status: n.status === "generating" || n.status === "pending" ? "draft" : n.status,
+          generationError: "",
+          generationJobId: null,
+          generationStartedAt: null,
+          shots: n.shots.map((shot) => ({ ...shot, id: uid() })),
+        };
+      });
+      const newEdges = template.edges
+        .filter((e) => idMap.has(e.from) && idMap.has(e.to))
+        .map((e) => ({ id: uid(), from: idMap.get(e.from) ?? e.from, to: idMap.get(e.to) ?? e.to }));
+      addNodes(newNodes, newEdges);
+      setRailPanel(null);
+      showToast(`已插入工作流「${template.title}」`);
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  /* ---------- generation request ---------- */
+
+  const upstreamOf = useCallback((nodeId: string): CanvasNode[] => {
+    const s = stateRef.current;
+    const byId = new Map(s.nodes.map((n) => [n.id, n]));
+    const parents = new Map<string, string[]>();
+    for (const e of s.edges) {
+      const arr = parents.get(e.to) ?? [];
+      arr.push(e.from);
+      parents.set(e.to, arr);
+    }
+    const order: string[] = [];
+    const seen = new Set<string>([nodeId]);
+    const queue = [...(parents.get(nodeId) ?? [])];
+    while (queue.length) {
+      const id = queue.shift();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      order.push(id);
+      queue.push(...(parents.get(id) ?? []));
+    }
+    return order.reverse().map((id) => byId.get(id)).filter((n): n is CanvasNode => Boolean(n));
+  }, []);
+
+  // Assemble the full generation request for a node: its prompt,
+  // @ references, upstream context and params. Used by the in-canvas
+  // 立即生成 button (enqueue). There is no copy-prompt path anywhere in this private canvas.
+  const buildGenerationRequest = useCallback(
+    (node: CanvasNode, extraRefs: CanvasNode[] = []) => {
+      const s = stateRef.current;
+      const meta = TYPE_META[node.type];
+      const upstream = upstreamOf(node.id);
+      const refs = s.nodes.filter(
+        (n) => n.id !== node.id && node.content.includes(`@${n.title}`),
+      );
+      const resolution =
+        node.type === "video" || node.type === "compose"
+          ? node.resolution === "720p"
+            ? "720p"
+            : "1080p"
+          : node.resolution;
+      const params = {
+        model: meta.model,
+        aspect: node.aspect,
+        resolution,
+        duration: node.duration,
+        count: node.count,
+      };
+      const paramLine: string[] = [`模型：${meta.model}`];
+      if (node.type === "image" || node.type === "video" || node.type === "compose")
+        paramLine.push(`画幅：${node.aspect}`, `数量：${node.count}`);
+      if (node.type === "image") paramLine.push(`分辨率：${resolution}`);
+      if (node.type === "video") paramLine.push(`分辨率：${resolution}`, `时长：${node.duration}s`);
+      if (node.type === "audio") paramLine.push(`时长：约 ${node.duration}s`);
+
+      const lines = [
+        `类型：${meta.label}节点「${node.title}」`,
+        paramLine.join(" · "),
+        ``,
+        node.type === "script" ? `一句话故事 / 梗概：` : `提示词：`,
+        node.content.trim() || "（还没写提示词，请先帮我想一版）",
+      ];
+      if (node.type === "script") {
+        lines.push(``, `请拆成分镜表（镜号 / 时长 / 景别 / 画面提示词 / 台词）。`);
+        if (node.shots.some((shot) => shot.visual.trim())) {
+          lines.push(``, `现有分镜表（在此基础上完善）：`);
+          for (const shot of node.shots) {
+            lines.push(`- 镜${shot.no} ${shot.duration} ${shot.shot}：${shot.visual}${shot.dialogue ? `｜台词：${shot.dialogue}` : ""}`);
+          }
+        }
+      }
+      if (refs.length) {
+        lines.push(``, `@引用的节点：`);
+        for (const ref of refs) {
+          lines.push(`- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 400)}` : ""}${ref.mediaUrl && !ref.mediaUrl.startsWith("blob:") ? `（媒体：${ref.mediaUrl}）` : ""}`);
+        }
+      }
+      if (upstream.length) {
+        lines.push(``, `上游节点（上下文）：`);
+        for (const up of upstream) {
+          const text = up.content.trim().slice(0, 500);
+          lines.push(`- ${TYPE_META[up.type].label}「${up.title}」${text ? `：${text}` : ""}${up.mediaUrl && !up.mediaUrl.startsWith("blob:") ? `（媒体：${up.mediaUrl}）` : ""}`);
+          if (up.type === "script" && up.shots.length) {
+            for (const shot of up.shots) lines.push(`  · 镜${shot.no} ${shot.shot}：${shot.visual}`);
+          }
+        }
+      }
+      if (node.mediaUrl && !node.mediaUrl.startsWith("blob:")) {
+        lines.push(``, `当前节点已有媒体（在此基础上改）：${node.mediaUrl}`);
+      }
+
+      // Timeline 一键合成： upstream shot clips in episode/shot order
+      // (titles carry 镜01、镜02…), dubbing last. The merge task
+      // concatenates referenceMedia in exactly this order.
+      const isTimeline = node.studioRole === "timeline" || node.type === "compose";
+      if (isTimeline) {
+        const clips = upstream
+          .filter((n) => n.type === "video" || n.type === "compose")
+          .sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+        const dubs = upstream.filter((n) => n.type === "audio");
+        lines.push(``, `一键合成：按下面顺序拼接已生成的镜头片段${dubs.length ? "，并混入配音轨" : ""}，拼成整集视频。`);
+        clips.forEach((clip, i) => {
+          lines.push(
+            `${i + 1}. ${clip.title}${clip.mediaUrl && !clip.mediaUrl.startsWith("blob:") ? `（媒体：${clip.mediaUrl}）` : "（还没生成）"}`,
+          );
+        });
+        for (const dub of dubs) {
+          lines.push(
+            `配音：${dub.title}${dub.mediaUrl && !dub.mediaUrl.startsWith("blob:") ? `（媒体：${dub.mediaUrl}）` : "（还没生成）"}`,
+          );
+        }
+        const referenceMedia = [...clips, ...dubs].slice(0, 20).map((n) => ({
+          nodeId: n.id,
+          title: n.title,
+          type: n.type,
+          url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+          content: n.content.trim().slice(0, 2000),
+          role: referenceRoleOf(n),
+        }));
+        return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
+      }
+
+      const referenceNodes = [...extraRefs, ...refs, ...upstream]
+        .filter((n, i, arr) => arr.findIndex((m) => m.id === n.id) === i)
+        .sort(
+          (a, b) =>
+            referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b)),
+        );
+      const referenceMedia = referenceNodes.slice(0, 20).map((n) => ({
+        nodeId: n.id,
+        title: n.title,
+        type: n.type,
+        url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+        content: n.content.trim().slice(0, 2000),
+        role: referenceRoleOf(n),
+      }));
+      // 三视图 → 分镜图 → 镜头视频 lock lines, so the generating
+      // agent knows exactly which references to feed and what to
+      // keep identical (the server appends the same lock as a
+      // backstop for Agent-enqueued jobs).
+      const refTitles = referenceMedia
+        .filter((r) => r.role)
+        .map((r) => r.title)
+        .join("、");
+      if (node.studioRole === "storyboard-frame") {
+        lines.push(
+          ``,
+          `分镜图锁定：根据参考媒体里的角色三视图（+场景图/道具图）生成本镜分镜图，严格保持同一人物脸型、五官、发型发色、服装、体型一致，只换本镜动作、表情、机位和场景；单帧电影画面，不是三视图排版。`,
+        );
+        if (refTitles) lines.push(`参考来源：${refTitles}`);
+      } else if (
+        node.studioRole === "shot-video" ||
+        referenceMedia.some((r) => r.role === "storyboard-frame")
+      ) {
+        lines.push(
+          ``,
+          `分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。`,
+        );
+        if (refTitles) lines.push(`参考来源：${refTitles}`);
+      }
+      return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
+    },
+    [upstreamOf],
+  );
+
+  // 生成配置 hub 开始生成： assemble upstream inputs + supplement +
+  // @expansion, then enqueue real generation into the downstream
+  // target node of the chosen kind — creating and wiring that node
+  // on the spot when none is connected yet. The hub mirrors the
+  // job state (generating / queue / failed / cancelled).
+  const handleConfigGenerate = useCallback(
+    async (configNode: CanvasNode): Promise<boolean> => {
+      const s = stateRef.current;
+      const config = s.nodes.find((n) => n.id === configNode.id) ?? configNode;
+      if (config.status === "generating") {
+        showToast(`「${config.title}」正在生成中，好了会自动填回下游节点`);
+        return false;
+      }
+      const byId = new Map(s.nodes.map((n) => [n.id, n]));
+      const parents = s.edges
+        .filter((e) => e.to === config.id)
+        .map((e) => byId.get(e.from))
+        .filter((n): n is CanvasNode => Boolean(n));
+      const downstream = s.edges
+        .filter((e) => e.from === config.id)
+        .map((e) => byId.get(e.to))
+        .filter((n): n is CanvasNode => Boolean(n));
+      const { prompt: assembled, referenceNodes } = assembleConfigPrompt(config, parents, s.nodes);
+      if (!assembled) {
+        showToast("先把上游文本/参考节点连进来，或写一句补充提示词，再开始生成");
+        return false;
+      }
+      const kind = config.genKind;
+      const kindMeta = GEN_KIND_META[kind];
+      const existing = downstream.filter((n) => n.type === kind);
+      let target = existing.find((n) => n.status !== "generating") ?? existing[0] ?? null;
+      if (target && target.status === "generating") {
+        showToast(`下游「${target.title}」正在生成中，好了再生成下一版`);
+        return false;
+      }
+      const resolution =
+        kind === "image"
+          ? ["1K", "2K", "4K"].includes(config.resolution)
+            ? config.resolution
+            : "2K"
+          : kind === "video"
+            ? config.resolution === "720p"
+              ? "720p"
+              : "1080p"
+            : config.resolution;
+      const model = ["智能模型", kindMeta.model].includes(config.genModel)
+        ? config.genModel
+        : kindMeta.model;
+      const params = {
+        model,
+        aspect: config.aspect,
+        resolution,
+        duration: config.duration,
+        count: config.count,
+      };
+      const startedAt = new Date().toISOString();
+      const targetPatch: Partial<CanvasNode> = {
+        content: assembled.slice(0, 20000),
+        aspect: config.aspect,
+        duration: config.duration,
+        count: config.count,
+        resolution,
+        status: "generating",
+        generationError: "",
+        generationJobId: null,
+        generationStartedAt: startedAt,
+      };
+      if (!target) {
+        target = blankNode(kind, config.x + nodeW(config) + 130, config.y, {
+          title: `${config.title}·${TYPE_META[kind].label}结果`,
+          ...targetPatch,
+        });
+        addNodes([target], [{ id: uid(), from: config.id, to: target.id }], false);
+      } else {
+        patchNode(target.id, targetPatch);
+      }
+      patchNode(config.id, {
+        status: "generating",
+        generationError: "",
+        generationJobId: null,
+        generationStartedAt: startedAt,
+      });
+      markDirty();
+      setHistory((list) =>
+        [{ id: uid(), at: startedAt, title: config.title, type: kind, prompt: assembled.slice(0, 2000) }, ...list].slice(0, 100),
+      );
+      const prompt = [
+        `类型：${TYPE_META[kind].label}（由生成配置节点「${config.title}」组装上游输入生成）`,
+        `模型：${model} · 画幅：${config.aspect} · 分辨率：${resolution} · 时长：${config.duration}s · 数量：${config.count}`,
+        "",
+        assembled,
+      ]
+        .join("\n")
+        .slice(0, 30000);
+      try {
+        const res = await api.enqueueGeneration({
+          canvasId,
+          nodeId: target.id,
+          nodeType: kind,
+          title: target.title,
+          content: assembled.slice(0, 20000),
+          prompt,
+          params,
+          referenceMedia: referenceNodes.slice(0, 20).map((n) => ({
+            nodeId: n.id,
+            title: n.title,
+            type: n.type,
+            url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+            content: n.content.trim().slice(0, 2000),
+            role: referenceRoleOf(n),
+          })),
+        });
+        patchNode(target.id, { generationJobId: res.jobId });
+        patchNode(config.id, { generationJobId: res.jobId });
+        showToast(
+          res.queueAhead > 0
+            ? `「${config.title}」已排队，前面还有 ${res.queueAhead} 个生成任务，好了自动填回「${target.title}」`
+            : res.spawned
+              ? `「${config.title}」开始生成，好了自动填回「${target.title}」`
+              : `「${config.title}」已排队，等待后台领取生成`,
+        );
+        return true;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "生成任务没发出去";
+        patchNode(target.id, {
+          status: "failed",
+          generationError: `生成任务没发出去：${message}`,
+          generationStartedAt: null,
+        });
+        patchNode(config.id, {
+          status: "failed",
+          generationError: `生成任务没发出去：${message}`,
+          generationStartedAt: null,
+        });
+        showToast("生成任务没发出去，生成配置节点上可以重试");
+        return false;
+      }
+    },
+    [addNodes, markDirty, patchNode, showToast],
+  );
+
+  // 停止生成： real cancel — the server marks the job cancelled and
+  // terminal, so a late backfill is ignored. Every node mirroring
+  // the job (target + 生成配置 hub) returns to draft.
+  const handleCancelGenerate = useCallback(
+    async (node: CanvasNode) => {
+      const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      const jobId = current.generationJobId;
+      if (!jobId) {
+        showToast("生成任务还在登记，稍等一下再停止");
+        return;
+      }
+      try {
+        const res = await api.cancelGeneration({ jobId });
+        if (res.cancelled) {
+          markDirty();
+          setNodes((list) =>
+            list.map((n) =>
+              n.generationJobId === jobId
+                ? { ...n, status: "draft" as const, generationError: "", generationStartedAt: null }
+                : n,
+            ),
+          );
+          showToast(`已停止「${current.title}」的生成，后台结果不会填回`);
+        } else {
+          showToast(
+            res.status === "done"
+              ? "已经生成好了，来不及停止"
+              : res.status === "cancelled"
+                ? "这个生成已经停了"
+                : "这个生成已经结束了",
+          );
+        }
+      } catch (e) {
+        showToast(e instanceof Error ? `停止失败：${e.message}` : "停止失败，再试一次");
+      }
+    },
+    [markDirty, showToast],
+  );
+
+  // 生成 = enqueue a job; the server spawns the generating agent and
+  // the result lands back on this node. No clipboard, no modal.
+  const handleGenerate = useCallback(
+    async (node: CanvasNode, extraRefs: CanvasNode[] = []): Promise<boolean> => {
+      const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      if (current.type === "config") return handleConfigGenerate(current);
+      if (current.status === "generating") {
+        showToast(`「${current.title}」正在生成中，好了会自动出现`);
+        return false;
+      }
+      // 三视图 → 分镜图 → 镜头视频 hard chain (client pre-check; the
+      // server enforces the same on enqueue): never generate a shot
+      // video without its storyboard frame, never generate a frame
+      // without the character three-view it must be based on.
+      {
+        const s = stateRef.current;
+        const byId = new Map(s.nodes.map((n) => [n.id, n]));
+        const parents = s.edges
+          .filter((e) => e.to === current.id)
+          .map((e) => byId.get(e.from))
+          .filter((n): n is CanvasNode => Boolean(n));
+        const pool = [...extraRefs, ...parents, ...s.nodes.filter((n) => current.content.includes(`@${n.title}`))];
+        if (current.studioRole === "shot-video") {
+          const frame = pool.find((n) => referenceRoleOf(n) === "storyboard-frame");
+          if (!frame) {
+            showToast(`「${current.title}」缺分镜图：先在分镜表点「按三视图生成分镜图」补齐，再生成视频`);
+            return false;
+          }
+          if (!frame.mediaUrl) {
+            showToast(`「${frame.title}」还没生成好，等分镜图完成再生成「${current.title}」`);
+            return false;
+          }
+        }
+        if (current.studioRole === "storyboard-frame") {
+          const threeViews = pool.filter(
+            (n) => referenceRoleOf(n) === "character-three-view",
+          );
+          if (!threeViews.length && s.nodes.some((n) => referenceRoleOf(n) === "character-three-view" && n.mediaUrl)) {
+            showToast(`「${current.title}」缺三视图参考：把出场角色三视图连到它左侧再生成`);
+            return false;
+          }
+          if (threeViews.length && !threeViews.some((n) => n.mediaUrl)) {
+            showToast(`三视图还没生成好，先生成三视图，再按三视图生成「${current.title}」`);
+            return false;
+          }
+        }
+      }
+      const { prompt, params, referenceMedia } = buildGenerationRequest(current, extraRefs);
+      const startedAt = new Date().toISOString();
+      patchNode(current.id, {
+        status: "generating",
+        generationError: "",
+        generationJobId: null,
+        generationStartedAt: startedAt,
+      });
+      markDirty();
+      setHistory((list) =>
+        [{ id: uid(), at: startedAt, title: current.title, type: current.type, prompt: current.content.slice(0, 2000) }, ...list].slice(0, 100),
+      );
+      try {
+        const res = await api.enqueueGeneration({
+          canvasId,
+          nodeId: current.id,
+          nodeType: current.type,
+          title: current.title,
+          content: current.content,
+          prompt,
+          params,
+          referenceMedia,
+        });
+        patchNode(current.id, { generationJobId: res.jobId });
+        showToast(
+          res.queueAhead > 0
+            ? `「${current.title}」已排队，前面还有 ${res.queueAhead} 个生成任务，好了会自动填回`
+            : res.spawned
+              ? `「${current.title}」开始生成，好了会自动填回节点`
+              : `「${current.title}」已排队，等待后台领取生成`,
+        );
+        return true;
+      } catch (e) {
+        const message = e instanceof Error ? e.message : "生成任务没发出去";
+        patchNode(current.id, {
+          status: "failed",
+          generationError: `生成任务没发出去：${message}`,
+          generationStartedAt: null,
+        });
+        showToast("生成任务没发出去，节点上可以重试");
+        return false;
+      }
+    },
+    [buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast],
+  );
+
+  const batchGenerate = useCallback(
+    async (
+      candidates: CanvasNode[],
+      refsByNodeId?: Map<string, CanvasNode[]>,
+    ) => {
+      const s = stateRef.current;
+      const byId = new Map(s.nodes.map((n) => [n.id, n]));
+      // Dependency order: 资产三视图/场景/道具 → 分镜图 → 其他 →
+      // 镜头视频 → 配音 → 时间线. Shot videos whose storyboard
+      // frame is not generated yet are skipped (not failed) with a
+      // summary — rerun 整组生成 once the frames land.
+      const rank = (n: CanvasNode): number => {
+        if (n.studioRole === "character" || n.studioRole === "scene" || n.studioRole === "prop") return 0;
+        if (n.studioRole === "storyboard-frame") return 1;
+        if (n.studioRole === "shot-video") return 3;
+        if (n.studioRole === "dubbing") return 4;
+        if (n.studioRole === "timeline") return 5;
+        return 2;
+      };
+      const frameReady = (video: CanvasNode): boolean => {
+        const pool = [
+          ...(refsByNodeId?.get(video.id) ?? []),
+          ...s.edges
+            .filter((e) => e.to === video.id)
+            .map((e) => byId.get(e.from))
+            .filter((n): n is CanvasNode => Boolean(n)),
+        ];
+        const frame = pool.find((n) => referenceRoleOf(n) === "storyboard-frame");
+        return Boolean(frame?.mediaUrl);
+      };
+      const sorted = candidates
+        .filter((n) => n.status !== "generating")
+        .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+      const targets = sorted.filter(
+        (n) => n.studioRole !== "shot-video" || frameReady(n),
+      );
+      const skippedVideos = sorted.length - targets.length;
+      if (!targets.length) {
+        showToast(
+          skippedVideos
+            ? "镜头视频缺已生成的分镜图：先按三视图生成分镜图，好了再整组生成视频"
+            : "选中的节点都在生成中",
+        );
+        return;
+      }
+      showToast(`开始批量生成 ${targets.length} 个节点…`);
+      let ok = 0;
+      for (const target of targets) {
+        // Sequential enqueue keeps the queue ordered; generation
+        // itself runs in the background per job.
+        if (await handleGenerate(target, refsByNodeId?.get(target.id) ?? [])) ok += 1;
+      }
+      if (ok > 0) {
+        showToast(
+          skippedVideos
+            ? `已开始生成 ${ok} 个节点；${skippedVideos} 个镜头视频等分镜图好了再整组生成`
+            : `已开始生成 ${ok} 个节点，好了会自动填回`,
+        );
+      }
+    },
+    [handleGenerate, showToast],
+  );
+
+  // 重拍： bump the review version (R01 → R02…), back to 待确认，
+  // and generate a fresh take in place.
+  const handleReshoot = useCallback(
+    (node: CanvasNode) => {
+      const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      if (current.status === "generating") {
+        showToast(`「${current.title}」正在生成中，好了再重拍`);
+        return;
+      }
+      const version = bumpVersion(current.version);
+      patchNode(current.id, { version, review: "pending" });
+      showToast(`「${current.title}」重拍 ${version}，生成好了回来确认`);
+      void handleGenerate({ ...current, version, review: "pending" });
+    },
+    [handleGenerate, patchNode, showToast],
+  );
+
+  // Group-header ops （短剧按集分组 / 资产区）: generate everything in
+  // the group that is not generated yet, or confirm the whole group.
+  const groupGenerate = useCallback(
+    (group: CanvasGroup) => {
+      const members = stateRef.current.nodes.filter((n) => n.groupId === group.id);
+      const targets = members.filter(
+        (n) =>
+          (n.type === "image" || n.type === "video" || n.type === "audio") &&
+          n.studioRole !== "timeline" &&
+          n.review !== "discarded" &&
+          n.status !== "done" &&
+          n.status !== "generating",
+      );
+      if (!targets.length) {
+        showToast(`「${group.title}」里没有待生成的节点（已生成的不会重复生成）`);
+        return;
+      }
+      showToast(`「${group.title}」整组生成 ${targets.length} 个节点…`);
+      void batchGenerate(targets);
+    },
+    [batchGenerate, showToast],
+  );
+
+  const groupConfirm = useCallback(
+    (group: CanvasGroup) => {
+      const pending = stateRef.current.nodes.filter(
+        (n) => n.groupId === group.id && n.review === "pending",
+      );
+      if (!pending.length) {
+        showToast(`「${group.title}」里没有待确认的节点`);
+        return;
+      }
+      markDirty();
+      const ids = new Set(pending.map((n) => n.id));
+      setNodes((list) =>
+        list.map((n) => (ids.has(n.id) ? { ...n, review: "confirmed" as const } : n)),
+      );
+      showToast(`「${group.title}」已整组确认 ${pending.length} 个节点`);
+    },
+    [markDirty, showToast],
+  );
+
+  // 待确认/已确认清单弹窗： confirm/discard one or many nodes.
+  // Review state lives on the nodes, so autosave persists it —
+  // same path as the node-card 确认/弃用 buttons and 整组确认.
+  const setNodesReview = useCallback(
+    (ids: string[], review: "pending" | "confirmed" | "discarded") => {
+      if (!ids.length) return;
+      markDirty();
+      const idSet = new Set(ids);
+      setNodes((list) =>
+        list.map((n) => (idSet.has(n.id) ? { ...n, review } : n)),
+      );
+      showToast(
+        review === "confirmed"
+          ? `已确认 ${ids.length} 个节点`
+          : review === "discarded"
+            ? `已弃用 ${ids.length} 个节点`
+            : `已恢复待确认 ${ids.length} 个节点`,
+      );
+    },
+    [markDirty, showToast],
+  );
+
+  /* ---------- generation polling: merge results into nodes ---------- */
+
+  const mergeJobs = useCallback(
+    (jobs: GenJob[]) => {
+      setGenJobs(jobs);
+      let changed = false;
+      const finishedTitles: string[] = [];
+      {
+        let next = stateRef.current.nodes;
+        for (const job of jobs) {
+          const node = next.find((n) => n.id === job.nodeId);
+          if (!node) continue;
+          const mine =
+            node.generationJobId === job.id ||
+            (node.status === "generating" && !node.generationJobId);
+          if (!mine) continue;
+          if (job.status === "done") {
+            const patch: Partial<CanvasNode> = {
+              status: "done",
+              generationError: "",
+              generationJobId: job.id,
+              generationStartedAt: null,
+            };
+            if (job.resultMediaUrl) {
+              patch.mediaUrl = job.resultMediaUrl;
+              patch.posterUrl = job.resultPosterUrl;
+              patch.thumbUrl = job.resultThumbUrl;
+              patch.localOnly = false;
+            }
+            if (job.nodeType === "text" && job.resultText.trim()) patch.content = job.resultText;
+            if (job.nodeType === "script" && job.resultShots.length) patch.shots = job.resultShots;
+            const already =
+              node.status === "done" &&
+              node.generationJobId === job.id &&
+              node.posterUrl === (job.resultMediaUrl ? job.resultPosterUrl : node.posterUrl) &&
+              node.thumbUrl === (job.resultMediaUrl ? job.resultThumbUrl : node.thumbUrl);
+            if (!already) {
+              changed = true;
+              if (node.status === "generating") finishedTitles.push(node.title);
+              next = next.map((n) => (n.id === node.id ? { ...n, ...patch } : n));
+            }
+            // Extra images (count > 1) become sibling nodes, with the
+            // same deterministic ids the server used on write-back.
+            job.extraMediaUrls.forEach((url, i) => {
+              const siblingId = `${job.nodeId}-extra-${job.id}-${i + 1}`.slice(0, 64);
+              if (next.some((n) => n.id === siblingId || n.mediaUrl === url)) return;
+              changed = true;
+              const base = next.find((n) => n.id === job.nodeId) ?? node;
+              next = [
+                ...next,
+                {
+                  ...base,
+                  id: siblingId,
+                  title: `${base.title} ${i + 2}`,
+                  mediaUrl: url,
+                  posterUrl: "",
+                  thumbUrl: "",
+                  x: base.x + 380 * (i + 1),
+                  groupId: null,
+                  generationJobId: null,
+                },
+              ];
+            });
+          } else if (job.status === "cancelled") {
+            // User stopped it: node back to draft, no error banner,
+            // and the late backfill (if any) never lands.
+            if (node.status === "generating") {
+              changed = true;
+              next = next.map((n) =>
+                n.id === node.id
+                  ? { ...n, status: "draft" as const, generationError: "", generationStartedAt: null }
+                  : n,
+              );
+            }
+          } else if (job.status === "failed") {
+            if (node.status !== "failed" || node.generationError !== job.error) {
+              changed = true;
+              next = next.map((n) =>
+                n.id === node.id
+                  ? {
+                      ...n,
+                      status: "failed" as const,
+                      generationError: job.error || "生成失败，再试一次。",
+                      generationJobId: job.id,
+                      generationStartedAt: null,
+                    }
+                  : n,
+              );
+            }
+          } else if (node.status !== "generating" || node.generationJobId !== job.id) {
+            // queued/running: keep the node in 生成中 (also restores
+            // the state after a refresh mid-generation).
+            changed = true;
+            next = next.map((n) =>
+              n.id === node.id
+                ? {
+                    ...n,
+                    status: "generating" as const,
+                    generationJobId: job.id,
+                    generationStartedAt: n.generationStartedAt ?? job.createdAt,
+                  }
+                : n,
+            );
+          }
+        }
+        // 生成配置 hub nodes mirror their downstream job's state so
+        // the card shows 生成中/排队/失败/已停止 truthfully.
+        for (const job of jobs) {
+          const mirrors = next.filter(
+            (n) => n.type === "config" && n.id !== job.nodeId && n.generationJobId === job.id,
+          );
+          for (const mirror of mirrors) {
+            const patch: Partial<CanvasNode> | null =
+              job.status === "done"
+                ? { status: "done", generationError: "", generationStartedAt: null }
+                : job.status === "failed"
+                  ? {
+                      status: "failed",
+                      generationError: job.error || "生成失败，再试一次。",
+                      generationStartedAt: null,
+                    }
+                  : job.status === "cancelled"
+                    ? { status: "draft", generationError: "", generationStartedAt: null }
+                    : mirror.status !== "generating"
+                      ? { status: "generating", generationStartedAt: mirror.generationStartedAt ?? job.createdAt }
+                      : null;
+            if (patch && (mirror.status !== patch.status || mirror.generationError !== (patch.generationError ?? mirror.generationError))) {
+              changed = true;
+              next = next.map((n) => (n.id === mirror.id ? { ...n, ...patch } : n));
+            }
+          }
+        }
+        if (changed) setNodes(next);
+      }
+      // No markDirty: completeGeneration/failGeneration/enqueue already
+      // persisted these fields server-side. Saving the whole document
+      // back on every poll merge was half of the write contention.
+      const first = finishedTitles[0];
+      if (first) {
+        showToast(
+          finishedTitles.length > 1
+            ? `${finishedTitles.length} 个节点生成好了，已填回画布`
+            : `「${first}」生成好了，已填回节点`,
+        );
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    if (!loaded) return;
+    let cancelled = false;
+    let inFlight = false;
+    let skipTicks = 0;
+    const poll = async () => {
+      if (inFlight || skipTicks > 0) {
+        if (skipTicks > 0) skipTicks -= 1;
+        return;
+      }
+      inFlight = true;
+      try {
+        const res = await api.generationStatus({ canvasId });
+        if (!cancelled) mergeJobs(res.jobs);
+      } catch {
+        skipTicks = 2; // back off ~9s after a failure, no hammering
+      } finally {
+        inFlight = false;
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      const s = stateRef.current;
+      const active =
+        s.nodes.some((n) => n.status === "generating") ||
+        genJobsRef.current.some((j) => j.status === "queued" || j.status === "running");
+      if (active) void poll();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loaded, mergeJobs]);
+
+  /* ---------- Agent panel: merge server canvas changes live ---------- */
+
+  // While the Agent is running (or its panel is open), poll the
+  // stored canvas and merge what it created: brand-new nodes/edges/
+  // groups appear in place, and generation state on existing nodes
+  // refreshes — without overwriting prompts the user is editing.
+  useEffect(() => {
+    if (!loaded || (!agentActive && !agentOpen && !publishOpen)) return;
+    let cancelled = false;
+    let inFlight = false;
+    let skipTicks = 0;
+    const poll = async () => {
+      if (inFlight) return;
+      if (skipTicks > 0) {
+        skipTicks -= 1;
+        return;
+      }
+      inFlight = true;
+      try {
+        const data = await api.getCanvas({ canvasId });
+        if (cancelled) return;
+        const current = stateRef.current;
+        const currentIds = new Set(current.nodes.map((n) => n.id));
+        const fresh = data.nodes.filter((n) => !currentIds.has(n.id));
+        const serverById = new Map(data.nodes.map((n) => [n.id, n]));
+        let changed = fresh.length > 0;
+        const merged = current.nodes.map((node) => {
+          const server = serverById.get(node.id);
+          if (!server) return node;
+          // Studio fields the Agent set on an existing node follow
+          // the server only while the local copy is still unset, so
+          // a user's 确认/弃用 click is never reverted by polling.
+          const studioPatch: Partial<CanvasNode> = {};
+          if (!node.groupId && server.groupId) studioPatch.groupId = server.groupId;
+          if (!node.asset && server.asset) studioPatch.asset = true;
+          if (node.review === "none" && server.review !== "none") studioPatch.review = server.review;
+          if (!node.version && server.version) studioPatch.version = server.version;
+          if (!node.studioRole && server.studioRole) studioPatch.studioRole = server.studioRole;
+          if (!node.episode && server.episode) studioPatch.episode = server.episode;
+          const base = Object.keys(studioPatch).length ? { ...node, ...studioPatch } : node;
+          if (base !== node) changed = true;
+          const generationChanged =
+            server.generationJobId !== node.generationJobId ||
+            server.status !== node.status ||
+            server.mediaUrl !== node.mediaUrl ||
+            server.posterUrl !== node.posterUrl ||
+            server.thumbUrl !== node.thumbUrl ||
+            server.generationError !== node.generationError;
+          if (!generationChanged) return base;
+          // Only generation-owned fields follow the server; title,
+          // prompt, position and shots the user may be editing stay.
+          if (
+            server.status === "generating" ||
+            server.status === "done" ||
+            server.status === "failed"
+          ) {
+            changed = true;
+            return {
+              ...base,
+              status: server.status,
+              mediaUrl: server.mediaUrl || node.mediaUrl,
+              posterUrl:
+                server.mediaUrl === node.mediaUrl
+                  ? server.posterUrl || node.posterUrl
+                  : server.posterUrl,
+              thumbUrl:
+                server.mediaUrl === node.mediaUrl
+                  ? server.thumbUrl || node.thumbUrl
+                  : server.thumbUrl,
+              localOnly: server.localOnly,
+              generationError: server.generationError,
+              generationJobId: server.generationJobId,
+              generationStartedAt: server.generationStartedAt,
+              shots:
+                server.type === "script" && server.status === "done" && server.shots.length
+                  ? server.shots
+                  : node.shots,
+              content:
+                server.type === "text" && server.status === "done" ? server.content : node.content,
+            };
+          }
+          return base;
+        });
+        if (changed) setNodes([...merged, ...fresh]);
+        const currentEdgeIds = new Set(current.edges.map((e) => e.id));
+        const freshEdges = data.edges.filter((e) => !currentEdgeIds.has(e.id));
+        if (freshEdges.length) setEdges([...current.edges, ...freshEdges]);
+        const currentGroupIds = new Set(current.groups.map((g) => g.id));
+        const freshGroups = data.groups.filter((g) => !currentGroupIds.has(g.id));
+        if (freshGroups.length) setGroups([...current.groups, ...freshGroups]);
+        if (fresh.length > 0) {
+          showToast(`Agent 已在画布建好 ${fresh.length} 个新节点`);
+        }
+        // 待发布 results/copies the Agent wrote back: per item the
+        // newer updatedAt wins, so local edits are never clobbered.
+        const localPublish = stateRef.current.publishQueue;
+        const serverPublishById = new Map((data.publishQueue ?? []).map((it) => [it.id, it]));
+        const mergedPublish = localPublish.map((it) => {
+          const server = serverPublishById.get(it.id);
+          return server && server.updatedAt > it.updatedAt ? server : it;
+        });
+        const localPublishIds = new Set(localPublish.map((it) => it.id));
+        const freshPublish = (data.publishQueue ?? []).filter((it) => !localPublishIds.has(it.id));
+        if (
+          freshPublish.length > 0 ||
+          mergedPublish.some((it, i) => it !== localPublish[i])
+        ) {
+          setPublishQueue([...mergedPublish, ...freshPublish]);
+        }
+      } catch {
+        skipTicks = 2; // back off after a failure; canvas stays usable
+      } finally {
+        inFlight = false;
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [agentActive, agentOpen, publishOpen, loaded, showToast]);
+
+  /* ---------- video posters: backfill missing frames ---------- */
+
+  const missingPoster = useCallback(
+    (n: CanvasNode) =>
+      (n.type === "video" || n.type === "compose") && Boolean(n.mediaUrl) && !n.mediaUrl.startsWith("blob:") && !n.posterUrl,
+    [],
+  );
+
+  // Client-side fallback extractor: strictly one video at a time, so
+  // it can never recreate the wall-of-loads starvation. Runs only
+  // after the server backfill had a head start.
+  const runPosterExtractor = useCallback(async () => {
+    if (posterExtractRunningRef.current) return;
+    posterExtractRunningRef.current = true;
+    try {
+      for (;;) {
+        const next = stateRef.current.nodes.find(
+          (n) => missingPoster(n) && !posterAttemptedRef.current.has(`${n.id}|${n.mediaUrl}`),
+        );
+        if (!next) return;
+        posterAttemptedRef.current.add(`${next.id}|${next.mediaUrl}`);
+        const blob = await extractPosterJpeg(next.mediaUrl).catch(() => null);
+        if (!blob) continue;
+        try {
+          const res = await api.uploadMedia({
+            dataBase64: await blobToBase64(blob),
+            mimeType: "image/jpeg",
+            filename: "poster.jpg",
+          });
+          await api.setNodePoster({ canvasId, nodeId: next.id, posterUrl: res.url, mediaUrl: next.mediaUrl });
+          setNodes((list) =>
+            list.map((n) =>
+              n.id === next.id && n.mediaUrl === next.mediaUrl ? { ...n, posterUrl: res.url } : n,
+            ),
+          );
+        } catch {
+          /* server backfill / retry button remain */
+        }
+      }
+    } finally {
+      posterExtractRunningRef.current = false;
+    }
+  }, [missingPoster]);
+
+  const schedulePosterExtractor = useCallback(
+    (delayMs: number) => {
+      window.clearTimeout(posterExtractTimerRef.current);
+      posterExtractTimerRef.current = window.setTimeout(() => void runPosterExtractor(), delayMs);
+    },
+    [runPosterExtractor],
+  );
+
+  const missingPosterSig = nodes
+    .filter(missingPoster)
+    .map((n) => `${n.id}|${n.mediaUrl}`)
+    .join(";;");
+
+  useEffect(() => {
+    const count = missingPosterSig ? missingPosterSig.split(";;").length : 0;
+    if (loaded && prevMissingPosterCountRef.current > 0 && count === 0) {
+      showToast("视频封面已补齐，点节点上的播放键就能看");
+    }
+    prevMissingPosterCountRef.current = count;
+  }, [loaded, missingPosterSig, showToast]);
+
+  useEffect(() => {
+    if (!loaded || !missingPosterSig) return;
+    let cancelled = false;
+    const fresh = stateRef.current.nodes.filter(
+      (n) => missingPoster(n) && !posterSeenRef.current.has(`${n.id}|${n.mediaUrl}`),
+    );
+    fresh.forEach((n) => posterSeenRef.current.add(`${n.id}|${n.mediaUrl}`));
+    if (fresh.length) {
+      void api.ensureVideoPosters({ canvasId, force: false }).catch(() => {});
+    }
+    schedulePosterExtractor(15000);
+    // Merge posters as the backfill agent writes them, without
+    // touching anything the user is editing.
+    let polls = 0;
+    const timer = window.setInterval(() => {
+      polls += 1;
+      if (polls > 45 || !stateRef.current.nodes.some(missingPoster)) {
+        window.clearInterval(timer);
+        return;
+      }
+      void (async () => {
+        try {
+          const data = await api.getCanvas({ canvasId });
+          if (cancelled) return;
+          const serverById = new Map(data.nodes.map((n) => [n.id, n]));
+          setNodes((list) => {
+            let changed = false;
+            const merged = list.map((n) => {
+              const server = serverById.get(n.id);
+              if (server?.posterUrl && !n.posterUrl && server.mediaUrl === n.mediaUrl) {
+                changed = true;
+                return { ...n, posterUrl: server.posterUrl };
+              }
+              return n;
+            });
+            return changed ? merged : list;
+          });
+        } catch {
+          /* next poll retries; canvas stays usable */
+        }
+      })();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loaded, missingPosterSig, missingPoster, schedulePosterExtractor]);
+
+  const retryPoster = useCallback(
+    (node: CanvasNode) => {
+      posterAttemptedRef.current.delete(`${node.id}|${node.mediaUrl}`);
+      posterSeenRef.current.delete(`${node.id}|${node.mediaUrl}`);
+      if (node.posterUrl) patchNode(node.id, { posterUrl: "" });
+      void api.ensureVideoPosters({ canvasId, force: true }).catch(() => {});
+      schedulePosterExtractor(8000);
+      showToast(`正在重新生成「${node.title}」的封面…`);
+    },
+    [patchNode, schedulePosterExtractor, showToast],
+  );
+
+  /* ---------- image thumbnails: backfill missing small pictures ---------- */
+
+  const missingThumb = useCallback(
+    (n: CanvasNode) =>
+      n.type === "image" && Boolean(n.mediaUrl) && !n.mediaUrl.startsWith("blob:") && !n.thumbUrl,
+    [],
+  );
+
+  // Client-side fallback: strictly one image at a time, after the
+  // server backfill had a head start. The original is only shrunk,
+  // never regenerated.
+  const runThumbExtractor = useCallback(async () => {
+    if (thumbExtractRunningRef.current) return;
+    thumbExtractRunningRef.current = true;
+    try {
+      for (;;) {
+        const next = stateRef.current.nodes.find(
+          (n) => missingThumb(n) && !thumbAttemptedRef.current.has(`${n.id}|${n.mediaUrl}`),
+        );
+        if (!next) return;
+        thumbAttemptedRef.current.add(`${next.id}|${next.mediaUrl}`);
+        const blob = await extractThumbJpeg(next.mediaUrl).catch(() => null);
+        if (!blob) continue;
+        try {
+          const res = await api.uploadMedia({
+            dataBase64: await blobToBase64(blob),
+            mimeType: "image/jpeg",
+            filename: "thumb.jpg",
+          });
+          await api.setNodeThumb({ canvasId, nodeId: next.id, thumbUrl: res.url, mediaUrl: next.mediaUrl });
+          setNodes((list) =>
+            list.map((n) =>
+              n.id === next.id && n.mediaUrl === next.mediaUrl ? { ...n, thumbUrl: res.url } : n,
+            ),
+          );
+        } catch {
+          /* server backfill remains */
+        }
+      }
+    } finally {
+      thumbExtractRunningRef.current = false;
+    }
+  }, [missingThumb]);
+
+  const missingThumbSig = nodes
+    .filter(missingThumb)
+    .map((n) => `${n.id}|${n.mediaUrl}`)
+    .join(";;");
+
+  useEffect(() => {
+    if (!loaded || !missingThumbSig) return;
+    let cancelled = false;
+    const fresh = stateRef.current.nodes.filter(
+      (n) => missingThumb(n) && !thumbSeenRef.current.has(`${n.id}|${n.mediaUrl}`),
+    );
+    fresh.forEach((n) => thumbSeenRef.current.add(`${n.id}|${n.mediaUrl}`));
+    if (fresh.length) {
+      void api.ensureImageThumbs({ canvasId, force: false }).catch(() => {});
+    }
+    window.clearTimeout(thumbExtractTimerRef.current);
+    thumbExtractTimerRef.current = window.setTimeout(() => void runThumbExtractor(), 12000);
+    // Merge thumbnails as the backfill agent writes them, without
+    // touching anything the user is editing.
+    let polls = 0;
+    const timer = window.setInterval(() => {
+      polls += 1;
+      if (polls > 45 || !stateRef.current.nodes.some(missingThumb)) {
+        window.clearInterval(timer);
+        return;
+      }
+      void (async () => {
+        try {
+          const data = await api.getCanvas({ canvasId });
+          if (cancelled) return;
+          const serverById = new Map(data.nodes.map((n) => [n.id, n]));
+          setNodes((list) => {
+            let changed = false;
+            const merged = list.map((n) => {
+              const server = serverById.get(n.id);
+              if (server?.thumbUrl && !n.thumbUrl && server.mediaUrl === n.mediaUrl) {
+                changed = true;
+                return { ...n, thumbUrl: server.thumbUrl };
+              }
+              return n;
+            });
+            return changed ? merged : list;
+          });
+        } catch {
+          /* next poll retries; canvas stays usable */
+        }
+      })();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loaded, missingThumbSig, missingThumb, runThumbExtractor]);
+
+  const openVideoModal = useCallback((node: CanvasNode) => {
+    window.dispatchEvent(new CustomEvent(VIDEO_PLAY_EVENT, { detail: "modal" }));
+    setVideoModalId(node.id);
+  }, []);
+
+  const openImageModal = useCallback((node: CanvasNode) => {
+    setImageModalId(node.id);
+  }, []);
+
+  const createMediaNodeFromAttachment = useCallback(
+    (attachment: AgentAttachment): string | null => {
+      const center = viewCenterWorld();
+      const cascade = (stateRef.current.nodes.length % 5) * 36;
+      const type: NodeType = attachment.type.startsWith("video") ? "video" : "image";
+      const node = blankNode(type, center.x - 170 + cascade, center.y - 130 + cascade, {
+        title: attachment.name.replace(/\.[^.]+$/, "").slice(0, 60) || TYPE_META[type].defaultTitle,
+        mediaUrl: attachment.url,
+        status: "done",
+      });
+      addNodes([node], [], false);
+      showToast("已把参考文件建成画布节点");
+      return node.id;
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  /* ---------- preset workflow templates （从模板开始） ---------- */
+
+  const insertPresetTemplate = useCallback(
+    (kind: "drama" | "ecommerce" | "dance" | "science") => {
+      const center = viewCenterWorld();
+      const ox = center.x - 640;
+      const oy = center.y - 320;
+      const made: CanvasNode[] = [];
+      const links: CanvasEdge[] = [];
+      const put = (type: NodeType, dx: number, dy: number, patch?: Partial<CanvasNode>) => {
+        const node = blankNode(type, ox + dx, oy + dy, patch);
+        made.push(node);
+        return node;
+      };
+      const link = (from: CanvasNode, to: CanvasNode) =>
+        links.push({ id: uid(), from: from.id, to: to.id });
+
+      if (kind === "drama") {
+        const character = put("image", 0, 0, {
+          title: "角色卡-主角",
+          content: "同一角色三视图：正面/侧面/背面全身并排，纯色背景；长相（脸型/五官/发型发色）、服装、体型三面完全一致。角色描述：",
+          aspect: "3:4",
+          studioRole: "character",
+          asset: true,
+          review: "pending",
+          version: "R01",
+        });
+        const scene = put("image", 0, 470, {
+          title: "场景-主场景",
+          content: "主场景空镜：写清地点、时间、光线和氛围，无人物",
+          aspect: "9:16",
+          studioRole: "scene",
+          asset: true,
+          review: "pending",
+          version: "R01",
+        });
+        const script = put("script", 420, 160, {
+          title: "剧情脚本",
+          content: "一句话故事：写下主角、冲突和反转，15-30 秒剧情短片。",
+          shots: [
+            { id: uid(), no: "1", duration: "4s", shot: "全景", visual: "开场建立场景与主角状态", dialogue: "" },
+            { id: uid(), no: "2", duration: "4s", shot: "近景", visual: "冲突出现，主角表情变化", dialogue: "" },
+            { id: uid(), no: "3", duration: "4s", shot: "中景", visual: "反转与收尾，情绪落点", dialogue: "" },
+          ],
+        });
+        [0, 1, 2].forEach((i) => {
+          const img = put("image", 980, i * 520, {
+            title: `镜0${i + 1}分镜图`,
+            content: `@角色卡-主角 @场景-主场景 按脚本第 ${i + 1} 镜画面生成：根据角色三视图，严格保持同一人物脸型五官发型服装体型，只换本镜动作表情机位场景；单帧画面，不是三视图排版`,
+            aspect: "9:16",
+            studioRole: "storyboard-frame",
+            review: "pending",
+            version: "R01",
+          });
+          const vid = put("video", 1360, i * 520, {
+            title: `镜0${i + 1}`,
+            content: `以 @镜0${i + 1}分镜图 为首帧，@角色卡-主角 锁脸，镜头缓慢运动，动作自然流畅`,
+            aspect: "9:16",
+            studioRole: "shot-video",
+            review: "pending",
+            version: "R01",
+          });
+          link(script, img);
+          link(character, img);
+          link(scene, img);
+          link(img, vid);
+          link(character, vid);
+        });
+        const audio = put("audio", 980, 1580, {
+          title: "配音 / BGM",
+          content: "情绪贴合剧情的背景音乐，台词配音自然口语化",
+        });
+        link(script, audio);
+      } else if (kind === "ecommerce") {
+        const info = put("text", 0, 200, {
+          title: "商品信息",
+          content: "商品名、核心卖点、价格、目标人群写在这里，Agent 和生成都会引用它。",
+        });
+        const titles = ["商品主图", "使用场景图", "细节特写图"];
+        titles.forEach((title, i) => {
+          const img = put("image", 420, i * 264, {
+            title,
+            content: `电商套图：${title}，商品外观配色全套一致，背景干净，突出卖点`,
+            aspect: "1:1",
+          });
+          link(info, img);
+          if (i === 0) {
+            const vid = put("video", 850, 120, {
+              title: "带货口播视频",
+              content: "UGC 带货结构：痛点钩子→产品展示→使用效果→行动号召，竖版",
+              aspect: "9:16",
+            });
+            const audio = put("audio", 850, 560, {
+              title: "口播配音",
+              content: "口播台词：先说痛点，再讲卖点，最后报价格和下单理由，语气热情",
+            });
+            link(img, vid);
+            link(info, audio);
+          }
+        });
+      } else if (kind === "dance") {
+        const character = put("image", 0, 80, {
+          title: "角色三视图",
+          content: "角色三视图：同一角色正面、侧面、背面全身并排，纯色背景，服装发型体型完全一致。角色描述：",
+        });
+        const first = put("image", 440, 80, {
+          title: "舞蹈首帧图",
+          content: "@角色三视图 同一角色，站在舞台中央摆好舞蹈起始姿势，竖版，全身入镜",
+          aspect: "9:16",
+        });
+        const vid = put("video", 800, 80, {
+          title: "舞蹈视频",
+          content: "以 @舞蹈首帧图 为首帧，@角色三视图 锁脸锁服装，同一角色跳一段节奏感强的舞蹈，动作连贯，镜头轻微跟随，竖版 15 秒",
+          aspect: "9:16",
+          duration: 15,
+        });
+        const audio = put("audio", 440, 560, {
+          title: "舞蹈 BGM",
+          content: "节奏明快的流行舞曲伴奏，15 秒，卡点清晰",
+          duration: 15,
+        });
+        link(character, first);
+        link(first, vid);
+        link(character, vid);
+        link(audio, vid);
+      } else {
+        const script = put("script", 0, 160, {
+          title: "科普讲解脚本",
+          content: "科学问题：写下要讲清的问题，讲解通俗易懂，先抛悬念再揭晓原理。",
+          shots: [
+            { id: uid(), no: "1", duration: "4s", shot: "全景", visual: "抛出问题对应的生活场景", dialogue: "" },
+            { id: uid(), no: "2", duration: "5s", shot: "特写", visual: "原理示意画面，直观易懂", dialogue: "" },
+            { id: uid(), no: "3", duration: "4s", shot: "中景", visual: "结论与生活应用收尾", dialogue: "" },
+          ],
+        });
+        [0, 1].forEach((i) => {
+          const img = put("image", 540, i * 300, {
+            title: `讲解画面 ${i + 1}`,
+            content: "科普示意画面，主体清晰，标注感构图，画面直观",
+          });
+          const vid = put("video", 970, i * 300, {
+            title: `讲解视频 ${i + 1}`,
+            content: "画面缓慢推进，关键元素依次亮起，配合讲解节奏",
+          });
+          link(script, img);
+          link(img, vid);
+        });
+        const audio = put("audio", 540, 640, {
+          title: "讲解配音",
+          content: "讲解台词：语速适中，像朋友聊天一样把原理讲清",
+        });
+        link(script, audio);
+      }
+
+      addNodes(made, links, false);
+      const first = made[0];
+      if (first) setSelectedIds([first.id]);
+      setTemplatePickerOpen(false);
+      setStartCardsOpen(false);
+      showToast("模板已插入画布，改提示词点「立即生成」，或打开 Agent 让它帮你做");
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  const startFromCharacter = useCallback(() => {
+    const center = viewCenterWorld();
+    const character = blankNode("image", center.x - 420, center.y - 160, {
+      title: "角色",
+      content: "角色设定图：同一角色正面全身，纯色背景，写清长相、发型、服装和体型。角色描述：",
+      aspect: "3:4",
+    });
+    addNodes([character], [], false);
+    setStartCardsOpen(false);
+    openAgent({ prefill: "/角色四视图", focus: true });
+    showToast("已建角色节点，在 Agent 里描述角色，生成四视图锁定形象");
+  }, [addNodes, openAgent, showToast, viewCenterWorld]);
+
+  /* ---------- script → storyboard images / batch video ---------- */
+
+  // 按三视图生成分镜图： for every shot in the script, build (or
+  // reuse) a 分镜图 node wired 三视图/场景/道具 → 分镜图 → 镜头视频，
+  // then enqueue frame generation with the asset images as real
+  // references. Existing frames/videos are reused in place — this
+  // is also the 补分镜图 path for canvases built before frames
+  // existed (their videos stay untouched, frames slot in before
+  // them). Already-generated frames are skipped, never regenerated.
+  const generateShots = useCallback(
+    (script: CanvasNode) => {
+      const shots = script.shots.filter((shot) => shot.visual.trim());
+      if (!shots.length) {
+        showToast("分镜表是空的：先填画面提示词，或选中脚本在底部点「立即生成分镜表」");
+        return;
+      }
+      const s = stateRef.current;
+      const assets = s.nodes.filter(
+        (n) =>
+          n.type === "image" &&
+          referenceRoleOf(n) !== "" &&
+          referenceRoleOf(n) !== "storyboard-frame" &&
+          n.review !== "discarded",
+      );
+      const characters = assets.filter((n) => referenceRoleOf(n) === "character-three-view");
+      const scenes = assets.filter((n) => referenceRoleOf(n) === "scene");
+      const props = assets.filter((n) => referenceRoleOf(n) === "prop");
+      const pickAssets = (shot: Shot): CanvasNode[] => {
+        const text = `${shot.visual} ${shot.dialogue}`;
+        const mentioned = (list: CanvasNode[]) =>
+          list.filter(
+            (a) => text.includes(`@${a.title}`) || (assetNameOf(a) && text.includes(assetNameOf(a))),
+          );
+        const chars = mentioned(characters);
+        const sceneHits = mentioned(scenes);
+        return [
+          ...(chars.length ? chars : characters.slice(0, 4)),
+          ...(sceneHits.length ? sceneHits : scenes.length === 1 ? scenes : []),
+          ...mentioned(props),
+        ];
+      };
+      const ep = script.episode;
+      const epPrefix = ep > 0 ? `第${ep}集·` : "";
+      const pad = (no: string) => String(Number(no) || 0).padStart(2, "0");
+      const sameEpisode = (n: CanvasNode) => ep === 0 || n.episode === ep || n.episode === 0;
+      const existingFrames = s.nodes.filter(
+        (n) => n.studioRole === "storyboard-frame" && sameEpisode(n),
+      );
+      const existingVideos = s.nodes.filter(
+        (n) => n.studioRole === "shot-video" && sameEpisode(n),
+      );
+      const aspect: Aspect =
+        existingVideos[0]?.aspect ?? (ep > 0 ? "9:16" : script.aspect);
+      const frameW = aspect === "9:16" ? 240 : aspect === "3:4" ? 270 : aspect === "1:1" ? 300 : 340;
+      const frameH = aspect === "9:16" ? 380 : aspect === "3:4" ? 350 : aspect === "1:1" ? 300 : 191;
+      const spacing = frameH + 130;
+      const scriptRight = script.x + nodeW(script);
+      const colTop = script.y;
+      const colBottom = script.y + shots.length * spacing;
+      const reusableIds = new Set([...existingFrames, ...existingVideos].map((n) => n.id));
+      const columnFree = (x: number) =>
+        !s.nodes.some(
+          (n) =>
+            n.id !== script.id &&
+            !reusableIds.has(n.id) &&
+            n.x < x + frameW &&
+            n.x + nodeW(n) > x &&
+            n.y < colBottom &&
+            n.y + nodeHeight(n) > colTop,
+        );
+      const videoXs = existingVideos.map((n) => n.x);
+      const candidates = [
+        scriptRight + 120,
+        ...(videoXs.length ? [Math.min(...videoXs) - frameW - 120] : []),
+      ].filter((x) => x > scriptRight + 40);
+      let colX = candidates.find(columnFree) ?? scriptRight + 120;
+      while (!columnFree(colX)) colX += frameW + 120;
+
+      const newNodes: CanvasNode[] = [];
+      const newEdges: CanvasEdge[] = [];
+      const edgeKeys = new Set(s.edges.map((e) => `${e.from}->${e.to}`));
+      const link = (from: string, to: string) => {
+        const key = `${from}->${to}`;
+        if (edgeKeys.has(key) || from === to) return;
+        edgeKeys.add(key);
+        newEdges.push({ id: uid(), from, to });
+      };
+      const frames: CanvasNode[] = [];
+      const refsByNodeId = new Map<string, CanvasNode[]>();
+      let createdFrames = 0;
+      shots.forEach((shot, i) => {
+        const shotAssets = pickAssets(shot);
+        const shotChars = shotAssets.filter(
+          (n) => referenceRoleOf(n) === "character-three-view",
+        );
+        const no = Number(shot.no) || i + 1;
+        const video = existingVideos.find((n) => shotNoOf(n) === no);
+        let frame = existingFrames.find((n) => shotNoOf(n) === no);
+        if (!frame) {
+          createdFrames += 1;
+          frame = blankNode("image", colX, video ? video.y : script.y + i * spacing, {
+            title: `${epPrefix}镜${pad(shot.no)}分镜图`,
+            content: [
+              shotAssets.map((a) => `@${a.title}`).join(" "),
+              `${shot.shot ? `${shot.shot}，` : ""}${shot.visual}`,
+              shot.dialogue ? `台词氛围：「${shot.dialogue}」` : "",
+              "根据角色三视图生成本镜分镜图：严格保持同一人物脸型、五官、发型发色、服装、体型一致，只换本镜动作、表情、机位和场景；单帧电影画面，不是三视图排版。",
+            ]
+              .filter(Boolean)
+              .join("。"),
+            aspect,
+            groupId: script.groupId,
+            studioRole: "storyboard-frame",
+            episode: ep,
+            review: ep > 0 || script.review !== "none" ? "pending" : "none",
+            version: ep > 0 || script.review !== "none" ? "R01" : "",
+          });
+          newNodes.push(frame);
+        }
+        frames.push(frame);
+        refsByNodeId.set(frame.id, [script, ...shotAssets]);
+        link(script.id, frame.id);
+        for (const asset of shotAssets) link(asset.id, frame.id);
+        let targetVideo = video;
+        if (!targetVideo && ep > 0) {
+          const range = shot.duration.match(/(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)/);
+          const secs = range
+            ? Math.max(1, Math.round(Number(range[2]) - Number(range[1])))
+            : Math.max(1, Math.round(Number(shot.duration.match(/\d+(?:\.\d+)?/)?.[0] ?? 5)));
+          targetVideo = blankNode("video", frame.x + frameW + 120, frame.y, {
+            title: `${epPrefix}镜${pad(shot.no)}`,
+            content: `以 @${frame.title} 为首帧，${shotChars.map((a) => `@${a.title}`).join(" ")} 锁脸：${shot.shot ? `${shot.shot}，` : ""}${shot.visual}${shot.dialogue ? `。台词：${shot.dialogue}` : ""}`,
+            aspect,
+            duration: clamp(secs, 1, 60),
+            groupId: script.groupId,
+            studioRole: "shot-video",
+            episode: ep,
+            review: "pending",
+            version: "R01",
+          });
+          newNodes.push(targetVideo);
+        }
+        if (targetVideo) {
+          link(frame.id, targetVideo.id);
+          for (const ch of shotChars) link(ch.id, targetVideo.id);
+        }
+      });
+      if (newNodes.length || newEdges.length) addNodes(newNodes, newEdges, false);
+      const toGenerate = frames.filter(
+        (n) => n.status !== "done" && n.status !== "generating" && n.review !== "discarded",
+      );
+      const doneCount = frames.filter((n) => n.status === "done").length;
+      if (!characters.length) {
+        showToast("画布上还没有角色三视图：先生成三视图，分镜图才能根据三视图锁脸生成");
+      }
+      if (!toGenerate.length) {
+        showToast(`分镜图已齐（${frames.length} 张，已生成 ${doneCount} 张），连线已补全`);
+        return;
+      }
+      showToast(
+        `按三视图${createdFrames ? `新建 ${createdFrames} 个` : "补齐"}分镜图，开始生成 ${toGenerate.length} 张${doneCount ? `（已生成的 ${doneCount} 张跳过）` : ""}…`,
+      );
+      void batchGenerate(toGenerate, refsByNodeId);
+    },
+    [addNodes, batchGenerate, showToast],
+  );
+
+  // 补分镜图 from a shot video that has none: find its episode
+  // script and run the same 按三视图生成分镜图 flow.
+  const fillStoryboardForVideo = useCallback(
+    (video: CanvasNode) => {
+      const s = stateRef.current;
+      const byId = new Map(s.nodes.map((n) => [n.id, n]));
+      const script =
+        s.edges
+          .filter((e) => e.to === video.id)
+          .map((e) => byId.get(e.from))
+          .find((n) => n?.type === "script") ??
+        s.nodes.find(
+          (n) =>
+            n.studioRole === "episode-script" &&
+            (video.episode === 0 || n.episode === video.episode) &&
+            (video.groupId === null || n.groupId === video.groupId),
+        ) ??
+        s.nodes.find((n) => n.type === "script" && n.shots.length);
+      if (!script) {
+        showToast("没找到分镜表：先建脚本节点拆好分镜，再点「按三视图生成分镜图」");
+        return;
+      }
+      generateShots(script);
+    },
+    [generateShots, showToast],
+  );
+
+  const batchVideos = useCallback(() => {
+    const s = stateRef.current;
+    const hasVideoDownstream = new Set(
+      s.edges.filter((e) => s.nodes.find((n) => n.id === e.to)?.type === "video").map((e) => e.from),
+    );
+    const images = s.nodes.filter((n) => n.type === "image" && !hasVideoDownstream.has(n.id));
+    if (!s.nodes.some((n) => n.type === "image")) {
+      showToast("画布上还没有图片节点，先添加图片或用脚本「生成分镜」");
+      return;
+    }
+    if (!images.length) {
+      // Every image already has a downstream video: generate the
+      // ones that are not done yet instead of dead-ending.
+      const imageIds = new Set(s.nodes.filter((n) => n.type === "image").map((n) => n.id));
+      const downstreamIds = new Set(
+        s.edges.filter((e) => imageIds.has(e.from)).map((e) => e.to),
+      );
+      const pendingVideos = s.nodes.filter(
+        (n) => n.type === "video" && downstreamIds.has(n.id) && n.status !== "done" && n.status !== "generating",
+      );
+      if (!pendingVideos.length) {
+        showToast("下游视频都已经生成好了");
+        return;
+      }
+      setSelectedIds(pendingVideos.map((n) => n.id));
+      showToast(`开始批量生成 ${pendingVideos.length} 个视频…`);
+      void batchGenerate(pendingVideos);
+      return;
+    }
+    const newNodes: CanvasNode[] = [];
+    const newEdges: CanvasEdge[] = [];
+    const refsByNodeId = new Map<string, CanvasNode[]>();
+    const byId = new Map(s.nodes.map((n) => [n.id, n]));
+    for (const img of images) {
+      const isFrame = img.studioRole === "storyboard-frame";
+      const characters = s.edges
+        .filter((e) => e.to === img.id)
+        .map((e) => byId.get(e.from))
+        .filter(
+          (n): n is CanvasNode =>
+            Boolean(n) && referenceRoleOf(n as CanvasNode) === "character-three-view",
+        );
+      const vid = blankNode("video", img.x + nodeW(img) + 90, img.y, {
+        title: isFrame
+          ? img.title.replace(/分镜图$/, "")
+          : img.title.replace(/^分镜图/, "分镜视频") === img.title
+            ? `${img.title} · 视频`
+            : img.title.replace(/^分镜图/, "分镜视频"),
+        content: isFrame
+          ? `以 @${img.title} 为首帧，${characters.map((a) => `@${a.title}`).join(" ")} 锁脸，镜头缓慢运动，主体动作自然流畅`
+          : "以首帧图为起点，镜头缓慢运动，主体动作自然流畅",
+        aspect: img.aspect,
+        groupId: img.groupId,
+        studioRole: isFrame ? "shot-video" : "",
+        episode: img.episode,
+        review: isFrame ? "pending" : "none",
+        version: isFrame ? "R01" : "",
+      });
+      newNodes.push(vid);
+      newEdges.push({ id: uid(), from: img.id, to: vid.id });
+      for (const ch of characters) newEdges.push({ id: uid(), from: ch.id, to: vid.id });
+      refsByNodeId.set(vid.id, [img, ...characters]);
+    }
+    addNodes(newNodes, newEdges);
+    showToast(`已建 ${newNodes.length} 个视频节点，开始逐个生成…`);
+    void batchGenerate(newNodes, refsByNodeId);
+  }, [addNodes, batchGenerate, showToast]);
+
+  /* ---------- bottom quick entries ---------- */
+
+  const quickStory = useCallback(() => {
+    const center = viewCenterWorld();
+    const script = blankNode("script", center.x - 220, center.y - 180, { title: "故事脚本" });
+    addNodes([script], []);
+    showToast("在底部写一句话故事，点「生成分镜表」直接拆好分镜");
+    requestAnimationFrame(() => promptRef.current?.focus());
+  }, [addNodes, showToast, viewCenterWorld]);
+
+  const quickCharacter = useCallback(() => {
+    const center = viewCenterWorld();
+    const img = blankNode("image", center.x - 170, center.y - 140, {
+      title: "角色三视图",
+      content: "角色三视图：同一角色正面、侧面、背面全身站立并排，纯色背景，服装、发型、体型完全一致，角色设定图风格。角色描述：",
+    });
+    addNodes([img], []);
+    showToast("补上角色描述，点「立即生成」直接出图；之后用 @角色三视图 引用它锁一致性");
+    requestAnimationFrame(() => promptRef.current?.focus());
+  }, [addNodes, showToast, viewCenterWorld]);
+
+  const quickFirstFrame = useCallback(() => {
+    const center = viewCenterWorld();
+    const img = blankNode("image", center.x - 430, center.y - 120, { title: "首帧图" });
+    const vid = blankNode("video", center.x + 10, center.y - 120, {
+      title: "图生视频",
+      content: "以 @首帧图 为首帧，镜头缓慢推近，主体动作自然流畅",
+    });
+    addNodes([img, vid], [{ id: uid(), from: img.id, to: vid.id }]);
+    setSelectedIds([img.id]);
+    showToast("先点「立即生成」出首帧图，再选中视频节点点「立即生成」出动态");
+  }, [addNodes, showToast, viewCenterWorld]);
+
+  /* ---------- media files: drop / pick, persist via blobs ---------- */
+
+  const attachFile = useCallback(
+    async (nodeId: string, file: File) => {
+      const objectUrl = URL.createObjectURL(file);
+      patchNode(nodeId, { mediaUrl: objectUrl, posterUrl: "", thumbUrl: "", localOnly: true, status: "done" });
+      // Video uploads get their poster extracted from the local file
+      // right away (fast, no network), so the node shows its picture
+      // as soon as it lands and after every refresh. Image uploads
+      // likewise get a small thumbnail made locally, so the node
+      // never has to load the full-size original to show its picture.
+      const posterPromise = file.type.startsWith("video/")
+        ? extractPosterJpeg(objectUrl, 15000).catch(() => null)
+        : Promise.resolve(null);
+      const thumbPromise = file.type.startsWith("image/")
+        ? extractThumbJpeg(objectUrl, 15000).catch(() => null)
+        : Promise.resolve(null);
+      const MAX_PERSIST = 18 * 1024 * 1024;
+      if (file.size > MAX_PERSIST) {
+        showToast(`「${file.name}」超过 18MB，没能存进空间：刷新后需重新拖入`);
+        return;
+      }
+      try {
+        const { dataBase64, mimeType } = await fileToBase64(file);
+        const res = await api.uploadMedia({ dataBase64, mimeType, filename: file.name });
+        let posterUrl = "";
+        const posterBlob = await posterPromise;
+        if (posterBlob) {
+          try {
+            const posterRes = await api.uploadMedia({
+              dataBase64: await blobToBase64(posterBlob),
+              mimeType: "image/jpeg",
+              filename: "poster.jpg",
+            });
+            posterUrl = posterRes.url;
+          } catch {
+            posterUrl = ""; // backfill will extract it later
+          }
+        }
+        let thumbUrl = "";
+        const thumbBlob = await thumbPromise;
+        if (thumbBlob) {
+          try {
+            const thumbRes = await api.uploadMedia({
+              dataBase64: await blobToBase64(thumbBlob),
+              mimeType: "image/jpeg",
+              filename: "thumb.jpg",
+            });
+            thumbUrl = thumbRes.url;
+          } catch {
+            thumbUrl = ""; // backfill will make it later
+          }
+        }
+        patchNode(nodeId, { mediaUrl: res.url, posterUrl, thumbUrl, localOnly: false, status: "done" });
+        URL.revokeObjectURL(objectUrl);
+        showToast("文件已存进空间，刷新后还在");
+      } catch {
+        showToast("文件没存上（网络问题），当前只是本地预览，刷新后需重新拖入");
+      }
+    },
+    [patchNode, showToast],
+  );
+
+  const dropFiles = useCallback(
+    (files: File[], worldX: number, worldY: number) => {
+      const media = files.filter((f) => /^(image|video|audio)\//.test(f.type));
+      if (!media.length) {
+        showToast("只能拖图片 / 视频 / 音频文件进来");
+        return;
+      }
+      const newNodes: CanvasNode[] = [];
+      media.forEach((file, i) => {
+        const type: NodeType = file.type.startsWith("image") ? "image" : file.type.startsWith("video") ? "video" : "audio";
+        newNodes.push(
+          blankNode(type, worldX - 160 + i * 48, worldY - 110 + i * 48, {
+            title: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || TYPE_META[type].defaultTitle,
+          }),
+        );
+      });
+      addNodes(newNodes, []);
+      newNodes.forEach((node, i) => {
+        const file = media[i];
+        if (file) void attachFile(node.id, file);
+      });
+    },
+    [addNodes, attachFile, showToast],
+  );
+
+  /* ---------- export / import ---------- */
+
+  const exportJson = useCallback(() => {
+    const s = stateRef.current;
+    const payload = JSON.stringify(
+      { app: "libtv-canvas", version: 2, exportedAt: new Date().toISOString(), title: s.title, nodes: s.nodes, edges: s.edges, groups: s.groups },
+      null,
+      2,
+    );
+    const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "Muse画布大王.json";
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast("已导出 JSON");
+  }, [showToast]);
+
+  const importJson = useCallback(
+    async (file: File) => {
+      try {
+        const parsed: unknown = JSON.parse(await file.text());
+        const data = sanitizeImport(parsed);
+        if (!data) {
+          showToast("导入失败：不是有效的画布 JSON");
+          return;
+        }
+        markDirty();
+        setTitle(data.title);
+        setNodes(data.nodes);
+        setEdges(data.edges);
+        setGroups(data.groups);
+        setSelectedIds([]);
+        setSelectedEdgeId(null);
+        setSelectedGroupId(null);
+        setProjectMenu(false);
+        frameReadable(data.nodes);
+        showToast(`已导入 ${data.nodes.length} 个节点`);
+      } catch {
+        showToast("导入失败：文件读不出来");
+      }
+    },
+    [frameReadable, markDirty, showToast],
+  );
+
+  /* ---------- gestures ---------- */
+
+  const toWorld = useCallback((clientX: number, clientY: number) => {
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    const vp = stateRef.current.viewport;
+    const relX = clientX - (rect?.left ?? 0);
+    const relY = clientY - (rect?.top ?? 0);
+    return { x: (relX - vp.x) / vp.k, y: (relY - vp.y) / vp.k, relX, relY };
+  }, []);
+
+  const closeMenus = useCallback(() => {
+    setContextMenu(null);
+    setCreateMenu(null);
+    setDownstreamMenu(null);
+    setProjectMenu(false);
+    setRailPanel(null);
+  }, []);
+
+  // Touch long-press: node -> operation menu, blank -> add menu.
+  // Fires only if the finger stays put; any real drag cancels it.
+  const armLongPress = (e: ReactPointerEvent<HTMLDivElement>, nodeId: string | null) => {
+    if (e.pointerType !== "touch") return;
+    if (longPressRef.current) window.clearTimeout(longPressRef.current.timer);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const timer = window.setTimeout(() => {
+      longPressRef.current = null;
+      gestureRef.current = null;
+      pointersRef.current.clear();
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        /* no haptics */
+      }
+      const world = toWorld(startX, startY);
+      const { w, h } = stateRef.current.size;
+      if (nodeId) {
+        setSelectedIds([nodeId]);
+        setGeneratorCollapsed(false);
+        setContextMenu({
+          x: clamp(world.relX, 8, Math.max(8, w - 232)),
+          y: clamp(world.relY, 8, Math.max(8, h - 380)),
+          worldX: world.x,
+          worldY: world.y,
+          kind: "node",
+          nodeId,
+        });
+      } else {
+        setCreateMenu({
+          x: clamp(world.relX, 8, Math.max(8, w - 248)),
+          y: clamp(world.relY, 8, Math.max(8, h - 380)),
+          worldX: world.x,
+          worldY: world.y,
+        });
+      }
+    }, 520);
+    longPressRef.current = { timer, x: startX, y: startY };
+  };
+  const cancelLongPress = () => {
+    if (longPressRef.current) {
+      window.clearTimeout(longPressRef.current.timer);
+      longPressRef.current = null;
+    }
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button === 2) return;
+    const pointers = pointersRef.current;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      cancelLongPress();
+      const [a, b] = [...pointers.values()];
+      if (a && b) {
+        const rect = surfaceRef.current?.getBoundingClientRect();
+        gestureRef.current = {
+          kind: "pinch",
+          startDist: Math.hypot(a.x - b.x, a.y - b.y),
+          startCenter: { x: (a.x + b.x) / 2 - (rect?.left ?? 0), y: (a.y + b.y) / 2 - (rect?.top ?? 0) },
+          orig: stateRef.current.viewport,
+        };
+        setConnecting(null);
+        setMarquee(null);
+      }
+      return;
+    }
+    if (pointers.size > 2) return;
+
+    const target = e.target as HTMLElement;
+    const surface = surfaceRef.current;
+    const capture = () => {
+      try {
+        surface?.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer already gone */
+      }
+    };
+    const s = stateRef.current;
+
+    if (s.spaceDown || e.button === 1) {
+      e.preventDefault();
+      capture();
+      gestureRef.current = { kind: "pan", pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, orig: s.viewport, moved: false, background: false };
+      return;
+    }
+
+    const portEl = target.closest<HTMLElement>("[data-port]");
+    if (portEl?.dataset.nodeId) {
+      capture();
+      const side = portEl.dataset.port === "in" ? "in" : "out";
+      const nodeId = portEl.dataset.nodeId;
+      const world = toWorld(e.clientX, e.clientY);
+      gestureRef.current = { kind: "connect", pointerId: e.pointerId, nodeId, side };
+      setConnecting({ nodeId, side, x: world.x, y: world.y });
+      setSelectedIds([nodeId]);
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      closeMenus();
+      return;
+    }
+
+    const groupTitleEl = target.closest<HTMLElement>("[data-group-title]");
+    const nodeEl = target.closest<HTMLElement>("[data-node]");
+    const nodeId = nodeEl?.dataset.node;
+    const interactive = target.closest("input, textarea, select, button, a, video, audio");
+
+    if (groupTitleEl?.dataset.groupTitle && !interactive) {
+      const groupId = groupTitleEl.dataset.groupTitle;
+      const memberIds = s.nodes.filter((n) => n.groupId === groupId).map((n) => n.id);
+      capture();
+      setSelectedGroupId(groupId);
+      setSelectedIds(memberIds);
+      setSelectedEdgeId(null);
+      closeMenus();
+      const world = toWorld(e.clientX, e.clientY);
+      gestureRef.current = {
+        kind: "node",
+        pointerId: e.pointerId,
+        ids: memberIds,
+        startWorld: world,
+        orig: new Map(s.nodes.filter((n) => memberIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }])),
+      };
+      return;
+    }
+
+    if (nodeId) {
+      closeMenus();
+      if (e.shiftKey) {
+        setSelectedIds((cur) => (cur.includes(nodeId) ? cur.filter((id) => id !== nodeId) : [...cur, nodeId]));
+        setSelectedEdgeId(null);
+        pointers.delete(e.pointerId);
+        return;
+      }
+      const dragIds = s.selectedIds.includes(nodeId) && s.selectedIds.length > 1 ? s.selectedIds : [nodeId];
+      if (dragIds.length === 1) {
+        setSelectedIds([nodeId]);
+        setGeneratorCollapsed(false);
+      }
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      if (interactive) {
+        pointers.delete(e.pointerId);
+        return;
+      }
+      capture();
+      armLongPress(e, nodeId);
+      const world = toWorld(e.clientX, e.clientY);
+      gestureRef.current = {
+        kind: "node",
+        pointerId: e.pointerId,
+        ids: dragIds,
+        startWorld: world,
+        orig: new Map(s.nodes.filter((n) => dragIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }])),
+      };
+      return;
+    }
+
+    capture();
+    closeMenus();
+    if (e.shiftKey) {
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      const relX = e.clientX - (rect?.left ?? 0);
+      const relY = e.clientY - (rect?.top ?? 0);
+      gestureRef.current = { kind: "marquee", pointerId: e.pointerId, startX: relX, startY: relY };
+      setMarquee({ x1: relX, y1: relY, x2: relX, y2: relY });
+      return;
+    }
+    armLongPress(e, null);
+    gestureRef.current = { kind: "pan", pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, orig: s.viewport, moved: false, background: true };
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (
+      longPressRef.current &&
+      Math.hypot(e.clientX - longPressRef.current.x, e.clientY - longPressRef.current.y) > 12
+    ) {
+      cancelLongPress();
+    }
+    const pointers = pointersRef.current;
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    if (gesture.kind === "pinch") {
+      const [a, b] = [...pointers.values()];
+      if (!a || !b || gesture.startDist === 0) return;
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      const center = { x: (a.x + b.x) / 2 - (rect?.left ?? 0), y: (a.y + b.y) / 2 - (rect?.top ?? 0) };
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const k = clamp((gesture.orig.k * dist) / gesture.startDist, MIN_K, MAX_K);
+      const anchorX = (gesture.startCenter.x - gesture.orig.x) / gesture.orig.k;
+      const anchorY = (gesture.startCenter.y - gesture.orig.y) / gesture.orig.k;
+      setViewport({ x: center.x - anchorX * k, y: center.y - anchorY * k, k });
+      return;
+    }
+    if (gesture.pointerId !== e.pointerId) return;
+    if (gesture.kind === "pan") {
+      const dx = e.clientX - gesture.startX;
+      const dy = e.clientY - gesture.startY;
+      if (Math.abs(dx) + Math.abs(dy) > 3) gesture.moved = true;
+      setViewport({ ...gesture.orig, x: gesture.orig.x + dx, y: gesture.orig.y + dy });
+    } else if (gesture.kind === "node") {
+      const world = toWorld(e.clientX, e.clientY);
+      const dx = world.x - gesture.startWorld.x;
+      const dy = world.y - gesture.startWorld.y;
+      if (dx !== 0 || dy !== 0) markDirty();
+      setNodes((list) =>
+        list.map((n) => {
+          const orig = gesture.orig.get(n.id);
+          return orig ? { ...n, x: orig.x + dx, y: orig.y + dy } : n;
+        }),
+      );
+    } else if (gesture.kind === "connect") {
+      const world = toWorld(e.clientX, e.clientY);
+      setConnecting({ nodeId: gesture.nodeId, side: gesture.side, x: world.x, y: world.y });
+    } else if (gesture.kind === "marquee") {
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      setMarquee({ x1: gesture.startX, y1: gesture.startY, x2: e.clientX - (rect?.left ?? 0), y2: e.clientY - (rect?.top ?? 0) });
+    }
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    cancelLongPress();
+    pointersRef.current.delete(e.pointerId);
+    const gesture = gestureRef.current;
+    if (!gesture) return;
+    if (gesture.kind === "pinch") {
+      if (pointersRef.current.size < 2) gestureRef.current = null;
+      return;
+    }
+    if (gesture.pointerId !== e.pointerId) return;
+    gestureRef.current = null;
+    const s = stateRef.current;
+
+    if (gesture.kind === "pan" && gesture.background && !gesture.moved) {
+      setSelectedIds([]);
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      // Double-tap blank canvas = add-node menu (touch twin of
+      // double-click; phones have no reliable dblclick).
+      const now = Date.now();
+      const last = lastTapRef.current;
+      if (last && now - last.t < 380 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 48) {
+        lastTapRef.current = null;
+        const world = toWorld(e.clientX, e.clientY);
+        const { w, h } = stateRef.current.size;
+        setCreateMenu({
+          x: clamp(world.relX, 8, Math.max(8, w - 248)),
+          y: clamp(world.relY, 8, Math.max(8, h - 380)),
+          worldX: world.x,
+          worldY: world.y,
+        });
+      } else {
+        lastTapRef.current = { t: now, x: e.clientX, y: e.clientY };
+      }
+    }
+    if (gesture.kind === "marquee") {
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      const x2 = e.clientX - (rect?.left ?? 0);
+      const y2 = e.clientY - (rect?.top ?? 0);
+      const wx1 = (Math.min(gesture.startX, x2) - s.viewport.x) / s.viewport.k;
+      const wy1 = (Math.min(gesture.startY, y2) - s.viewport.y) / s.viewport.k;
+      const wx2 = (Math.max(gesture.startX, x2) - s.viewport.x) / s.viewport.k;
+      const wy2 = (Math.max(gesture.startY, y2) - s.viewport.y) / s.viewport.k;
+      const picked = s.nodes
+        .filter((n) => n.x + nodeW(n) > wx1 && n.x < wx2 && n.y + nodeHeight(n) > wy1 && n.y < wy2)
+        .map((n) => n.id);
+      setSelectedIds(picked);
+      setSelectedEdgeId(null);
+      setMarquee(null);
+      if (picked.length > 1) showToast(`已框选 ${picked.length} 个节点，Ctrl+G 打组`);
+    }
+    if (gesture.kind === "connect") {
+      setConnecting(null);
+      const rect = surfaceRef.current?.getBoundingClientRect();
+      const relX = e.clientX - (rect?.left ?? 0);
+      const relY = e.clientY - (rect?.top ?? 0);
+      let best: { id: string; dist: number } | null = null;
+      for (const node of s.nodes) {
+        if (node.id === gesture.nodeId) continue;
+        const portWorldX = gesture.side === "out" ? node.x : node.x + nodeW(node);
+        const portScreenX = portWorldX * s.viewport.k + s.viewport.x;
+        const portScreenY = (node.y + portY(node)) * s.viewport.k + s.viewport.y;
+        const dist = Math.hypot(portScreenX - relX, portScreenY - relY);
+        if (dist < 48 && (!best || dist < best.dist)) best = { id: node.id, dist };
+      }
+      if (best) {
+        const from = gesture.side === "out" ? gesture.nodeId : best.id;
+        const to = gesture.side === "out" ? best.id : gesture.nodeId;
+        if (s.edges.some((edge) => edge.from === from && edge.to === to)) {
+          showToast("这两个节点已经连上了");
+        } else {
+          const edge: CanvasEdge = { id: uid(), from, to };
+          markDirty();
+          setEdges((list) => [...list, edge]);
+          setSelectedEdgeId(edge.id);
+          setSelectedIds([]);
+          showToast("已连接：上游输出 → 下游输入");
+        }
+      } else {
+        // Dropped on blank (or just tapped the port): LibTV-style
+        // 添加下游节点 menu at the drop point.
+        const world = toWorld(e.clientX, e.clientY);
+        const { w, h } = stateRef.current.size;
+        setDownstreamMenu({
+          nodeId: gesture.nodeId,
+          side: gesture.side,
+          x: clamp(relX, 8, Math.max(8, w - 232)),
+          y: clamp(relY, 8, Math.max(8, h - 360)),
+          worldX: world.x,
+          worldY: world.y,
+        });
+      }
+    }
+  };
+
+  const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const nodeEl = target.closest<HTMLElement>("[data-node]");
+    if (nodeEl?.dataset.node) {
+      if (target.closest("input, textarea, select, button, video, audio")) return;
+      const nodeId = nodeEl.dataset.node;
+      setSelectedIds([nodeId]);
+      setGeneratorCollapsed(false);
+      // Double-click title renames; double-click card focuses prompt.
+      if ((e.target as HTMLElement).closest("span")?.textContent && e.clientY - (nodeEl.getBoundingClientRect().top) < TITLE_H * stateRef.current.viewport.k + 6) {
+        setRenamingId(nodeId);
+      } else {
+        requestAnimationFrame(() => promptRef.current?.focus());
+      }
+      return;
+    }
+    if (target.closest("input, textarea, select, button")) return;
+    const world = toWorld(e.clientX, e.clientY);
+    const { w, h } = stateRef.current.size;
+    setContextMenu(null);
+    setCreateMenu({
+      x: clamp(world.relX, RAIL_W + 8, Math.max(RAIL_W + 8, w - 248)),
+      y: clamp(world.relY, 8, Math.max(8, h - 340)),
+      worldX: world.x,
+      worldY: world.y,
+    });
+  };
+
+  const onContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const target = e.target as HTMLElement;
+    const world = toWorld(e.clientX, e.clientY);
+    const { w, h } = stateRef.current.size;
+    const x = clamp(world.relX, 8, Math.max(8, w - 220));
+    const y = clamp(world.relY, 8, Math.max(8, h - 320));
+    const nodeEl = target.closest<HTMLElement>("[data-node]");
+    const groupEl = target.closest<HTMLElement>("[data-group-frame]");
+    setCreateMenu(null);
+    if (nodeEl?.dataset.node) {
+      const nodeId = nodeEl.dataset.node;
+      if (!stateRef.current.selectedIds.includes(nodeId)) setSelectedIds([nodeId]);
+      setContextMenu({ x, y, worldX: world.x, worldY: world.y, kind: "node", nodeId });
+    } else if (groupEl?.dataset.groupFrame) {
+      setContextMenu({ x, y, worldX: world.x, worldY: world.y, kind: "group", groupId: groupEl.dataset.groupFrame });
+    } else {
+      setContextMenu({ x, y, worldX: world.x, worldY: world.y, kind: "blank" });
+    }
+  };
+
+  /* wheel zoom (non-passive so the page itself never zooms/scrolls) */
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = surface.getBoundingClientRect();
+      zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.0016));
+    };
+    surface.addEventListener("wheel", onWheel, { passive: false });
+    return () => surface.removeEventListener("wheel", onWheel);
+  }, [zoomAt, loaded]);
+
+  /* keyboard shortcuts */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const editing = Boolean(target?.closest("input, textarea, select, [contenteditable]"));
+      if (e.code === "Space" && !editing && !target?.closest("button")) {
+        e.preventDefault();
+        setSpaceDown(true);
+        return;
+      }
+      if (e.key === "Escape") {
+        // Close the topmost overlay first — every full-screen layer
+        // must be Esc-dismissible, even while a field inside it has
+        // focus, so no backdrop can ever trap the canvas.
+        const o = stateRef.current;
+        if (o.videoModalId) { setVideoModalId(null); return; }
+        if (o.imageModalId) { setImageModalId(null); return; }
+        if (o.reviewListOpen) { setReviewListOpen(null); return; }
+        if (o.publishOpen) { setPublishOpen(false); return; }
+        if (o.usageOpen) { setUsageOpen(false); return; }
+        if (o.neighborMenu) { setNeighborMenu(null); return; }
+        if (o.templatePickerOpen) { setTemplatePickerOpen(false); return; }
+        if (o.confirmClear) { setConfirmClear(false); return; }
+        if (o.startCardsOpen && o.nodes.length > 0) { setStartCardsOpen(false); return; }
+        if (editing) return;
+        if (o.agentOpen) { setAgentOpen(false); return; }
+        if (o.studioOpen) { setStudioOpen(false); return; }
+        closeMenus();
+        setSelectedIds([]);
+        setSelectedEdgeId(null);
+        setSelectedGroupId(null);
+        return;
+      }
+      if (editing) return;
+      const s = stateRef.current;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        redo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") {
+        e.preventDefault();
+        if (s.selectedIds.length) duplicateNodes(s.selectedIds);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") {
+        e.preventDefault();
+        if (e.shiftKey && s.selectedGroupId) ungroup(s.selectedGroupId);
+        else groupSelected();
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        if (s.selectedEdgeId) {
+          markDirty();
+          setEdges((list) => list.filter((edge) => edge.id !== s.selectedEdgeId));
+          setSelectedEdgeId(null);
+          showToast("连线已删除");
+        } else if (s.selectedIds.length) {
+          deleteNodes(s.selectedIds);
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpaceDown(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+    };
+  }, [closeMenus, deleteNodes, duplicateNodes, groupSelected, markDirty, showToast, ungroup]);
+
+  /* ---------- derived ---------- */
+
+  const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const selectedNode = selectedIds.length === 1 ? (nodeById.get(selectedIds[0] ?? "") ?? null) : null;
+  const selectedUpstream = useMemo(
+    () => (selectedNode ? upstreamOf(selectedNode.id) : []),
+    [selectedNode, upstreamOf, edges, nodes],
+  );
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return nodes.filter((n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)).slice(0, 8);
+  }, [nodes, searchQuery]);
+  const assetNodes = useMemo(() => nodes.filter((n) => n.asset || (n.mediaUrl && !n.mediaUrl.startsWith("blob:"))), [nodes]);
+
+  const libraryNodes = useMemo(() => {
+    const q = libraryQuery.trim().toLowerCase();
+    return nodes.filter(
+      (n) =>
+        (libraryType === "all" || n.type === libraryType) &&
+        (!q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)),
+    );
+  }, [nodes, libraryQuery, libraryType]);
+
+  const groupBounds = useMemo(() => {
+    const map = new Map<string, { x: number; y: number; w: number; h: number; members: CanvasNode[] }>();
+    for (const group of groups) {
+      const members = nodes.filter((n) => n.groupId === group.id);
+      if (!members.length) continue;
+      const b = boundsOf(members);
+      map.set(group.id, { x: b.minX - 20, y: b.minY - 46, w: b.bw + 40, h: b.bh + 66, members });
+    }
+    return map;
+  }, [groups, nodes, boundsOf]);
+
+  const k = viewport.k;
+  const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
+  const selectedEdgeMid = (() => {
+    if (!selectedEdge) return null;
+    const from = nodeById.get(selectedEdge.from);
+    const to = nodeById.get(selectedEdge.to);
+    if (!from || !to) return null;
+    return { x: (from.x + nodeW(from) + to.x) / 2, y: (from.y + portY(from) + to.y + portY(to)) / 2 };
+  })();
+
+  // Connection-line focus: with a node selected, its upstream lines
+  // glow amber and downstream lines cyan, related nodes stay full
+  // strength and everything else fades — source and destination
+  // read at a glance. A selected/hovered line highlights its ends.
+  const edgeFocus = useMemo(() => {
+    const upEdges = new Set<string>();
+    const downEdges = new Set<string>();
+    const related = new Set<string>(selectedIds);
+    for (const edge of edges) {
+      if (selectedIds.includes(edge.to)) {
+        upEdges.add(edge.id);
+        related.add(edge.from);
+      }
+      if (selectedIds.includes(edge.from)) {
+        downEdges.add(edge.id);
+        related.add(edge.to);
+      }
+    }
+    const focusEdgeId = selectedEdgeId ?? hoverEdgeId;
+    if (focusEdgeId) {
+      const edge = edges.find((e) => e.id === focusEdgeId);
+      if (edge) {
+        related.add(edge.from);
+        related.add(edge.to);
+      }
+    }
+    return {
+      upEdges,
+      downEdges,
+      related,
+      // Hovering a line only brightens that line; dimming the rest
+      // of the board is reserved for an actual selection.
+      active: selectedIds.length > 0 || Boolean(selectedEdgeId),
+    };
+  }, [edges, selectedIds, selectedEdgeId, hoverEdgeId]);
+
+  const saveLabel =
+    saveState === "saving" ? "保存中…" : saveState === "dirty" ? "待保存" : saveState === "error" ? "保存失败，点重试" : savedAt ? `已保存 ${savedAt}` : "已保存";
+  const saveDot = saveState === "error" ? "#fb7185" : saveState === "saved" ? "#34d399" : "#fbbf24";
+
+  // Generation queue position: active jobs in creation order; a
+  // node's queueAhead is how many active jobs were enqueued before
+  // its own.
+  const queueAheadByJobId = useMemo(() => {
+    const active = genJobs
+      .filter((j) => j.status === "queued" || j.status === "running")
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return new Map(active.map((j, i) => [j.id, i]));
+  }, [genJobs]);
+
+  const locateNode = useCallback(
+    (node: CanvasNode) => {
+      centerOnNode(node, 0.85);
+      setSelectedIds([node.id]);
+      setSelectedEdgeId(null);
+      setHighlightId(node.id);
+      window.setTimeout(() => setHighlightId(null), 1800);
+    },
+    [centerOnNode],
+  );
+
+  // 找上游/找下游： direct neighbours along connection lines.
+  const neighborsOf = useCallback((nodeId: string, dir: "up" | "down"): CanvasNode[] => {
+    const s = stateRef.current;
+    const byId = new Map(s.nodes.map((n) => [n.id, n]));
+    const ids = s.edges
+      .filter((e) => (dir === "up" ? e.to === nodeId : e.from === nodeId))
+      .map((e) => (dir === "up" ? e.from : e.to));
+    return [...new Set(ids)]
+      .map((id) => byId.get(id))
+      .filter((n): n is CanvasNode => Boolean(n))
+      .sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+  }, []);
+
+  const findNeighbors = useCallback(
+    (node: CanvasNode, dir: "up" | "down") => {
+      const list = neighborsOf(node.id, dir);
+      const label = dir === "up" ? "上游" : "下游";
+      if (!list.length) {
+        showToast(`「${node.title}」没有${label}节点${dir === "up" ? "，它是这条线的源头" : "，它是这条线的终点"}`);
+        return;
+      }
+      const only = list[0];
+      if (list.length === 1 && only) {
+        locateNode(only);
+        showToast(`已定位${label}「${only.title}」`);
+        return;
+      }
+      setNeighborMenu({ nodeId: node.id, dir });
+    },
+    [locateNode, neighborsOf, showToast],
+  );
+
+  /* ---------- undo / redo (structure + layout) ---------- */
+  // Snapshots track structure (add/delete/connect/move/rename/group),
+  // debounced so a drag or a burst of adds is one step. Media,
+  // generation status and prompt text always keep their current
+  // values on undo, so undoing a layout change can never un-generate
+  // a finished shot.
+  type DocSnapshot = {
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+    groups: CanvasGroup[];
+    title: string;
+  };
+  const undoStackRef = useRef<DocSnapshot[]>([]);
+  const redoStackRef = useRef<DocSnapshot[]>([]);
+  const prevDocRef = useRef<DocSnapshot | null>(null);
+  const lastSigRef = useRef("");
+  const applyingHistoryRef = useRef(false);
+  const docSig = useCallback(
+    (ns: CanvasNode[], es: CanvasEdge[], gs: CanvasGroup[], t: string) =>
+      JSON.stringify({
+        t,
+        n: ns.map((n) => [n.id, n.type, n.title, Math.round(n.x), Math.round(n.y), n.groupId]),
+        e: es.map((e) => [e.from, e.to]),
+        g: gs.map((g) => [g.id, g.title]),
+      }),
+    [],
+  );
+  const snapshotDoc = useCallback((): DocSnapshot => {
+    const st = stateRef.current;
+    return JSON.parse(
+      JSON.stringify({ nodes: st.nodes, edges: st.edges, groups: st.groups, title: st.title }),
+    ) as DocSnapshot;
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = window.setTimeout(() => {
+      const sig = docSig(nodes, edges, groups, title);
+      if (sig === lastSigRef.current) return;
+      if (applyingHistoryRef.current || !prevDocRef.current) {
+        lastSigRef.current = sig;
+        prevDocRef.current = snapshotDoc();
+        return;
+      }
+      undoStackRef.current = [...undoStackRef.current.slice(-49), prevDocRef.current];
+      redoStackRef.current = [];
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+      lastSigRef.current = sig;
+      prevDocRef.current = snapshotDoc();
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [nodes, edges, groups, title, loaded, docSig, snapshotDoc]);
+
+  const applySnapshot = useCallback(
+    (snap: DocSnapshot) => {
+      const cur = new Map(stateRef.current.nodes.map((n) => [n.id, n]));
+      const merged = snap.nodes.map((sn) => {
+        const c = cur.get(sn.id);
+        if (!c) return sn;
+        return {
+          ...sn,
+          content: c.content,
+          mediaUrl: c.mediaUrl,
+          posterUrl: c.posterUrl,
+          thumbUrl: c.thumbUrl,
+          status: c.status,
+          shots: c.shots,
+          generationError: c.generationError,
+          generationJobId: c.generationJobId,
+          generationStartedAt: c.generationStartedAt,
+          review: c.review,
+          version: c.version,
+          asset: c.asset,
+          aspect: c.aspect,
+          duration: c.duration,
+          count: c.count,
+          resolution: c.resolution,
+        };
+      });
+      applyingHistoryRef.current = true;
+      markDirty();
+      setNodes(merged);
+      setEdges(snap.edges);
+      setGroups(snap.groups);
+      setTitle(snap.title);
+      setSelectedIds([]);
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      prevDocRef.current = { ...snap, nodes: merged };
+      lastSigRef.current = docSig(merged, snap.edges, snap.groups, snap.title);
+      window.setTimeout(() => {
+        applyingHistoryRef.current = false;
+      }, 900);
+    },
+    [docSig, markDirty],
+  );
+
+  const undo = useCallback(() => {
+    const prev = undoStackRef.current[undoStackRef.current.length - 1];
+    if (!prev) return;
+    undoStackRef.current = undoStackRef.current.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current, snapshotDoc()];
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    applySnapshot(prev);
+    showToast("已撤销");
+  }, [applySnapshot, showToast, snapshotDoc]);
+
+  const redo = useCallback(() => {
+    const next = redoStackRef.current[redoStackRef.current.length - 1];
+    if (!next) return;
+    redoStackRef.current = redoStackRef.current.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current, snapshotDoc()];
+    setUndoCount(undoStackRef.current.length);
+    setRedoCount(redoStackRef.current.length);
+    applySnapshot(next);
+    showToast("已重做");
+  }, [applySnapshot, showToast, snapshotDoc]);
+
+  /* ---------- downstream / upstream node creation ---------- */
+  const createLinkedNode = useCallback(
+    (type: NodeType) => {
+      const menu = downstreamMenu;
+      if (!menu) return;
+      const source = stateRef.current.nodes.find((n) => n.id === menu.nodeId);
+      if (!source) {
+        setDownstreamMenu(null);
+        return;
+      }
+      const node = blankNode(type, menu.worldX, menu.worldY - TITLE_H);
+      if (type === "compose") {
+        const count = stateRef.current.nodes.filter((n) => n.type === "compose").length;
+        node.title = `视频合成 ${count + 1}`;
+      }
+      const edge: CanvasEdge =
+        menu.side === "out"
+          ? { id: uid(), from: source.id, to: node.id }
+          : { id: uid(), from: node.id, to: source.id };
+      addNodes([node], [edge]);
+      setDownstreamMenu(null);
+      showToast(
+        menu.side === "out"
+          ? `已添加下游${TYPE_META[type].label}节点并连线`
+          : `已添加上游${TYPE_META[type].label}节点并连线`,
+      );
+    },
+    [addNodes, downstreamMenu, showToast],
+  );
+
+  // The big + on a selected node: menu floats beside the node.
+  const openDownstreamMenu = useCallback((node: CanvasNode) => {
+    const st = stateRef.current;
+    const screenX = (node.x + nodeW(node)) * st.viewport.k + st.viewport.x + 44;
+    const screenY = (node.y + portY(node)) * st.viewport.k + st.viewport.y - 40;
+    setDownstreamMenu({
+      nodeId: node.id,
+      side: "out",
+      x: clamp(screenX, 8, Math.max(8, st.size.w - 232)),
+      y: clamp(screenY, 8, Math.max(8, st.size.h - 360)),
+      worldX: node.x + nodeW(node) + 120,
+      worldY: node.y + TITLE_H,
+    });
+  }, []);
+
+  const nodeToolbar = (node: CanvasNode) => {
+    if (!selectedIds.includes(node.id)) return null;
+    const multi = selectedIds.length > 1;
+    if (multi && selectedIds[0] !== node.id) return null;
+    const btn =
+      "grid h-8 w-8 place-items-center rounded-full text-[#d8d8de] transition hover:bg-white/10 hover:text-white";
+    return (
+      <div
+        className="glass absolute left-0 z-20 flex items-center gap-0.5 rounded-full px-1.5 py-1"
+        style={{ bottom: "calc(100% + 6px)", transform: `scale(${1 / k})`, transformOrigin: "bottom left" }}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {multi && <span className="px-1.5 text-xs text-[var(--dim)]">已选 {selectedIds.length}</span>}
+        <button
+          type="button"
+          aria-label={multi ? `把选中的 ${selectedIds.length} 个节点加入对话` : "加入对话"}
+          title="把节点带进右侧 Agent 对话，精确指代它"
+          className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-400/25 hover:text-cyan-100"
+          onClick={() => joinChat(multi ? selectedIds : [node.id])}
+        >
+          <IconChat size={14} /> 加入对话
+        </button>
+        {!multi && (
+          <>
+            <button
+              type="button"
+              aria-label={`找上游节点（${neighborsOf(node.id, "up").length} 个）`}
+              title="沿连接线找来源节点并定位"
+              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-400/15 px-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/25"
+              onClick={() => findNeighbors(node, "up")}
+            >
+              ← 上游 {neighborsOf(node.id, "up").length}
+            </button>
+            <button
+              type="button"
+              aria-label={`找下游节点（${neighborsOf(node.id, "down").length} 个）`}
+              title="沿连接线找去向节点并定位"
+              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-400/25"
+              onClick={() => findNeighbors(node, "down")}
+            >
+              下游 {neighborsOf(node.id, "down").length} →
+            </button>
+          </>
+        )}
+        <button type="button" aria-label="复制节点" title="复制（Ctrl+D）" className={btn}
+          onClick={() => duplicateNodes(multi ? selectedIds : [node.id])}>
+          <IconCopy size={15} />
+        </button>
+        {(node.type === "video" || node.type === "compose") && node.mediaUrl && !multi && (
+          <button type="button" aria-label={`放大播放：${node.title}`} title="放大播放" className={btn}
+            onClick={() => openVideoModal(node)}>
+            <IconPlay size={15} />
+          </button>
+        )}
+        {(node.type === "video" || node.type === "compose") && !multi && (
+          <button
+            type="button"
+            aria-label={`加入待发布：${node.title}`}
+            title="加入待发布队列，选平台、写文案、全自动发布"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-400/15 px-2.5 text-xs font-medium text-rose-200 transition hover:bg-rose-400/25"
+            onClick={() => addToPublish(node.id)}
+          >
+            <IconFilm size={14} /> 加入待发布
+          </button>
+        )}
+        {node.mediaUrl && !multi && (
+          <a aria-label="下载媒体" title="下载" className={btn} href={node.mediaUrl} download target="_blank" rel="noreferrer">
+            <IconDownload size={15} />
+          </a>
+        )}
+        {!multi && (
+          <button type="button" aria-label="改名" title="改名" className={btn} onClick={() => setRenamingId(node.id)}>
+            <IconPencil size={15} />
+          </button>
+        )}
+        <button type="button" aria-label="打组" title="打组（Ctrl+G）" className={btn} onClick={groupSelected}>
+          <IconGroup size={15} />
+        </button>
+        <button type="button" aria-label="删除节点" title="删除（Delete）"
+          className="grid h-8 w-8 place-items-center rounded-full text-[#d8d8de] transition hover:bg-rose-500/20 hover:text-rose-200"
+          onClick={() => deleteNodes(multi ? selectedIds : [node.id])}>
+          <IconTrash size={15} />
+        </button>
+      </div>
+    );
+  };
+
+  // Full-screen load states only before the first successful load.
+  // Once the canvas is open, a failed background refetch keeps the
+  // canvas on screen (one toast, see effect above) — it must never
+  // bounce the user back to 正在打开/重新打开 in a loop.
+  if (!loaded) {
+    if (canvasQuery.isError) {
+      return (
+        <div className="grid h-dvh place-items-center bg-[var(--bg)] px-6 text-center">
+          <div className="space-y-3">
+            <p className="text-[var(--text)]">画布没打开，可能是网络抖了一下。节点和生成好的图片视频都还在，点下面重新打开。</p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={hardReopenCanvas}
+                className="min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black">
+                重新打开画布
+              </button>
+              <button type="button" aria-label="返回主页" onClick={() => void onBackHome()}
+                className="min-h-11 rounded-full border border-white/15 px-6 py-2.5 text-sm text-[var(--text)]">
+                返回主页
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className="grid h-dvh place-items-center bg-[var(--bg)] px-6 text-[var(--dim)]">
+        <div className="w-full max-w-md space-y-4">
+          <div className="grid grid-cols-3 gap-3" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="animate-pulse rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3">
+                <div className="h-3 w-2/3 rounded bg-white/10" />
+                <div className="mt-3 h-20 rounded-xl bg-white/5" />
+                <div className="mt-3 h-3 w-1/2 rounded bg-white/10" />
+              </div>
+            ))}
+          </div>
+          <p className="text-center text-sm">正在打开画布…</p>
+          {loadSlow && (
+            <div className="space-y-2 text-center">
+              <p className="text-xs">打开得有点慢，可能是网络或后台生成占着。数据不会丢，可以再等一下，或点重新打开。</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <button type="button" onClick={hardReopenCanvas}
+                  className="min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black">
+                  重新打开画布
+                </button>
+                <button type="button" aria-label="返回主页" onClick={() => void onBackHome()}
+                  className="min-h-11 rounded-full border border-white/15 px-6 py-2.5 text-sm text-[var(--text)]">
+                  返回主页
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Left icon rail, LibTV order: node types first, then character /
+  // skills / assets / workflow / files / upload. Every icon acts.
+  const railBtn = (label: string, icon: ReactNode, onClick: () => void, active = false) => (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={active}
+      onClick={onClick}
+      className={`grid h-11 w-11 place-items-center rounded-xl transition sm:h-10 sm:w-11 ${
+        active ? "bg-white/10 text-white" : "text-[#b9b9c2] hover:bg-white/5 hover:text-white"
+      }`}
+    >
+      {icon}
+    </button>
+  );
+  const railPanelBtn = (panel: Exclude<RailPanel, null>, label: string, icon: ReactNode) =>
+    railBtn(
+      label,
+      icon,
+      () => {
+        setRailPanel((cur) => (cur === panel ? null : panel));
+        setProjectMenu(false);
+      },
+      railPanel === panel,
+    );
+
+  const videoModalNode = videoModalId ? (nodeById.get(videoModalId) ?? null) : null;
+  const imageModalNode = imageModalId ? (nodeById.get(imageModalId) ?? null) : null;
+  const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
+  const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
+
+  return (
+    <div className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <main ref={wrapRef} className="absolute inset-0">
+        <div
+          ref={surfaceRef}
+          className={`absolute inset-0 touch-none select-none ${spaceDown ? "cursor-grabbing" : "cursor-grab"}`}
+          style={{
+            backgroundImage:
+              "radial-gradient(circle, rgba(148,197,255,0.20) 1.1px, transparent 1.3px), radial-gradient(110% 65% at 50% -8%, #173a5c 0%, transparent 56%), radial-gradient(80% 55% at 92% 108%, #0d2f45 0%, transparent 55%), linear-gradient(180deg, #070b14 0%, #05070d 100%)",
+            backgroundSize: `${26 * k}px ${26 * k}px, 100% 100%, 100% 100%, 100% 100%`,
+            backgroundPosition: `${viewport.x}px ${viewport.y}px, 0 0, 0 0, 0 0`,
+          }}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerUp}
+          onPointerCancel={onPointerUp}
+          onDoubleClick={onDoubleClick}
+          onContextMenu={onContextMenu}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragOver(true);
+          }}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(false);
+            const world = toWorld(e.clientX, e.clientY);
+            dropFiles(Array.from(e.dataTransfer.files), world.x, world.y);
+          }}
+        >
+          <div
+            className="absolute left-0 top-0"
+            style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${k})`, transformOrigin: "0 0" }}
+          >
+            {/* group frames */}
+            {groups.map((group) => {
+              const b = groupBounds.get(group.id);
+              if (!b) return null;
+              const active = selectedGroupId === group.id;
+              return (
+                <div
+                  key={group.id}
+                  data-group-frame={group.id}
+                  className="absolute rounded-3xl border border-dashed"
+                  style={{
+                    left: b.x,
+                    top: b.y,
+                    width: b.w,
+                    height: b.h,
+                    borderColor: active ? "rgba(34,211,238,0.7)" : "rgba(34,211,238,0.3)",
+                    background: "rgba(34,211,238,0.04)",
+                    zIndex: 0,
+                  }}
+                >
+                  <div
+                    data-group-title={group.id}
+                    className="flex cursor-grab items-center gap-2 px-3 pt-2 active:cursor-grabbing"
+                    title="拖动整体移动这一组"
+                  >
+                    <span className="text-cyan-300">
+                      <IconGroup size={14} />
+                    </span>
+                    <input
+                      aria-label={`组名：${group.title}`}
+                      value={group.title}
+                      {...FIELDS.saveCanvas.groups.title}
+                      onChange={(e) => {
+                        markDirty();
+                        setGroups((list) => list.map((g) => (g.id === group.id ? { ...g, title: e.target.value } : g)));
+                      }}
+                      className="min-w-0 flex-1 bg-transparent text-[13px] font-medium text-cyan-100 outline-none"
+                    />
+                    <span className="shrink-0 text-[11px] text-[var(--dim)]">{b.members.length} 个节点</span>
+                    {(() => {
+                      const scriptInGroup = b.members.find(
+                        (n) => n.studioRole === "episode-script" || (n.type === "script" && n.shots.length),
+                      );
+                      if (!scriptInGroup) return null;
+                      const frameCount = b.members.filter(
+                        (n) => n.studioRole === "storyboard-frame",
+                      ).length;
+                      const shotCount = scriptInGroup.shots.filter((sh) => sh.visual.trim()).length;
+                      return (
+                        <button
+                          type="button"
+                          aria-label={`补分镜图：${group.title}`}
+                          title="按三视图逐镜补齐分镜图（已生成的跳过，不耗视频额度）"
+                          onClick={() => generateShots(scriptInGroup)}
+                          className="flex shrink-0 items-center gap-1 rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                        >
+                          <IconImage size={12} /> 补分镜图{frameCount < shotCount ? ` ${frameCount}/${shotCount}` : ""}
+                        </button>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      aria-label={`整组生成：${group.title}`}
+                      title="生成组内还没生成的节点"
+                      onClick={() => groupGenerate(group)}
+                      className="flex shrink-0 items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                    >
+                      <IconSparkles size={12} /> 整组生成
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`整组确认：${group.title}`}
+                      title="把组内待确认节点全部确认"
+                      onClick={() => groupConfirm(group)}
+                      className="flex shrink-0 items-center gap-1 rounded-full bg-emerald-400/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/25 active:scale-[0.98]"
+                    >
+                      <IconCheck size={12} /> 整组确认
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+
+            <svg className="absolute left-0 top-0 overflow-visible" width="1" height="1" aria-hidden="true" style={{ zIndex: 1 }}>
+              {edges.map((edge) => {
+                const from = nodeById.get(edge.from);
+                const to = nodeById.get(edge.to);
+                if (!from || !to) return null;
+                const x1 = from.x + nodeW(from);
+                const y1 = from.y + portY(from);
+                const x2 = to.x;
+                const y2 = to.y + portY(to);
+                const d = edgePath(x1, y1, x2, y2);
+                const selected = edge.id === selectedEdgeId;
+                const hovered = edge.id === hoverEdgeId;
+                const isUp = edgeFocus.upEdges.has(edge.id);
+                const isDown = edgeFocus.downEdges.has(edge.id);
+                const highlighted = selected || hovered || isUp || isDown;
+                const focusDimmed = edgeFocus.active && !highlighted;
+                // Screen-space width with a floor: lines stay visible
+                // zoomed far out instead of vanishing.
+                const screenW = selected || hovered
+                  ? 3.8
+                  : highlighted
+                    ? 3.4
+                    : edgesVisible
+                      ? 2.5
+                      : 1.3;
+                const stroke = selected || hovered
+                  ? "#22d3ee"
+                  : isUp
+                    ? "#fbbf24"
+                    : isDown
+                      ? "#22d3ee"
+                      : edgesVisible
+                        ? "#7dd3fc"
+                        : "#5b6b82";
+                const opacity = focusDimmed
+                  ? 0.3
+                  : edgesVisible || highlighted
+                    ? 0.95
+                    : 0.4;
+                const arrow = 10 / k;
+                return (
+                  <g key={edge.id} opacity={opacity}>
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={20 / k}
+                      style={{ pointerEvents: "stroke", cursor: "pointer" }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        pointersRef.current.delete(e.pointerId);
+                        setSelectedEdgeId(edge.id);
+                        setSelectedIds([]);
+                        setSelectedGroupId(null);
+                      }}
+                      onPointerEnter={() => setHoverEdgeId(edge.id)}
+                      onPointerLeave={() =>
+                        setHoverEdgeId((cur) => (cur === edge.id ? null : cur))
+                      }>
+                      <title>{`${from.title} → ${to.title}`}</title>
+                    </path>
+                    {/* soft halo under bright lines so they read over busy cards */}
+                    {(edgesVisible || highlighted) && (
+                      <path d={d} fill="none" stroke="#0369a1" strokeOpacity={0.35}
+                        strokeWidth={(screenW + 3.5) / k} strokeLinecap="round"
+                        style={{ pointerEvents: "none" }} />
+                    )}
+                    <path d={d} fill="none" stroke={stroke}
+                      strokeWidth={screenW / k} strokeLinecap="round"
+                      style={{ pointerEvents: "none" }} />
+                    {/* flowing dashes show direction source → target */}
+                    {(highlighted || edgesVisible) && !focusDimmed && (
+                      <path d={d} fill="none" className="edge-flow"
+                        stroke={highlighted ? "#ffffff" : "#bae6fd"}
+                        strokeOpacity={highlighted ? 0.9 : 0.45}
+                        strokeWidth={(highlighted ? 1.8 : 1.3) / k}
+                        strokeDasharray={`${7 / k} ${7 / k}`}
+                        strokeLinecap="round"
+                        style={{ pointerEvents: "none" }} />
+                    )}
+                    {/* arrowhead at the target port */}
+                    <polygon
+                      points={`${x2},${y2} ${x2 - arrow},${y2 - arrow * 0.55} ${x2 - arrow},${y2 + arrow * 0.55}`}
+                      fill={stroke}
+                      style={{ pointerEvents: "none" }}
+                    />
+                    <circle cx={x1} cy={y1} r={3.6 / k} fill={stroke} style={{ pointerEvents: "none" }} />
+                  </g>
+                );
+              })}
+              {connecting &&
+                (() => {
+                  const node = nodeById.get(connecting.nodeId);
+                  if (!node) return null;
+                  const px = connecting.side === "out" ? node.x + nodeW(node) : node.x;
+                  const py = node.y + portY(node);
+                  const d = connecting.side === "out" ? edgePath(px, py, connecting.x, connecting.y) : edgePath(connecting.x, connecting.y, px, py);
+                  return (
+                    <path d={d} fill="none" stroke="#22d3ee" strokeWidth={2.4 / k}
+                      strokeDasharray={`${7 / k} ${6 / k}`} style={{ pointerEvents: "none" }} />
+                  );
+                })()}
+            </svg>
+
+            {nodes.map((node) => (
+              <NodeCard
+                key={node.id}
+                node={node}
+                selected={selectedIds.includes(node.id)}
+                highlighted={node.id === highlightId}
+                dimmed={edgeFocus.active && !edgeFocus.related.has(node.id)}
+                k={k}
+                renaming={renamingId === node.id}
+                toolbar={nodeToolbar(node)}
+                genJob={genJobs.find((j) => j.id === node.generationJobId) ?? null}
+                inView={
+                  size.w === 0 ||
+                  (node.x * k + viewport.x + nodeW(node) * k > 0 &&
+                    node.x * k + viewport.x < size.w &&
+                    node.y * k + viewport.y + nodeHeight(node) * k > 0 &&
+                    node.y * k + viewport.y < size.h)
+                }
+                nearView={
+                  size.w === 0 ||
+                  (node.x * k + viewport.x + nodeW(node) * k > -900 &&
+                    node.x * k + viewport.x < size.w + 900 &&
+                    node.y * k + viewport.y + nodeHeight(node) * k > -900 &&
+                    node.y * k + viewport.y < size.h + 900)
+                }
+                onPatch={patchNode}
+                onRenameDone={() => setRenamingId(null)}
+                onGenerateShots={generateShots}
+                onFillStoryboard={fillStoryboardForVideo}
+                onRetry={(n) => void handleGenerate(n)}
+                onReshoot={handleReshoot}
+                onOpenVideo={openVideoModal}
+                onOpenImage={openImageModal}
+                onRetryPoster={retryPoster}
+                upstreamClips={edges
+                  .filter((e) => e.to === node.id)
+                  .map((e) => nodeById.get(e.from))
+                  .filter((n): n is CanvasNode => Boolean(n))
+                  .sort((a, b) =>
+                    a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
+                  )}
+                downstreamNodes={
+                  node.type === "config"
+                    ? edges
+                        .filter((e) => e.from === node.id)
+                        .map((e) => nodeById.get(e.to))
+                        .filter((n): n is CanvasNode => Boolean(n))
+                    : []
+                }
+                assembledPrompt={
+                  node.type === "config"
+                    ? assembleConfigPrompt(
+                        node,
+                        edges
+                          .filter((e) => e.to === node.id)
+                          .map((e) => nodeById.get(e.from))
+                          .filter((n): n is CanvasNode => Boolean(n)),
+                        nodes,
+                      ).prompt
+                    : ""
+                }
+                queueAhead={queueAheadByJobId.get(node.generationJobId ?? "") ?? 0}
+                onAddDownstream={openDownstreamMenu}
+                onConfigGenerate={(n) => void handleConfigGenerate(n)}
+                onCancelGenerate={(n) => void handleCancelGenerate(n)}
+              />
+            ))}
+
+            {selectedEdge && selectedEdgeMid && (() => {
+              const fromNode = nodeById.get(selectedEdge.from);
+              const toNode = nodeById.get(selectedEdge.to);
+              if (!fromNode || !toNode) return null;
+              return (
+                <div
+                  className="glass-strong absolute z-20 flex max-w-[420px] items-center gap-1 rounded-full py-1 pl-3 pr-1 shadow-lg"
+                  style={{ left: selectedEdgeMid.x, top: selectedEdgeMid.y, transform: `translate(-50%, -50%) scale(${1 / k})` }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  role="toolbar"
+                  aria-label={`连线：${fromNode.title} 到 ${toNode.title}`}
+                >
+                  <span className="min-w-0 truncate text-xs font-medium text-cyan-100">
+                    {fromNode.title} <span className="text-cyan-300">→</span> {toNode.title}
+                  </span>
+                  <button type="button" aria-label={`定位上游节点：${fromNode.title}`}
+                    onClick={() => locateNode(fromNode)}
+                    className="shrink-0 rounded-full bg-amber-400/15 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-400/25">
+                    定位上游
+                  </button>
+                  <button type="button" aria-label={`定位下游节点：${toNode.title}`}
+                    onClick={() => locateNode(toNode)}
+                    className="shrink-0 rounded-full bg-cyan-400/15 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-400/25">
+                    定位下游
+                  </button>
+                  <button type="button" aria-label="删除这条连线" title="删除连线（Delete）"
+                    onClick={() => {
+                      markDirty();
+                      setEdges((list) => list.filter((edge) => edge.id !== selectedEdge.id));
+                      setSelectedEdgeId(null);
+                      showToast("连线已删除");
+                    }}
+                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-cyan-200 hover:bg-rose-500/20 hover:text-rose-200">
+                    <IconX size={14} />
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+
+          {(nodes.length === 0 || startCardsOpen) && (
+            <div className={`absolute inset-0 z-20 grid place-items-center overflow-y-auto py-20 pl-[68px] pr-3 sm:px-4 sm:py-16 ${nodes.length > 0 ? "bg-black/45 backdrop-blur-[2px]" : ""}`}
+              onClick={(e) => {
+                // Backdrop tap closes the start cards (only when the
+                // canvas has nodes behind them; on an empty canvas
+                // this IS the empty state).
+                if (nodes.length > 0 && e.target === e.currentTarget) setStartCardsOpen(false);
+              }}>
+              <div className="w-full max-w-5xl">
+                <div className="relative text-center">
+                  <p className="text-[15px] text-[#c9c9d1]">
+                    双击画布
+                    <span className="glass-circle mx-3 inline-grid h-9 w-9 translate-y-2.5 place-items-center rounded-full text-cyan-300">
+                      <IconSparkles size={16} />
+                    </span>
+                    创建节点
+                  </p>
+                  {nodes.length > 0 && (
+                    <button type="button" aria-label="关闭起始卡" onClick={() => setStartCardsOpen(false)}
+                      className="glass-circle absolute right-0 top-0 grid h-10 w-10 place-items-center rounded-full text-[#c9c9d1] hover:text-white">
+                      <IconX size={15} />
+                    </button>
+                  )}
+                </div>
+                <div className="mt-10 grid grid-cols-2 gap-3 lg:grid-cols-5">
+                  {[
+                    {
+                      label: "从素材开始",
+                      desc: "上传本地素材，开启创作",
+                      icon: <IconFolder size={26} />,
+                      color: "#38bdf8",
+                      action: () => {
+                        uploadTargetRef.current = null;
+                        mediaInputRef.current?.click();
+                      },
+                    },
+                    {
+                      label: "从模板开始",
+                      desc: "挑选心仪的模板，自由编辑",
+                      icon: <IconTemplate size={26} />,
+                      color: "#a78bfa",
+                      action: () => setTemplatePickerOpen(true),
+                    },
+                    {
+                      label: "从角色开始",
+                      desc: "设计角色形象，展开创作",
+                      icon: <IconCharacter size={26} />,
+                      color: "#fb7185",
+                      action: startFromCharacter,
+                    },
+                    {
+                      label: "从灵感开始",
+                      desc: "和 AI 聊聊，找点创作灵感",
+                      icon: <IconBulb size={26} />,
+                      color: "#22d3ee",
+                      action: () => {
+                        setStartCardsOpen(false);
+                        openAgent({ focus: true });
+                      },
+                    },
+                    {
+                      label: "从短剧开始",
+                      desc: "短剧工作室：大纲→三视图→分镜图→成片",
+                      icon: <IconClapper size={26} />,
+                      color: "#fb7185",
+                      action: openStudio,
+                    },
+                  ].map((card) => (
+                    <button key={card.label} type="button" aria-label={card.label} onClick={card.action}
+                      className={`glass-soft rounded-[28px] border border-white/10 p-5 text-left transition hover:brightness-125 active:scale-[0.99] ${card.label === "从短剧开始" ? "col-span-2 lg:col-span-1" : ""}`}>
+                      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-white/5" style={{ color: card.color }}>
+                        {card.icon}
+                      </span>
+                      <span className="mt-4 block text-[15px] font-semibold">{card.label}</span>
+                      <span className="mt-1 block text-[13px] leading-relaxed text-[var(--dim)]">{card.desc}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-6 text-center text-xs text-[var(--dim)]">
+                  双击或长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 把文件拖进画布，或点右上角 Agent 直接说想法。
+                </p>
+              </div>
+            </div>
+          )}
+
+          {marquee && (
+            <div className="pointer-events-none absolute z-20 rounded-md border border-cyan-300/70 bg-cyan-300/10"
+              style={{
+                left: Math.min(marquee.x1, marquee.x2),
+                top: Math.min(marquee.y1, marquee.y2),
+                width: Math.abs(marquee.x2 - marquee.x1),
+                height: Math.abs(marquee.y2 - marquee.y1),
+              }} />
+          )}
+
+          {dragOver && (
+            <div className="pointer-events-none absolute inset-3 z-40 grid place-items-center rounded-3xl border-2 border-dashed border-cyan-300/70 bg-cyan-300/5">
+              <p className="rounded-full bg-black/70 px-5 py-2.5 text-sm font-medium">松开，把文件放进画布</p>
+            </div>
+          )}
+        </div>
+
+        {/* ---- top-left: back home + project name/menu ---- */}
+        <div className="absolute left-2 top-safe-offset-3 z-30 flex items-start gap-2 sm:left-3">
+          <button
+            type="button"
+            aria-label="返回主页"
+            title="保存当前画布并返回主页"
+            onClick={() => void handleBackHome()}
+            className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-semibold text-cyan-100 transition hover:brightness-125 active:scale-[0.98]"
+          >
+            <IconArrowLeft size={17} />
+            返回主页
+          </button>
+          <div className="relative">
+          <button type="button" aria-label="项目菜单" aria-expanded={projectMenu}
+            onClick={() => {
+              setProjectMenu((cur) => !cur);
+              setRailPanel(null);
+            }}
+            className="glass flex max-w-[54vw] items-center gap-2 rounded-full py-2 pl-3.5 pr-2.5 transition hover:brightness-125 max-md:min-h-11 sm:max-w-[40vw]">
+            <span className="truncate text-sm font-semibold">{title}</span>
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: saveDot }} title={saveLabel} />
+            <span className="shrink-0 text-[var(--dim)]">
+              <IconMenu size={15} />
+            </span>
+          </button>
+
+          {projectMenu && (
+            <div className="glass-strong glass-pop mt-2 max-h-[72dvh] w-72 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[28px] p-2" role="menu" aria-label="项目菜单">
+              <label className="block px-2.5 pb-1 pt-1.5">
+                <span className="mb-1 block text-[11px] text-[var(--dim)]">项目名</span>
+                <input aria-label="项目名" value={title} {...FIELDS.saveCanvas.title}
+                  onChange={(e) => {
+                    markDirty();
+                    setTitle(e.target.value);
+                  }}
+                  className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none focus:border-cyan-300/40" />
+              </label>
+              <div className="relative px-2.5 pb-1 pt-1">
+                <span className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-[var(--dim)]">
+                  <IconSearch size={14} />
+                </span>
+                <input aria-label="搜索节点" value={searchQuery} placeholder="搜索节点，定位高亮…"
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full rounded-full border border-white/10 bg-black/40 py-2 pl-8 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40" />
+              </div>
+              {searchQuery.trim() &&
+                (searchResults.length === 0 ? (
+                  <p className="px-4 py-2 text-sm text-[var(--dim)]">没有匹配的节点</p>
+                ) : (
+                  searchResults.map((node) => (
+                    <button key={node.id} type="button" aria-label={`定位节点：${node.title}`}
+                      onClick={() => {
+                        locateNode(node);
+                        setProjectMenu(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                      <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: TYPE_META[node.type].color }} />
+                      <span className="min-w-0 flex-1 truncate">{node.title}</span>
+                      <span className="text-xs text-[var(--dim)]">{TYPE_META[node.type].label}</span>
+                    </button>
+                  ))
+                ))}
+              <div className="my-1.5 h-px bg-white/5" />
+              <MenuItem icon={<IconArrowLeft size={15} />} label="返回主页" hint="保存并回主页"
+                onClick={() => { setProjectMenu(false); void handleBackHome(); }} />
+              <MenuItem icon={<IconFit size={15} />} label="适应全部节点" hint="看全貌"
+                onClick={() => { fitAll(nodes); setProjectMenu(false); }} />
+              <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="工位排版"
+                onClick={() => { autoLayout(); setProjectMenu(false); }} />
+              <MenuItem icon={<IconTemplate size={15} />} label="打开起始卡" hint="素材/模板/角色/灵感/短剧"
+                onClick={() => { setStartCardsOpen(true); setProjectMenu(false); }} />
+              <MenuItem icon={<IconBot size={15} />} label="打开 Agent 创作面板" hint="技能/自动生成"
+                onClick={() => openAgent({ focus: true })} />
+              <MenuItem icon={<IconClapper size={15} />} label="打开短剧工作室" hint="大纲/三视图/分镜图/拼集"
+                onClick={openStudio} />
+              <MenuItem icon={<IconDownload size={15} />} label="导出 JSON"
+                onClick={() => { exportJson(); setProjectMenu(false); }} />
+              <MenuItem icon={<IconUpload size={15} />} label="导入 JSON"
+                onClick={() => fileInputRef.current?.click()} />
+              <MenuItem icon={<IconEraser size={15} />} label="清空画布" danger
+                onClick={() => { setConfirmClear(true); setProjectMenu(false); }} />
+              <div className="my-1.5 h-px bg-white/5" />
+              <button type="button" aria-label="保存状态"
+                onClick={() => { if (saveState === "error") void doSave(); }}
+                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-[var(--dim)] hover:bg-white/5">
+                <span className="h-2 w-2 rounded-full" style={{ background: saveDot }} />
+                {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
+              </button>
+              <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
+                双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单 · 拖文件进画布建节点 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
+              </p>
+            </div>
+          )}
+          </div>
+        </div>
+
+        {/* ---- left rail ---- */}
+        <nav aria-label="画布工具栏"
+          className="glass no-scrollbar absolute left-2 top-1/2 z-30 flex max-h-[calc(100dvh-10rem)] -translate-y-1/2 flex-col gap-0.5 overflow-y-auto rounded-[22px] p-1.5 sm:left-3 sm:max-h-[94dvh]">
+          {railBtn("添加文本节点", <IconText size={18} />, () => addNode("text"))}
+          {railBtn("添加图片节点", <IconImage size={18} />, () => addNode("image"))}
+          {railBtn("添加视频节点", <IconVideo size={18} />, () => addNode("video"))}
+          {railBtn("添加音频节点", <IconAudio size={18} />, () => addNode("audio"))}
+          {railBtn("添加脚本节点", <IconScript size={18} />, () => addNode("script"))}
+          {railBtn("添加视频合成节点", <IconCompose size={18} />, () => addNode("compose"))}
+          {railBtn("添加生成配置节点", <IconSliders size={18} />, () => addNode("config"))}
+          <span className="mx-2 my-1 h-px bg-white/8" />
+          {railBtn("从角色开始", <IconCharacter size={18} />, startFromCharacter)}
+          {railBtn("技能", <IconWand size={18} />, () => openAgent({ openSkills: true }), agentOpen)}
+          {railPanelBtn("library", "节点库", <IconListManage size={18} />)}
+          {railPanelBtn("assets", "资产", <IconAsset size={18} />)}
+          {railPanelBtn("workflow", "工作流", <IconWorkflow size={18} />)}
+          <span className="mx-2 my-1 h-px bg-white/8" />
+          {railPanelBtn("files", "文件夹", <IconFolder size={18} />)}
+          {railPanelBtn("history", "生成历史", <IconHistory size={18} />)}
+          {railBtn("上传文件建节点", <IconUpload size={18} />, () => {
+            uploadTargetRef.current = null;
+            mediaInputRef.current?.click();
+          })}
+        </nav>
+
+        {/* ---- rail flyout panel ---- */}
+        {railPanel && (
+          <aside aria-label={railPanel === "library" ? "节点库面板" : `${railPanel} 面板`}
+            className={`glass-strong glass-pop absolute left-[62px] top-1/2 z-30 max-h-[82dvh] -translate-y-1/2 overflow-y-auto rounded-[28px] p-2 sm:left-[70px] ${
+              railPanel === "library" ? "w-[min(348px,calc(100vw-76px))]" : "w-60 max-w-[calc(100vw-76px)]"
+            }`}>
+            {railPanel === "library" && (
+              <>
+                <div className="flex items-center gap-2 px-2.5 pb-1 pt-1.5">
+                  <p className="flex-1 text-sm font-semibold">
+                    画布元素 {nodes.length}
+                    <span className="ml-2 text-[11px] font-normal text-[var(--dim)]">
+                      点卡片定位 · 勾选后可批量加入对话
+                    </span>
+                  </p>
+                  <button type="button" aria-label="关闭节点库" onClick={() => setRailPanel(null)}
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
+                    <IconX size={15} />
+                  </button>
+                </div>
+                <div className="relative px-1.5 pb-2">
+                  <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-[calc(50%+4px)] text-[var(--dim)]">
+                    <IconSearch size={14} />
+                  </span>
+                  <input
+                    aria-label="搜索节点"
+                    value={libraryQuery}
+                    placeholder="搜索节点（按节点名 / 提示词）"
+                    onChange={(e) => {
+                      setLibraryQuery(e.target.value);
+                      setLibraryLimit(60);
+                    }}
+                    className="w-full rounded-full border border-white/10 bg-black/40 py-2 pl-8 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1 px-1.5 pb-2" role="group" aria-label="节点类型筛选">
+                  {(
+                    [
+                      { value: "all", label: "全部" },
+                      ...TYPE_ORDER.map((t) => ({ value: t, label: TYPE_META[t].label })),
+                    ] as Array<{ value: "all" | NodeType; label: string }>
+                  ).map((item) => {
+                    const count =
+                      item.value === "all" ? nodes.length : nodes.filter((n) => n.type === item.value).length;
+                    const active = libraryType === item.value;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        aria-label={`筛选${item.label}节点`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setLibraryType(item.value);
+                          setLibraryLimit(60);
+                        }}
+                        className={`rounded-full px-2.5 py-1.5 text-xs transition ${
+                          active ? "bg-white font-semibold text-black" : "bg-white/5 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        {item.label} {count}
+                      </button>
+                    );
+                  })}
+                </div>
+                {libraryNodes.length === 0 ? (
+                  <p className="px-2.5 py-3 text-sm leading-relaxed text-[var(--dim)]">
+                    {nodes.length === 0
+                      ? "画布上还没有节点，建好后会出现在这里。"
+                      : "没有匹配的节点，换个关键词或类型看看。"}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 px-1.5 pb-1.5">
+                    {libraryNodes.slice(0, libraryLimit).map((node) => {
+                      const meta = TYPE_META[node.type];
+                      const Icon = meta.icon;
+                      const checked = libraryChecked.includes(node.id);
+                      const thumb =
+                        node.type === "image"
+                          ? node.thumbUrl || node.mediaUrl
+                          : node.type === "video" || node.type === "compose"
+                            ? node.posterUrl
+                            : "";
+                      const statusDot =
+                        node.status === "generating"
+                          ? { color: "#22d3ee", label: "生成中" }
+                          : node.status === "failed"
+                            ? { color: "#fb7185", label: "失败" }
+                            : node.review === "pending"
+                              ? { color: "#fbbf24", label: "待确认" }
+                              : node.review === "confirmed"
+                                ? { color: "#34d399", label: "已确认" }
+                                : node.review === "discarded"
+                                  ? { color: "#fb7185", label: "已弃用" }
+                                  : node.status === "done"
+                                    ? { color: "#34d399", label: "已完成" }
+                                    : { color: "#9a9aa5", label: "草稿" };
+                      return (
+                        <div
+                          key={node.id}
+                          className={`relative overflow-hidden rounded-2xl border bg-black/30 ${
+                            checked ? "border-cyan-300/70" : "border-white/8"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            aria-label={`定位节点 ${node.title}`}
+                            onClick={() => {
+                              locateNode(node);
+                              if (size.w <= 768) setRailPanel(null);
+                            }}
+                            className="block w-full text-left"
+                          >
+                            <span className="relative block aspect-[4/3] w-full overflow-hidden bg-white/4">
+                              {thumb && !thumb.startsWith("blob:") ? (
+                                <img src={thumb} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                              ) : (
+                                <span className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center" style={{ color: meta.color }}>
+                                  <Icon size={24} />
+                                  {node.content.trim() && (
+                                    <span className="line-clamp-2 text-[10px] leading-snug text-[var(--dim)]">
+                                      {node.content.trim()}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                              <span
+                                className="absolute left-1.5 top-1.5 rounded-full px-1.5 py-px text-[10px] font-medium text-black"
+                                style={{ background: meta.color }}
+                              >
+                                {meta.label}
+                              </span>
+                            </span>
+                            <span className="flex items-center gap-1.5 px-2 py-1.5">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${node.status === "generating" ? "status-blink" : ""}`}
+                                style={{ background: statusDot.color }}
+                                title={statusDot.label}
+                              />
+                              <span className="min-w-0 flex-1 truncate text-xs">{node.title}</span>
+                              <span className="shrink-0 text-[10px] text-[var(--dim)]">{statusDot.label}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${checked ? "取消勾选" : "勾选"}节点 ${node.title}`}
+                            aria-pressed={checked}
+                            onClick={() =>
+                              setLibraryChecked((cur) =>
+                                checked ? cur.filter((id) => id !== node.id) : [...cur, node.id],
+                              )
+                            }
+                            className={`absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md border text-[11px] ${
+                              checked
+                                ? "border-cyan-300 bg-cyan-300 text-black"
+                                : "border-white/30 bg-black/55 text-transparent hover:text-white/70"
+                            }`}
+                          >
+                            <IconCheck size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {libraryNodes.length > libraryLimit && (
+                  <button
+                    type="button"
+                    aria-label={`加载更多节点（还剩 ${libraryNodes.length - libraryLimit} 个）`}
+                    onClick={() => setLibraryLimit((cur) => cur + 60)}
+                    className="mx-1.5 mb-1.5 w-[calc(100%-12px)] rounded-full border border-white/10 py-2 text-sm hover:bg-white/5"
+                  >
+                    加载更多（已显示 {libraryLimit} / {libraryNodes.length}）
+                  </button>
+                )}
+                {libraryChecked.length > 0 && (
+                  <div className="sticky bottom-0 flex items-center gap-2 rounded-2xl bg-[#141824]/95 px-2.5 py-2 backdrop-blur">
+                    <span className="flex-1 text-xs text-[var(--dim)]">已选 {libraryChecked.length} 个</span>
+                    <button
+                      type="button"
+                      aria-label="清空节点库勾选"
+                      onClick={() => setLibraryChecked([])}
+                      className="rounded-full border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5"
+                    >
+                      清空
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`把勾选的 ${libraryChecked.length} 个节点加入对话`}
+                      onClick={() => {
+                        joinChat(libraryChecked);
+                        setLibraryChecked([]);
+                      }}
+                      className="flex items-center gap-1.5 rounded-full bg-cyan-300 px-3.5 py-1.5 text-xs font-semibold text-[#04121d] hover:brightness-110"
+                    >
+                      <IconChat size={13} /> 加入对话
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+            {railPanel === "files" && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">文件夹 · 项目文件</p>
+                <MenuItem icon={<IconTemplate size={15} />} label="打开起始卡" hint="素材/模板/角色/灵感/短剧"
+                  onClick={() => { setStartCardsOpen(true); setRailPanel(null); }} />
+                <MenuItem icon={<IconDownload size={15} />} label="导出 JSON"
+                  onClick={() => { exportJson(); setRailPanel(null); }} />
+                <MenuItem icon={<IconUpload size={15} />} label="导入 JSON"
+                  onClick={() => fileInputRef.current?.click()} />
+                <MenuItem icon={<IconFit size={15} />} label="适应全部节点"
+                  onClick={() => { fitAll(nodes); setRailPanel(null); }} />
+                <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="工位排版"
+                  onClick={() => { autoLayout(); setRailPanel(null); }} />
+                <div className="my-1.5 h-px bg-white/5" />
+                <MenuItem icon={<IconEraser size={15} />} label="清空画布" danger
+                  onClick={() => { setConfirmClear(true); setRailPanel(null); }} />
+                <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
+                  {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线，改动自动保存。
+                </p>
+              </>
+            )}
+            {railPanel === "workflow" && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">我的工作流（点击插入画布）</p>
+                {templates.length === 0 ? (
+                  <p className="px-2.5 py-2 text-sm leading-relaxed text-[var(--dim)]">
+                    还没有保存的工作流。框选几个节点 Ctrl+G 打组，右键组选「存为工作流」，下次一键插入。
+                  </p>
+                ) : (
+                  templates.map((template) => (
+                    <div key={template.id} className="flex items-center gap-1 rounded-xl px-1 py-0.5 hover:bg-white/5">
+                      <button type="button" aria-label={`插入工作流 ${template.title}`}
+                        onClick={() => insertTemplate(template)}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 px-1.5 py-2 text-left text-sm">
+                        <span className="text-cyan-300">
+                          <IconWorkflow size={15} />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{template.title}</span>
+                        <span className="shrink-0 text-[11px] text-[var(--dim)]">{template.nodes.length} 节点</span>
+                      </button>
+                      <button type="button" aria-label={`删除工作流 ${template.title}`}
+                        onClick={() => {
+                          markDirty();
+                          setTemplates((list) => list.filter((t) => t.id !== template.id));
+                        }}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:text-rose-300">
+                        <IconTrash size={14} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+            {railPanel === "assets" && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">资产（有媒体的节点与标记资产）</p>
+                {assetNodes.length === 0 ? (
+                  <p className="px-2.5 py-2 text-sm leading-relaxed text-[var(--dim)]">还没有资产。生成或上传媒体后会出现在这里；右键节点可「创建资产」。</p>
+                ) : (
+                  assetNodes.map((node) => (
+                    <button key={node.id} type="button" aria-label={`定位资产 ${node.title}`}
+                      onClick={() => {
+                        locateNode(node);
+                        setRailPanel(null);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                      {node.type === "image" && node.mediaUrl ? (
+                        <img src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
+                      ) : (
+                        <span className="grid h-9 w-12 shrink-0 place-items-center rounded-md bg-white/5" style={{ color: TYPE_META[node.type].color }}>
+                          {(() => {
+                            const Icon = TYPE_META[node.type].icon;
+                            return <Icon size={16} />;
+                          })()}
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1 truncate">{node.title}</span>
+                      <span className="shrink-0 text-[11px] text-[var(--dim)]">{TYPE_META[node.type].label}</span>
+                    </button>
+                  ))
+                )}
+              </>
+            )}
+            {railPanel === "history" && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">生成历史（点一条用原提示词新建节点并立即生成）</p>
+                {history.length === 0 ? (
+                  <p className="px-2.5 py-2 text-sm leading-relaxed text-[var(--dim)]">还没有生成记录。选中节点在底部点「立即生成」后会出现在这里。</p>
+                ) : (
+                  history.map((item) => (
+                    <button key={item.id} type="button" aria-label={`用历史提示词立即生成 ${item.title}`}
+                      onClick={() => {
+                        const node = addNode(item.type, undefined, { title: item.title, content: item.prompt });
+                        if (item.type === "compose") {
+                          showToast("已建视频合成节点，把视频 / 音频连到它左侧再点「合成」");
+                        } else {
+                          void handleGenerate(node);
+                        }
+                      }}
+                      className="w-full rounded-xl px-2.5 py-2 text-left hover:bg-white/5">
+                      <span className="flex items-center gap-2 text-sm">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: TYPE_META[item.type].color }} />
+                        <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                        <span className="shrink-0 text-[11px] text-[var(--dim)]">
+                          {new Date(item.at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        </span>
+                      </span>
+                      {item.prompt && <span className="mt-0.5 line-clamp-2 block pl-4 text-xs text-[var(--dim)]">{item.prompt}</span>}
+                    </button>
+                  ))
+                )}
+              </>
+            )}
+          </aside>
+        )}
+
+        {/* ---- multi-select batch generation ---- */}
+        {selectedIds.length > 1 && (
+          <div className="glass absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto"
+            role="toolbar" aria-label="批量操作">
+            <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
+              已选 {selectedIds.length} 个节点
+            </span>
+            <button type="button" aria-label={`全部生成选中的 ${selectedIds.length} 个节点`}
+              onClick={() =>
+                void batchGenerate(nodes.filter((n) => selectedIds.includes(n.id)))
+              }
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]">
+              <IconSparkles size={15} /> 全部生成
+            </button>
+            <button type="button" aria-label={`把选中的 ${selectedIds.length} 个节点加入对话`}
+              onClick={() => joinChat(selectedIds)}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-cyan-400/15 px-3.5 py-2 text-[13px] font-medium text-cyan-200 transition hover:bg-cyan-400/25">
+              <IconChat size={15} /> 加入对话
+            </button>
+            <button type="button" aria-label="把选中的节点打组" onClick={groupSelected}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
+              <IconGroup size={15} /> 打组
+            </button>
+            <button type="button" aria-label="删除选中的节点" onClick={() => deleteNodes(selectedIds)}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-rose-500/20 hover:text-rose-200">
+              <IconTrash size={15} /> 删除
+            </button>
+          </div>
+        )}
+
+        {/* ---- bottom quick entries (hidden while generator is open) ---- */}
+        {!selectedNode && selectedIds.length <= 1 && (
+          <div className="glass no-scrollbar absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center"
+            role="toolbar" aria-label="快捷入口">
+            {[
+              { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
+              { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
+              { label: "首帧图生视频", icon: <IconFilm size={15} />, action: quickFirstFrame },
+              { label: "批量生成视频", icon: <IconVideo size={15} />, action: batchVideos },
+            ].map((item) => (
+              <button key={item.label} type="button" aria-label={item.label} onClick={item.action}
+                className="flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white sm:min-h-0">
+                <span className="text-cyan-300">{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* ---- bottom-right: minimap + zoom ---- */}
+        <div className={`absolute bottom-safe-offset-3 right-3 z-20 flex-col items-end gap-2 max-md:bottom-safe-offset-20 max-md:right-2 ${selectedNode ? "hidden sm:flex" : "flex"}`}>
+          <div className="hidden sm:block">
+          <Minimap
+            nodes={nodes}
+            viewport={viewport}
+            wrapSize={size}
+            onJump={(worldX, worldY) =>
+              setViewport((vp) => ({ ...vp, x: size.w / 2 - worldX * vp.k, y: size.h / 2 - worldY * vp.k }))
+            }
+          />
+          </div>
+          <div className="glass flex items-center gap-0.5 rounded-full px-1.5 py-1">
+            <button type="button" aria-label="撤销" title="撤销（Ctrl+Z）"
+              disabled={undoCount === 0}
+              onClick={undo}
+              className="grid h-11 w-11 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
+              <IconUndo size={15} />
+            </button>
+            <button type="button" aria-label="重做" title="重做（Ctrl+Shift+Z）"
+              disabled={redoCount === 0}
+              onClick={redo}
+              className="grid h-11 w-11 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
+              <IconRedo size={15} />
+            </button>
+            <span className="mx-0.5 h-5 w-px bg-white/10" />
+            <button type="button" aria-label="缩小画布" title="缩小"
+              onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / 1.25)}
+              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              <IconMinus size={15} />
+            </button>
+            <button type="button" aria-label="重置缩放为 100%" title="重置为 100%"
+              onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / k)}
+              className="min-h-11 w-12 text-center font-mono text-xs text-[var(--dim)] hover:text-[var(--text)] sm:min-h-8">
+              {Math.round(k * 100)}%
+            </button>
+            <button type="button" aria-label="放大画布" title="放大"
+              onClick={() => zoomAt(size.w / 2, size.h / 2, 1.25)}
+              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              <IconPlus size={15} />
+            </button>
+            <span className="mx-0.5 h-5 w-px bg-white/10" />
+            <button type="button" aria-label="适应全部节点" title="适应全部节点"
+              onClick={() => fitAll(nodes)}
+              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              <IconFit size={15} />
+            </button>
+            <button type="button" aria-label="一键整理画布" title="一键整理画布"
+              onClick={autoLayout}
+              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              <IconLayout size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* ---- generator panel (生成配置 node carries its own card controls) ---- */}
+        {selectedNode && selectedNode.type !== "config" && (
+          <GeneratorPanel
+            node={selectedNode}
+            allNodes={nodes}
+            upstream={selectedUpstream}
+            collapsed={generatorCollapsed}
+            textareaRef={promptRef}
+            onToggleCollapse={() => setGeneratorCollapsed((cur) => !cur)}
+            onClose={() => setSelectedIds([])}
+            onPatch={patchNode}
+            onGenerate={(n) => void handleGenerate(n)}
+            onUpload={(node) => {
+              uploadTargetRef.current = node.id;
+              mediaInputRef.current?.click();
+            }}
+            showToast={showToast}
+          />
+        )}
+
+        {/* ---- double-click free generation menu ---- */}
+        {createMenu && (
+          <div className="glass-strong glass-pop-center absolute z-40 w-64 rounded-[28px] p-2"
+            style={{ left: createMenu.x, top: createMenu.y }} role="menu" aria-label="自由生成菜单">
+            <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">在这里自由生成</p>
+            {[
+              { label: "文生图", desc: "图片节点 + 底部生成器", type: "image" as NodeType, icon: <IconImage size={16} /> },
+              { label: "文生视频", desc: "视频节点 + 底部生成器", type: "video" as NodeType, icon: <IconVideo size={16} /> },
+              { label: "故事脚本", desc: "分镜表脚本节点", type: "script" as NodeType, icon: <IconScript size={16} /> },
+              { label: "文本", desc: "提示词 / 台词文本", type: "text" as NodeType, icon: <IconText size={16} /> },
+              { label: "音频", desc: "配音 / BGM", type: "audio" as NodeType, icon: <IconAudio size={16} /> },
+              { label: "视频合成", desc: "连入片段拼成片", type: "compose" as NodeType, icon: <IconCompose size={16} /> },
+              { label: "生成配置", desc: "上游输入汇总，开始生成到下游", type: "config" as NodeType, icon: <IconSliders size={16} /> },
+            ].map((item) => (
+              <button key={item.label} type="button" role="menuitem" aria-label={`新建${item.label}`}
+                onClick={() => {
+                  addNode(item.type, { x: createMenu.worldX - 160, y: createMenu.worldY - TITLE_H });
+                  requestAnimationFrame(() => promptRef.current?.focus());
+                }}
+                className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 max-md:min-h-12">
+                <span style={{ color: TYPE_META[item.type].color }}>{item.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-sm">{item.label}</span>
+                  <span className="block text-xs text-[var(--dim)]">{item.desc}</span>
+                </span>
+              </button>
+            ))}
+            <div className="my-1.5 h-px bg-white/5" />
+            <MenuItem icon={<IconUpload size={15} />} label="上传文件" hint="图片/视频/音频"
+              onClick={() => {
+                uploadTargetRef.current = null;
+                setCreateMenu(null);
+                mediaInputRef.current?.click();
+              }} />
+          </div>
+        )}
+
+        {/* ---- add downstream/upstream node menu ---- */}
+        {downstreamMenu && (
+          <div
+            className="glass-strong glass-pop-center absolute z-40 w-56 rounded-[28px] p-2"
+            style={{ left: downstreamMenu.x, top: downstreamMenu.y }}
+            role="menu"
+            aria-label={downstreamMenu.side === "out" ? "添加下游节点" : "添加上游节点"}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <p className="px-3 pb-1 pt-2 text-[13px] text-[var(--dim)]">
+              {downstreamMenu.side === "out" ? "添加下游节点" : "添加上游节点"}
+            </p>
+            {(
+              [
+                { type: "video" as NodeType, icon: <IconVideo size={20} /> },
+                { type: "image" as NodeType, icon: <IconImage size={20} /> },
+                { type: "audio" as NodeType, icon: <IconAudio size={20} /> },
+                { type: "text" as NodeType, icon: <IconText size={20} /> },
+                { type: "script" as NodeType, icon: <IconScript size={20} /> },
+                { type: "config" as NodeType, icon: <IconSliders size={20} /> },
+                { type: "compose" as NodeType, icon: <IconCompose size={20} /> },
+              ]
+            ).map((item) => (
+              <button
+                key={item.type}
+                type="button"
+                role="menuitem"
+                aria-label={`添加${TYPE_META[item.type].label}节点并连线`}
+                onClick={() => createLinkedNode(item.type)}
+                className="flex min-h-12 w-full items-center gap-3 rounded-2xl px-3 text-left text-base text-white transition hover:bg-white/8 active:bg-white/12"
+              >
+                <span style={{ color: TYPE_META[item.type].color }}>{item.icon}</span>
+                {TYPE_META[item.type].label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* ---- context menu ---- */}
+        {contextMenu && (
+          <div className="glass-strong glass-pop-center absolute z-40 max-h-[70dvh] w-60 overflow-y-auto rounded-[28px] p-2"
+            style={{ left: contextMenu.x, top: contextMenu.y }} role="menu" aria-label="节点菜单">
+            {contextMenu.kind === "blank" && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">添加节点</p>
+                {TYPE_ORDER.map((type) => {
+                  const meta = TYPE_META[type];
+                  const Icon = meta.icon;
+                  return (
+                    <button key={type} type="button" role="menuitem" aria-label={`添加${meta.label}节点`}
+                      onClick={() => addNode(type, { x: contextMenu.worldX - 160, y: contextMenu.worldY - TITLE_H })}
+                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                      <span style={{ color: meta.color }}>
+                        <Icon size={16} />
+                      </span>
+                      {meta.label}节点
+                    </button>
+                  );
+                })}
+              </>
+            )}
+            {contextMenu.kind === "node" && contextNode && (
+              <>
+                {(contextNode.type === "video" || contextNode.type === "compose") && contextNode.mediaUrl && (
+                  <MenuItem icon={<IconPlay size={15} />} label="放大播放" hint="双击画面"
+                    onClick={() => { setContextMenu(null); openVideoModal(contextNode); }} />
+                )}
+                {(contextNode.type === "video" || contextNode.type === "compose") && (
+                  <MenuItem icon={<IconFilm size={15} />} label="加入待发布" hint="选平台全自动发布"
+                    onClick={() => addToPublish(contextNode.id)} />
+                )}
+                {contextNode.type === "image" && contextNode.mediaUrl && (
+                  <MenuItem icon={<IconExpand size={15} />} label="放大看图" hint="点画面"
+                    onClick={() => { setContextMenu(null); openImageModal(contextNode); }} />
+                )}
+                <MenuItem
+                  icon={<IconSparkles size={15} />}
+                  label={
+                    contextNode.status === "generating"
+                      ? "生成中…"
+                      : contextNode.type === "config"
+                        ? "开始生成"
+                        : contextNode.status === "failed"
+                          ? "重试生成"
+                          : "立即生成"
+                  }
+                  onClick={() => {
+                    setContextMenu(null);
+                    void handleGenerate(contextNode);
+                  }}
+                />
+                <MenuItem
+                  icon={<IconChat size={15} />}
+                  label={
+                    selectedIds.length > 1 && selectedIds.includes(contextNode.id)
+                      ? `加入对话（${selectedIds.length} 个节点）`
+                      : "加入对话"
+                  }
+                  hint="带进 Agent"
+                  onClick={() =>
+                    joinChat(
+                      selectedIds.length > 1 && selectedIds.includes(contextNode.id)
+                        ? selectedIds
+                        : [contextNode.id],
+                    )
+                  }
+                />
+                <MenuItem icon={<IconLink size={15} />} label={`找上游（${neighborsOf(contextNode.id, "up").length} 个）`} hint="沿连线定位来源"
+                  onClick={() => { setContextMenu(null); findNeighbors(contextNode, "up"); }} />
+                <MenuItem icon={<IconLink size={15} />} label={`找下游（${neighborsOf(contextNode.id, "down").length} 个）`} hint="沿连线定位去向"
+                  onClick={() => { setContextMenu(null); findNeighbors(contextNode, "down"); }} />
+                <MenuItem icon={<IconCopy size={15} />} label="复制" hint="Ctrl+D"
+                  onClick={() => { duplicateNodes([contextNode.id]); setContextMenu(null); }} />
+                <MenuItem icon={<IconPencil size={15} />} label="改名"
+                  onClick={() => { setRenamingId(contextNode.id); setContextMenu(null); }} />
+                <MenuItem icon={<IconAsset size={15} />} label={contextNode.asset ? "取消资产标记" : "创建资产"}
+                  onClick={() => {
+                    patchNode(contextNode.id, { asset: !contextNode.asset });
+                    setContextMenu(null);
+                    showToast(contextNode.asset ? "已取消资产标记" : "已加入资产，在左侧资产栏查看");
+                  }} />
+                {contextNode.mediaUrl && (
+                  <a role="menuitem" aria-label="下载媒体" href={contextNode.mediaUrl} download target="_blank" rel="noreferrer"
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-white/5"
+                    onClick={() => setContextMenu(null)}>
+                    <span className="text-[var(--dim)]"><IconDownload size={15} /></span>
+                    下载媒体
+                  </a>
+                )}
+                <MenuItem icon={<IconWorkflow size={15} />} label="存为工作流"
+                  onClick={() => saveAsWorkflow(selectedIds.length > 1 ? selectedIds : [contextNode.id], `${contextNode.title} 工作流`)} />
+                <div className="my-1.5 h-px bg-white/5" />
+                <MenuItem icon={<IconTrash size={15} />} label="删除" hint="Delete" danger
+                  onClick={() => { deleteNodes([contextNode.id]); setContextMenu(null); }} />
+              </>
+            )}
+            {contextMenu.kind === "group" && contextGroup && (
+              <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">{contextGroup.title}</p>
+                <MenuItem icon={<IconSparkles size={15} />} label="整组生成" hint="未生成的节点"
+                  onClick={() => { groupGenerate(contextGroup); setContextMenu(null); }} />
+                <MenuItem icon={<IconCheck size={15} />} label="整组确认" hint="待确认→已确认"
+                  onClick={() => { groupConfirm(contextGroup); setContextMenu(null); }} />
+                <MenuItem icon={<IconWorkflow size={15} />} label="存为工作流"
+                  onClick={() =>
+                    saveAsWorkflow(nodes.filter((n) => n.groupId === contextGroup.id).map((n) => n.id), contextGroup.title)
+                  } />
+                <MenuItem icon={<IconGroup size={15} />} label="解组" hint="Ctrl+Shift+G"
+                  onClick={() => ungroup(contextGroup.id)} />
+                <div className="my-1.5 h-px bg-white/5" />
+                <MenuItem icon={<IconTrash size={15} />} label="删除组内节点" danger
+                  onClick={() => {
+                    deleteNodes(nodes.filter((n) => n.groupId === contextGroup.id).map((n) => n.id));
+                    ungroup(contextGroup.id);
+                  }} />
+              </>
+            )}
+          </div>
+        )}
+
+        {/* ---- top-right: 短剧工作室 + Agent entries, review filter ---- */}
+        {!agentOpen && !studioOpen && (
+          <div className="absolute right-2 top-safe-offset-16 z-30 flex max-w-[calc(100vw-16px)] flex-col items-end gap-2 sm:right-3 sm:top-safe-offset-3">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button type="button" aria-label="打开短剧工作室" title="短剧工作室：剧本→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线"
+                onClick={openStudio}
+                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
+                <span className="text-rose-300">
+                  <IconClapper size={17} />
+                </span>
+                短剧<span className="max-md:hidden">工作室</span>
+              </button>
+              <button type="button" aria-label="打开 Agent 创作面板" title="和 Agent 一起创作：技能、@主体、自动建节点生成"
+                onClick={() => openAgent({ focus: true })}
+                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-cyan-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
+                <span className="relative text-cyan-300">
+                  <IconBot size={17} />
+                  {agentActive && <span className="status-blink absolute -right-1 -top-1 h-2 w-2 rounded-full bg-cyan-300" />}
+                </span>
+                Agent
+                {agentActive && <span className="text-xs text-cyan-300">运行中…</span>}
+              </button>
+              <button type="button"
+                aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
+                title="待发布：选平台、生成文案、全自动发布到抖音/快手/小红书/视频号/微博"
+                onClick={() => setPublishOpen(true)}
+                className="flex min-h-11 items-center gap-1.5 rounded-full bg-rose-400 py-2 pl-3 pr-3.5 text-sm font-semibold text-black shadow-[0_10px_28px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98]">
+                <IconFilm size={16} />
+                待发布
+                <span className="rounded-full bg-black px-1.5 py-0.5 text-[11px] font-bold leading-none text-rose-200">
+                  {publishQueue.filter((it) => it.status !== "published").length}
+                </span>
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-2" role="toolbar" aria-label="画布工具">
+              <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布（只动位置，可撤销）"
+                onClick={autoLayout}
+                className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 py-2 pl-3 pr-3.5 text-sm font-semibold text-[#04121d] shadow-[0_10px_28px_rgba(34,211,238,0.35)] transition hover:brightness-110 active:scale-[0.98]">
+                <IconLayout size={16} />
+                一键整理
+              </button>
+              <button type="button" aria-label={edgesVisible ? "淡化连接线" : "高亮显示连接线"}
+                aria-pressed={edgesVisible}
+                title={edgesVisible ? "连接线高亮中，点一下淡化" : "连接线已淡化，点一下高亮显示"}
+                onClick={() => setEdgesVisible((cur) => !cur)}
+                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
+                  edgesVisible ? "text-cyan-100" : "text-[var(--dim)]"
+                }`}>
+                <span className={edgesVisible ? "text-cyan-300" : ""}>
+                  <IconLink size={16} />
+                </span>
+                连线{edges.length > 0 ? ` ${edges.length}` : ""}
+                <span className={`text-[11px] ${edgesVisible ? "text-cyan-300" : "text-[var(--dim)]"}`}>
+                  {edgesVisible ? "开" : "关"}
+                </span>
+              </button>
+              <button type="button" aria-label="查看视频额度使用情况" title="视频额度使用可视化（按画布真实生成记录统计）"
+                onClick={() => {
+                  setUsageOpen(true);
+                  void fetchUsage();
+                }}
+                className="glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-[var(--text)] transition hover:brightness-125 active:scale-[0.98]">
+                <span
+                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${usage?.status === "blocked" ? "status-blink" : ""}`}
+                  style={{
+                    background:
+                      usage?.status === "blocked"
+                        ? "#fb7185"
+                        : usage?.status === "warn"
+                          ? "#fbbf24"
+                          : usage
+                            ? "#34d399"
+                            : "#9aa7bd",
+                  }}
+                  aria-hidden="true"
+                />
+                <IconGauge size={16} />
+                额度
+                {usage && (
+                  <span className="text-xs text-[var(--dim)] max-[430px]:hidden">
+                    7天 {usage.video.success7d} 条
+                  </span>
+                )}
+              </button>
+            </div>
+            {nodes.some((n) => n.review !== "none") && (
+              <div className="glass flex items-center gap-0.5 rounded-full p-1"
+                role="group" aria-label="节点状态筛选">
+                {(
+                  [
+                    { value: "all", label: "全部" },
+                    { value: "pending", label: "待确认" },
+                    { value: "confirmed", label: "已确认" },
+                  ] as Array<{ value: "all" | "pending" | "confirmed"; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-label={
+                      item.value === "all"
+                        ? "显示全部节点（取消选中，恢复画布亮度）"
+                        : `打开${item.label}清单（${nodes.filter((n) => n.review === item.value).length} 个）`
+                    }
+                    aria-pressed={
+                      item.value === "all"
+                        ? reviewListOpen === null
+                        : reviewListOpen === item.value
+                    }
+                    onClick={() => {
+                      if (item.value === "all") {
+                        // Recovery hatch: full brightness, nothing dimmed.
+                        setReviewListOpen(null);
+                        setSelectedIds([]);
+                        setSelectedEdgeId(null);
+                        setSelectedGroupId(null);
+                      } else {
+                        setReviewListOpen(item.value);
+                      }
+                    }}
+                    className={`rounded-full px-3 py-1.5 text-xs transition max-md:min-h-10 ${
+                      (item.value === "all"
+                        ? reviewListOpen === null
+                        : reviewListOpen === item.value)
+                        ? "bg-white font-semibold text-black"
+                        : "text-[#c9c9d1] hover:bg-white/10"
+                    }`}
+                  >
+                    {item.label}
+                    {item.value !== "all" &&
+                      ` ${nodes.filter((n) => n.review === item.value).length}`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {toast && (
+          <div role="status"
+            className="glass-strong absolute left-1/2 top-safe-offset-16 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-sm font-medium text-white sm:top-safe-offset-3">
+            <IconCheck size={15} />
+            {toast}
+          </div>
+        )}
+
+        <input ref={fileInputRef} type="file" accept="application/json,.json" aria-label="选择要导入的画布 JSON 文件"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void importJson(file);
+            e.target.value = "";
+          }} />
+        <input ref={mediaInputRef} type="file" accept="image/*,video/*,audio/*" multiple aria-label="选择要上传的媒体文件"
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            const targetId = uploadTargetRef.current;
+            if (files.length && targetId) {
+              const file = files[0];
+              if (file) void attachFile(targetId, file);
+            } else if (files.length) {
+              const center = viewCenterWorld();
+              dropFiles(files, center.x, center.y);
+            }
+            e.target.value = "";
+          }} />
+      </main>
+
+      {reviewListOpen && (
+        <ReviewListModal
+          kind={reviewListOpen}
+          nodes={nodes}
+          groups={groups}
+          onClose={() => setReviewListOpen(null)}
+          onLocate={(node) => {
+            setReviewListOpen(null);
+            locateNode(node);
+          }}
+          onSetReview={setNodesReview}
+        />
+      )}
+
+      {/* ---------- 视频额度使用可视化 panel ---------- */}
+      {usageOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px]"
+          onClick={() => setUsageOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="视频额度使用情况"
+            className="glass-strong sheet-up absolute inset-x-2 bottom-safe-offset-3 max-h-[88dvh] overflow-y-auto rounded-[28px] p-5 sm:inset-x-auto sm:bottom-auto sm:right-3 sm:top-safe-offset-3 sm:w-[430px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2">
+              <span className="text-cyan-300">
+                <IconGauge size={19} />
+              </span>
+              <h2 className="flex-1 text-base font-semibold">视频额度使用</h2>
+              <button
+                type="button"
+                aria-label="重新检测额度使用"
+                onClick={() => void fetchUsage()}
+                className="rounded-full border border-white/12 px-3 py-1.5 text-xs text-[#d8d8de] transition hover:bg-white/8"
+              >
+                {usageLoading ? "检测中…" : "重新检测"}
+              </button>
+              <button
+                type="button"
+                aria-label="关闭额度面板"
+                onClick={() => setUsageOpen(false)}
+                className="grid h-8 w-8 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white"
+              >
+                <IconX size={15} />
+              </button>
+            </div>
+
+            {!usage && (
+              <p className="py-8 text-center text-sm text-[var(--dim)]">
+                {usageError || "正在统计画布的真实生成记录…"}
+              </p>
+            )}
+            {usage && (
+              <>
+                <div className="mt-4 flex items-center gap-3 rounded-3xl border border-white/8 bg-black/30 px-4 py-3.5">
+                  <span
+                    className={`h-4 w-4 shrink-0 rounded-full ${usage.status === "blocked" ? "status-blink" : ""}`}
+                    style={{
+                      background:
+                        usage.status === "blocked"
+                          ? "#fb7185"
+                          : usage.status === "warn"
+                            ? "#fbbf24"
+                            : "#34d399",
+                      boxShadow: `0 0 14px ${
+                        usage.status === "blocked"
+                          ? "rgba(251,113,133,0.8)"
+                          : usage.status === "warn"
+                            ? "rgba(251,191,36,0.8)"
+                            : "rgba(52,211,153,0.8)"
+                      }`,
+                    }}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-[15px] font-semibold">
+                      {usage.status === "blocked"
+                        ? "已撞墙：视频额度用完了"
+                        : usage.status === "warn"
+                          ? "接近撞墙：用量偏高"
+                          : "正常：没撞到额度墙"}
+                    </p>
+                    <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
+                      {usage.status === "blocked"
+                        ? `最近一次视频生成因额度失败${
+                            usage.video.lastQuotaFailAt
+                              ? `（${new Date(usage.video.lastQuotaFailAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）`
+                              : ""
+                          }，之后还没有成功生成。`
+                        : usage.status === "warn"
+                          ? usage.video.quotaFailed24h > 0
+                            ? "近 24 小时撞过额度墙，之后又有成功生成，先省着点用。"
+                            : "近 24 小时生成量明显高于近 7 天日均，额度消耗很快。"
+                          : "近 7 天没有因额度失败的视频生成。"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {[
+                    {
+                      label: "近 7 天视频成功",
+                      value: `${usage.video.success7d} 条`,
+                      sub: `近 24 小时 ${usage.video.success24h} 条`,
+                      color: "#34d399",
+                    },
+                    {
+                      label: "近 7 天视频失败",
+                      value: `${usage.video.failed7d} 条`,
+                      sub: `其中额度失败 ${usage.video.quotaFailed7d} 次`,
+                      color: usage.video.quotaFailed7d > 0 ? "#fb7185" : "#9aa7bd",
+                    },
+                    {
+                      label: "近 24 小时失败",
+                      value: `${usage.video.failed24h} 条`,
+                      sub: `额度失败 ${usage.video.quotaFailed24h} 次`,
+                      color: usage.video.quotaFailed24h > 0 ? "#fbbf24" : "#9aa7bd",
+                    },
+                    {
+                      label: "排队 / 生成中视频",
+                      value: `${usage.video.active} 条`,
+                      sub: `排队 ${usage.video.queued} · 生成中 ${usage.video.running}`,
+                      color: "#22d3ee",
+                    },
+                  ].map((item) => (
+                    <div key={item.label} className="rounded-3xl border border-white/8 bg-black/30 px-4 py-3">
+                      <p className="text-[11px] text-[var(--dim)]">{item.label}</p>
+                      <p className="mt-1 text-xl font-bold" style={{ color: item.color }}>
+                        {item.value}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-[var(--dim)]">{item.sub}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 近 7 天每日视频成功柱状图 */}
+                <div className="mt-3 rounded-3xl border border-white/8 bg-black/30 px-4 py-3.5">
+                  <p className="text-xs font-medium text-[#d8d8de]">
+                    近 7 天每日视频生成成功
+                    <span className="ml-2 font-normal text-[var(--dim)]">红点 = 当天撞额度墙</span>
+                  </p>
+                  <div className="mt-3 flex h-28 items-end gap-2" role="img"
+                    aria-label={`近7天每日视频成功条数：${usage.video.daily.map((d) => `${d.date} ${d.success}条`).join("，")}`}>
+                    {usage.video.daily.map((day, i) => {
+                      const max = Math.max(1, ...usage.video.daily.map((d) => d.success));
+                      const pct = Math.max(day.success > 0 ? 10 : 3, (day.success / max) * 100);
+                      const weekday = "日一二三四五六"[new Date(`${day.date}T12:00:00`).getDay()] ?? "";
+                      return (
+                        <div key={day.date} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                          <span className="text-[11px] font-semibold text-cyan-100">{day.success}</span>
+                          <div className="flex h-16 w-full items-end">
+                            <div
+                              className="w-full rounded-t-lg transition-all"
+                              style={{
+                                height: `${pct}%`,
+                                background:
+                                  day.quotaFailed > 0
+                                    ? "linear-gradient(180deg,#fda4af,#fb7185)"
+                                    : "linear-gradient(180deg,#67e8f9,#0891b2)",
+                                opacity: day.success > 0 ? 1 : 0.25,
+                              }}
+                            />
+                          </div>
+                          <span className="flex items-center gap-0.5 text-[10px] text-[var(--dim)]">
+                            {day.quotaFailed > 0 && (
+                              <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-label={`当天额度失败 ${day.quotaFailed} 次`} />
+                            )}
+                            {i === usage.video.daily.length - 1 ? "今天" : `周${weekday}`}
+                          </span>
+                          <span className="-mt-1 text-[10px] text-[var(--dim)]">{day.date.slice(5)}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
+                  图片近 7 天成功 {usage.image.success7d} 张（24 小时 {usage.image.success24h} 张）
+                  · 音频成功 {usage.audio.success7d} 条（24 小时 {usage.audio.success24h} 条）
+                  · 合成拼片 {usage.compose7d} 条（拼片不耗视频生成额度，不计入视频数）
+                </p>
+
+                {usage.status !== "ok" && usage.video.earliestRolloutAt && (
+                  <p className="mt-2 rounded-2xl border border-amber-300/25 bg-amber-300/8 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
+                    按近 7 天滚动估算：最早一条成功视频将在{" "}
+                    {new Date(usage.video.earliestRolloutAt).toLocaleString("zh-CN", {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}{" "}
+                    滚出 7 天窗口，额度可能随之恢复一部分。这是估算，不保证到点就能生成。
+                  </p>
+                )}
+
+                {usage.pausedFullauto && (
+                  <div className="mt-2 rounded-2xl border border-rose-300/25 bg-rose-300/8 px-3.5 py-2.5">
+                    <p className="text-xs leading-relaxed text-rose-100">
+                      有一个全自动任务因额度暂停了：
+                      {usage.pausedFullauto.progress || "等待额度恢复"}。
+                    </p>
+                    {usage.pausedFullauto.canvasId === canvasId ? (
+                      <button
+                        type="button"
+                        aria-label="打开 Agent 继续全自动"
+                        onClick={() => {
+                          setUsageOpen(false);
+                          openAgent({
+                            sessionId: usage.pausedFullauto?.sessionId,
+                            focus: true,
+                          });
+                        }}
+                        className="mt-2 rounded-full bg-rose-400 px-4 py-2 text-xs font-semibold text-[#2b0a12] transition hover:brightness-110"
+                      >
+                        打开 Agent · 继续全自动
+                      </button>
+                    ) : (
+                      <p className="mt-1 text-[11px] text-[var(--dim)]">
+                        它在另一张画布里，返回主页进那张画布，点 Agent 里的「继续全自动」续跑。
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="mt-3 space-y-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
+                  <p>
+                    状态灯规则：红 = 最近一次视频因额度失败且之后无成功；黄 = 近 24
+                    小时撞过额度墙，或 24 小时成功量达到近 7 天日均 2 倍且不少于 5 条；绿 = 其余情况。
+                  </p>
+                  <p>
+                    Muse 不公开视频额度确切余额，以上为画布内实际生成记录统计（全部画布汇总，合成拼片不计）；账号免费周额度重置时间以
+                    Muse 订阅页为准。打开画布、每次生成结束/失败后会自动重新检测。
+                  </p>
+                  <p>
+                    上次检测：
+                    {new Date(usage.checkedAt).toLocaleString("zh-CN", {
+                      month: "numeric",
+                      day: "numeric",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                      second: "2-digit",
+                    })}
+                    {usageError ? ` · ${usageError}` : ""}
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ---------- 找上游/找下游 picker ---------- */}
+      {neighborMenu && (() => {
+        const source = nodeById.get(neighborMenu.nodeId);
+        const list = neighborsOf(neighborMenu.nodeId, neighborMenu.dir);
+        const label = neighborMenu.dir === "up" ? "上游" : "下游";
+        return (
+          <div className="fixed inset-0 z-50 bg-black/45" onClick={() => setNeighborMenu(null)}>
+            <div
+              role="dialog"
+              aria-label={`选择要定位的${label}节点`}
+              className="glass-strong sheet-up absolute inset-x-3 bottom-safe-offset-3 mx-auto max-h-[70dvh] max-w-md overflow-y-auto rounded-[28px] p-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <p className="px-2 pb-2 pt-1 text-sm font-semibold">
+                「{source?.title ?? ""}」的{label}有 {list.length} 个，点一个定位过去
+              </p>
+              {list.map((node) => (
+                <button
+                  key={node.id}
+                  type="button"
+                  aria-label={`定位${label}节点：${node.title}`}
+                  onClick={() => {
+                    setNeighborMenu(null);
+                    locateNode(node);
+                  }}
+                  className="flex min-h-12 w-full items-center gap-2.5 rounded-2xl px-3 text-left text-sm hover:bg-white/6"
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: TYPE_META[node.type].color }} />
+                  <span className="min-w-0 flex-1 truncate">{node.title}</span>
+                  <span className="shrink-0 text-xs text-[var(--dim)]">
+                    {TYPE_META[node.type].label} · {STATUS_META[node.status].label}
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                aria-label="取消选择上下游节点"
+                onClick={() => setNeighborMenu(null)}
+                className="mt-1 w-full rounded-full border border-white/10 py-2.5 text-sm hover:bg-white/5"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ---------- 撤销整理 chip ---------- */}
+      {layoutUndo && (
+        <div
+          className="glass-strong absolute bottom-safe-offset-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 shadow-lg"
+          role="status"
+        >
+          <span className="whitespace-nowrap text-sm">已整理整齐</span>
+          <button
+            type="button"
+            aria-label="撤销整理，恢复节点原位"
+            onClick={undoLayout}
+            className="flex min-h-10 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-300 px-3.5 text-sm font-semibold text-[#04121d] transition hover:brightness-110"
+          >
+            <IconUndo size={14} /> 撤销整理
+          </button>
+          <button
+            type="button"
+            aria-label="关闭整理提示"
+            onClick={() => setLayoutUndo(null)}
+            className="grid h-9 w-9 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white"
+          >
+            <IconX size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* ---------- Agent creation panel ---------- */}
+      <AgentPanel
+        canvasId={canvasId}
+        open={agentOpen}
+        signal={agentSignal}
+        nodes={nodes}
+        onClose={() => setAgentOpen(false)}
+        onCreateMediaNode={createMediaNodeFromAttachment}
+        onRunActiveChange={setAgentActive}
+        onLocateNode={(nodeId) => {
+          const node = stateRef.current.nodes.find((n) => n.id === nodeId);
+          if (!node) {
+            showToast("这个节点已经不在画布上了");
+            return;
+          }
+          if (stateRef.current.size.w <= 768) setAgentOpen(false);
+          locateNode(node);
+        }}
+        onOpenStudio={openStudio}
+        showToast={showToast}
+      />
+
+      {/* ---------- 短剧工作室 settings panel ---------- */}
+      <StudioPanel
+        canvasId={canvasId}
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        onStarted={(sessionId) => openAgent({ sessionId })}
+        showToast={showToast}
+      />
+
+      {publishOpen && (
+        <PublishCenter
+          items={publishQueue}
+          videos={nodes
+            .filter((n) => n.type === "video" || n.type === "compose")
+            .map((n) => ({
+              id: n.id,
+              title: n.title,
+              mediaUrl: n.mediaUrl,
+              posterUrl: n.posterUrl,
+              thumbUrl: n.thumbUrl,
+              studioRole: n.studioRole,
+              episode: n.episode,
+            }))}
+          busyIds={publishBusyIds}
+          onClose={() => setPublishOpen(false)}
+          onAdd={addToPublish}
+          onUpdate={updatePublishItemLocal}
+          onRemove={removePublishItem}
+          onGenerateCopy={(item) => void sendPublishAgentTask(item, "copy")}
+          onPublish={(item) => void sendPublishAgentTask(item, "publish")}
+          onLocate={(nodeId) => {
+            setPublishOpen(false);
+            const node = nodes.find((n) => n.id === nodeId);
+            if (node) locateNode(node);
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {/* ---------- preset template picker ---------- */}
+      {templatePickerOpen && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => setTemplatePickerOpen(false)}>
+          <div className="glass-strong sheet-up w-full max-w-lg rounded-[28px] p-5" role="dialog" aria-label="选择模板"
+            onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <h2 className="flex-1 text-base font-semibold">从模板开始</h2>
+              <button type="button" aria-label="关闭模板选择" onClick={() => setTemplatePickerOpen(false)}
+                className="grid h-8 w-8 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
+                <IconX size={15} />
+              </button>
+            </div>
+            <p className="mt-1 text-[13px] text-[var(--dim)]">点选一套插入画布，节点和连线都建好，改提示词点「立即生成」就能生成。</p>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              {[
+                { kind: "drama" as const, label: "剧情短片", desc: "三视图+场景 → 分镜表 → 3 张分镜图 → 3 条视频 + 配音", icon: <IconClapper size={20} />, color: "#34d399" },
+                { kind: "ecommerce" as const, label: "电商带货", desc: "商品信息 → 套图三张 → 口播视频 + 配音", icon: <IconImage size={20} />, color: "#fbbf24" },
+                { kind: "dance" as const, label: "舞蹈短视频", desc: "角色三视图 → 首帧图 → 舞蹈视频 + BGM", icon: <IconCharacter size={20} />, color: "#fb7185" },
+                { kind: "science" as const, label: "科普讲解", desc: "讲解脚本 → 示意画面 → 讲解视频 + 配音", icon: <IconBulb size={20} />, color: "#38bdf8" },
+              ].map((tpl) => (
+                <button key={tpl.kind} type="button" aria-label={`插入模板 ${tpl.label}`}
+                  onClick={() => insertPresetTemplate(tpl.kind)}
+                  className="glass-soft rounded-3xl border border-white/10 p-4 text-left transition hover:brightness-125 active:scale-[0.99]">
+                  <span style={{ color: tpl.color }}>{tpl.icon}</span>
+                  <span className="mt-2.5 block text-sm font-semibold">{tpl.label}</span>
+                  <span className="mt-1 block text-xs leading-relaxed text-[var(--dim)]">{tpl.desc}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ---------- big video player （双击 / 放大键） ---------- */}
+      {videoModalNode && videoModalNode.mediaUrl && (
+        <BigVideoPlayer node={videoModalNode} onClose={() => setVideoModalId(null)} />
+      )}
+
+      {/* ---------- big image viewer （点图片 / 放大键） ---------- */}
+      {imageModalNode && imageModalNode.mediaUrl && (
+        <BigImageViewer node={imageModalNode} onClose={() => setImageModalId(null)} />
+      )}
+
+      {/* ---------- clear confirm ---------- */}
+      {confirmClear && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => setConfirmClear(false)}>
+          <div className="glass-strong sheet-up w-full max-w-sm space-y-3 rounded-[28px] p-5"
+            onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-base font-semibold">清空整张画布？</h2>
+            <p className="text-sm leading-relaxed text-[var(--dim)]">
+              {nodes.length} 个节点和 {edges.length} 条连线都会被删除，并立即自动保存。想留底的话，先在项目菜单里「导出 JSON」存一份。
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button type="button" aria-label="取消清空" onClick={() => setConfirmClear(false)}
+                className="flex-1 rounded-full border border-white/10 px-4 py-2.5 text-sm hover:bg-white/5">
+                取消
+              </button>
+              <button type="button" aria-label="确认清空画布"
+                onClick={() => {
+                  markDirty();
+                  setNodes([]);
+                  setEdges([]);
+                  setGroups([]);
+                  setSelectedIds([]);
+                  setSelectedEdgeId(null);
+                  setSelectedGroupId(null);
+                  setConfirmClear(false);
+                  showToast("画布已清空");
+                }}
+                className="flex-1 rounded-full bg-rose-500 px-4 py-2.5 text-sm font-semibold text-white hover:brightness-110">
+                清空画布
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* App shell: home (canvas project list) <-> one open canvas.          */
+/* Opening the space lands on the home page; entering a canvas        */
+/* pushes a history entry so the browser/phone back gesture returns   */
+/* to the home page instead of leaving the space, and the canvas's    */
+/* 返回主页 button flushes autosave before going back.                */
+/* ------------------------------------------------------------------ */
+
+type Screen =
+  | { kind: "home" }
+  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean };
+
+type HistoryState = { museCanvasScreen?: Screen } | null;
+
+export function App() {
+  // Fresh opens land on the home page. The one exception: a hard
+  // reopen （重新打开画布） reloads the page mid-rescue and leaves a
+  // short-lived target so the user lands back inside the canvas
+  // they were trying to open instead of the project list.
+  const [screen, setScreen] = useState<Screen>(() => {
+    const target = consumeReopenTarget();
+    return target
+      ? { kind: "canvas", canvasId: target.canvasId, title: target.title }
+      : { kind: "home" };
+  });
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const flushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const registerFlush = useCallback(
+    (flush: (() => Promise<boolean>) | null) => {
+      flushRef.current = flush;
+    },
+    [],
+  );
+
+  const pushHistory = useCallback((next: Screen) => {
+    try {
+      window.history.pushState({ museCanvasScreen: next }, "");
+    } catch {
+      /* history unavailable in this shell: in-page state still works */
+    }
+  }, []);
+
+  const openCanvas = useCallback(
+    (canvas: CanvasSummary, opts?: { openPublish?: boolean }) => {
+      const next: Screen = {
+        kind: "canvas",
+        canvasId: canvas.id,
+        title: canvas.title,
+        openPublish: opts?.openPublish,
+      };
+      pushHistory(next);
+      rememberCurrentCanvas({ canvasId: canvas.id, title: canvas.title });
+      setScreen(next);
+    },
+    [pushHistory],
+  );
+
+  // 返回主页 button: the workspace has already flushed autosave
+  // before calling this. Prefer a real history back so the browser
+  // back/forward stack stays truthful; fall back to plain state.
+  const backHome = useCallback(async (): Promise<boolean> => {
+    rememberCurrentCanvas(null);
+    const state = window.history.state as HistoryState;
+    if (state?.museCanvasScreen?.kind === "canvas") {
+      const leavingCanvasId =
+        screenRef.current.kind === "canvas" ? screenRef.current.canvasId : null;
+      window.history.back();
+      // popstate flips the screen; if the shell swallows it, the
+      // timeout below still lands the user on the home page (only
+      // if they have not already opened another canvas meanwhile).
+      window.setTimeout(() => {
+        if (
+          screenRef.current.kind === "canvas" &&
+          screenRef.current.canvasId === leavingCanvasId
+        ) {
+          setScreen({ kind: "home" });
+        }
+      }, 350);
+      return true;
+    }
+    setScreen({ kind: "home" });
+    return true;
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.history.replaceState(
+        { museCanvasScreen: screenRef.current },
+        "",
+      );
+    } catch {
+      /* ignore */
+    }
+    const onPopState = (event: PopStateEvent) => {
+      const state = event.state as HistoryState;
+      const target = state?.museCanvasScreen;
+      if (target?.kind === "canvas") {
+        rememberCurrentCanvas({
+          canvasId: target.canvasId,
+          title: target.title,
+        });
+        setScreen(target);
+        return;
+      }
+      // Back to home: flush any pending canvas edits in the
+      // background (the workspace also flushes on unmount), then
+      // show the project list.
+      rememberCurrentCanvas(null);
+      void flushRef.current?.();
+      setScreen({ kind: "home" });
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  if (screen.kind === "home") {
+    return <HomePage onOpenCanvas={openCanvas} />;
+  }
+  return (
+    <CanvasWorkspace
+      key={screen.canvasId}
+      canvasId={screen.canvasId}
+      initialPublishOpen={screen.openPublish}
+      onBackHome={backHome}
+      onRegisterFlush={registerFlush}
+    />
+  );
+}

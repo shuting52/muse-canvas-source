@@ -1,0 +1,3578 @@
+// Actions for the LibTV-style infinite canvas (v2, media-first).
+//
+// Each canvas project (nodes + edges + groups + workflow templates +
+// generation history) is stored as one JSON row in `canvases` and
+// autosaved whole by the client. The pre-multi-canvas document is
+// the `legacy-main` project (migration 0009); generation jobs and
+// Agent sessions carry their owning canvasId so work never crosses
+// between canvases when the user returns home or switches projects. The viewport is deliberately NOT persisted server-side
+// (k = 0 sentinel): the client restores it per screen-size bucket from
+// localStorage, or frames the first nodes at a readable zoom, so a
+// viewport saved on one screen never shrinks the canvas on another.
+//
+// Generation happens inside the canvas: enqueueGeneration stores a
+// job in generation_jobs, marks the node generating, and spawns a
+// background agent task (ctx.agent.spawnTask) that claims the job,
+// generates image/video/audio/text/storyboard with Muse's media
+// tools, uploads the file via uploadMedia, and writes the result
+// back onto the node via completeGeneration (failGeneration on
+// error). The client polls generationStatus and merges results into
+// the node in place — no copy-to-chat step anywhere. Actions here
+// deliberately never call ctx.invalidateQueries(): the client's only
+// query is the initial getCanvas (consumed once), and live updates
+// arrive through the generationStatus / getCanvas / listAgentMessages
+// polls. Invalidating forced a full-document refetch on every job
+// event, and one failed refetch during a generation burst replaced
+// the open canvas with the load-error screen (the 无限弹 bug).
+//
+// v1 documents (form-card era) parse through the same schema thanks to
+// field defaults. The old 雨夜橘猫 example workflow is gone for good
+// (user asked for no example, 2026-12-17): a fresh canvas starts empty
+// (the client shows its start cards), and loadCanvas strips any
+// leftover preset example nodes/edges from saved documents, leaving
+// the user's own and 短剧工作室 nodes and media untouched. Legacy
+// "pending" nodes (old copy-to-chat requests) become failed with a
+// retry hint instead of staying stuck.
+
+import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { and, desc, eq, inArray } from "drizzle-orm";
+import * as schema from "./schema";
+
+const shotSchema = z.object({
+  id: z.string().min(1).max(64),
+  no: z.string().max(20),
+  duration: z.string().max(20),
+  shot: z.string().max(40),
+  visual: z.string().max(2000),
+  dialogue: z.string().max(1000),
+});
+
+const nodeSchema = z.object({
+  id: z.string().min(1).max(64),
+  // "compose" = 视频合成 node (LibTV mobile form): upstream video/
+  // audio clips merge into one finished video via the timeline
+  // merge queue; the result backfills this node as playable media.
+  // "config" = 生成配置 hub node: upstream prompt/reference nodes
+  // wire in, the card summarises the inputs, and 开始生成 enqueues
+  // real generation into a downstream target node (created on the
+  // spot when none is wired yet).
+  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config"]),
+  title: z.string().max(200),
+  content: z.string().max(20000),
+  mediaUrl: z.string().max(4000),
+  // Still poster frame for video nodes (plain image URL). The canvas
+  // renders this immediately and only fetches the video itself when
+  // the user presses play — fetching metadata/first-frame for a wall
+  // of shot nodes starved on slow networks and left nodes stuck on
+  // 正在加载画面. "" = not extracted yet (ensureVideoPosters backfills).
+  posterUrl: z.string().max(4000).default(""),
+  // Small thumbnail (width-480 JPEG) for image nodes. Generated
+  // images are ~1MB webp originals; a wall of asset cards loading
+  // them full-size through loading=lazy inside the scaled canvas
+  // left cards black on the user's network. The node renders the
+  // thumbnail and the original opens in the big viewer on click.
+  // "" = not made yet (ensureImageThumbs backfills).
+  thumbUrl: z.string().max(4000).default(""),
+  status: z.enum(["draft", "pending", "generating", "done", "failed"]),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  // v2 additions; defaults keep v1 documents parseable.
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
+  duration: z.number().min(1).max(60).default(5),
+  count: z.number().int().min(1).max(8).default(1),
+  resolution: z.string().max(20).default("2K"),
+  groupId: z.string().max(64).nullable().default(null),
+  shots: z.array(shotSchema).max(60).default([]),
+  // True when the media only exists as a local object URL (file too
+  // large to persist): after refresh the node asks for a re-drop
+  // instead of silently pretending the media was saved.
+  localOnly: z.boolean().default(false),
+  asset: z.boolean().default(false),
+  // In-canvas generation state, mirrored from generation_jobs so a
+  // refresh restores 生成中/失败+重试 exactly where it left off.
+  generationError: z.string().max(1000).default(""),
+  generationJobId: z.string().max(64).nullable().default(null),
+  generationStartedAt: z.string().max(40).nullable().default(null),
+  // 短剧工作室 review flow: every studio node starts 待确认 (pending)
+  // at version R01; the user confirms / discards / reshoots (重拍
+  // bumps the version) right on the node card. "none" = ordinary
+  // canvas node with no review bar.
+  review: z.enum(["none", "pending", "confirmed", "discarded"]).default("none"),
+  version: z.string().max(10).default(""),
+  // Role inside a 短剧工作室 pipeline ("" = not a studio node). The
+  // timeline is a video node whose 一键合成 merges its upstream
+  // shot clips + dubbing into one episode video.
+  studioRole: z
+    .enum(["", "outline", "character", "scene", "prop", "episode-script", "storyboard-frame", "shot-video", "dubbing", "timeline", "doctor"])
+    .default(""),
+  episode: z.number().int().min(0).max(100).default(0),
+  // 生成配置 node only: which kind it generates （生图/文本/视频/音频）
+  // and the chosen model ("" = the kind's default Muse model).
+  // Defaults keep every older document parseable.
+  genKind: z.enum(["image", "text", "video", "audio"]).default("image"),
+  genModel: z.string().max(60).default(""),
+});
+
+const edgeSchema = z.object({
+  id: z.string().min(1).max(64),
+  from: z.string().min(1).max(64),
+  to: z.string().min(1).max(64),
+});
+
+const groupSchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().max(120),
+});
+
+const templateSchema = z.object({
+  id: z.string().min(1).max(64),
+  title: z.string().max(120),
+  nodes: z.array(nodeSchema).max(200),
+  edges: z.array(edgeSchema).max(400),
+});
+
+const historySchema = z.object({
+  id: z.string().min(1).max(64),
+  at: z.string().max(40),
+  title: z.string().max(200),
+  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config"]),
+  prompt: z.string().max(2000),
+});
+
+// k <= 0 is the "frame first nodes at readable zoom" sentinel.
+const viewportSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  k: z.number().min(0).max(5),
+});
+
+// 待发布 queue: finished videos waiting to go out to short-video
+// platforms. Stored in the canvas document so it persists with the
+// project; the publishing Agent writes per-platform results back
+// via updatePublishItem. Status is honest state only — "published"
+// is set solely from a real platform result the Agent observed,
+// never optimistically by the UI.
+const publishCopySchema = z.object({
+  platform: z.string().max(40),
+  title: z.string().max(300).default(""),
+  body: z.string().max(4000).default(""),
+  hashtags: z.string().max(1000).default(""),
+  activity: z.string().max(1000).default(""),
+});
+const publishResultSchema = z.object({
+  platform: z.string().max(40),
+  status: z.enum(["published", "needs-login", "failed", "skipped"]),
+  url: z.string().max(4000).default(""),
+  message: z.string().max(1000).default(""),
+  at: z.string().max(40).default(""),
+});
+const publishItemSchema = z.object({
+  id: z.string().min(1).max(64),
+  nodeId: z.string().max(64),
+  title: z.string().max(300),
+  videoUrl: z.string().max(4000).default(""),
+  coverUrl: z.string().max(4000).default(""),
+  coverNodeId: z.string().max(64).default(""),
+  platforms: z.array(z.string().max(40)).max(20).default([]),
+  status: z
+    .enum(["pending", "copy-ready", "publishing", "published", "needs-login", "failed", "scheduled"])
+    .default("pending"),
+  scheduledAt: z.string().max(40).default(""),
+  copies: z.array(publishCopySchema).max(20).default([]),
+  results: z.array(publishResultSchema).max(20).default([]),
+  createdAt: z.string().max(40).default(""),
+  updatedAt: z.string().max(40).default(""),
+});
+type PublishItem = z.infer<typeof publishItemSchema>;
+
+const canvasSchema = z.object({
+  version: z.number().int().min(1).max(99).default(1),
+  title: z.string().max(120).default("未命名项目"),
+  nodes: z.array(nodeSchema).max(500),
+  edges: z.array(edgeSchema).max(1000),
+  groups: z.array(groupSchema).max(100).default([]),
+  templates: z.array(templateSchema).max(50).default([]),
+  history: z.array(historySchema).max(100).default([]),
+  viewport: viewportSchema,
+  // Ids the saving client has already seen. saveCanvas preserves
+  // stored nodes/edges that are in neither the payload nor this
+  // list — i.e. nodes the Agent (or a generation job) added after
+  // the client last synced — instead of letting a whole-document
+  // autosave wipe them. Deletions still work: a deleted node was
+  // seen, so it is in the list and stays deleted. Never persisted.
+  baseNodeIds: z.array(z.string().max(64)).max(1000).default([]),
+  baseEdgeIds: z.array(z.string().max(64)).max(2000).default([]),
+  publishQueue: z.array(publishItemSchema).max(100).default([]),
+  // Publish item ids the saving client has seen (same preservation
+  // contract as baseNodeIds, for Agent-written publish results).
+  basePublishIds: z.array(z.string().max(64)).max(200).default([]),
+});
+
+type CanvasData = z.infer<typeof canvasSchema>;
+type CanvasNode = z.infer<typeof nodeSchema>;
+
+// The canvas that existed before multi-canvas support. Old
+// background tasks that call canvas actions without a canvasId
+// belong to it, so canvasId fields default to it everywhere.
+const LEGACY_CANVAS_ID = "legacy-main";
+const canvasIdSchema = z.string().min(1).max(64).default(LEGACY_CANVAS_ID);
+
+const canvasSummarySchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  nodeCount: z.number(),
+  // 待发布 queue items not yet published, so the home page can show
+  // the 待发布 badge and jump straight into the right canvas's center.
+  publishPendingCount: z.number(),
+  thumbnailUrl: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+type CanvasSummary = z.infer<typeof canvasSummarySchema>;
+
+const getCanvasResponse = canvasSchema.extend({
+  canvasId: z.string(),
+  updatedAt: z.string().nullable(),
+});
+
+const saveCanvasResponse = z.object({
+  ok: z.literal(true),
+  canvasId: z.string(),
+  updatedAt: z.string(),
+});
+
+function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "title" | "x" | "y">): CanvasNode {
+  return {
+    content: "",
+    mediaUrl: "",
+    posterUrl: "",
+    thumbUrl: "",
+    status: "draft",
+    aspect: "16:9",
+    duration: 5,
+    count: 1,
+    resolution: "2K",
+    groupId: null,
+    shots: [],
+    localOnly: false,
+    asset: false,
+    generationError: "",
+    generationJobId: null,
+    generationStartedAt: null,
+    review: "none",
+    version: "",
+    studioRole: "",
+    episode: 0,
+    genKind: "image",
+    genModel: "",
+    ...partial,
+  };
+}
+
+// Ids of the retired 雨夜橘猫 example workflow (v2 preset plus the v1
+// form-card preset ids). The user asked for no example on the canvas,
+// so these nodes and any edge touching them are stripped from every
+// loaded/saved document and never seeded again. Generation sibling
+// nodes spawned from a preset node ("<preset-id>-extra-<job>-<n>",
+// e.g. the extra 分镜图 versions) count as part of the example too.
+// Matching is by preset id only: user and 短剧工作室 nodes (and their
+// media) are untouched, and re-running the strip is a no-op once
+// they are gone.
+const PRESET_NODE_IDS = new Set([
+  "preset-script",
+  "preset-img-1",
+  "preset-img-2",
+  "preset-img-3",
+  "preset-vid-1",
+  "preset-vid-2",
+  "preset-vid-3",
+  "preset-audio",
+  "preset-final",
+  "preset-text",
+  "preset-image",
+  "preset-video",
+]);
+
+function isPresetNodeId(id: string): boolean {
+  if (PRESET_NODE_IDS.has(id)) return true;
+  const extra = id.indexOf("-extra-");
+  return extra > 0 && PRESET_NODE_IDS.has(id.slice(0, extra));
+}
+
+function stripPresetExample(data: CanvasData): { data: CanvasData; changed: boolean } {
+  const nodes = data.nodes.filter((n) => !isPresetNodeId(n.id));
+  const edges = data.edges.filter(
+    (e) => !isPresetNodeId(e.from) && !isPresetNodeId(e.to),
+  );
+  const title = data.title === "雨夜橘猫 · 示例项目" ? "未命名项目" : data.title;
+  const changed =
+    nodes.length !== data.nodes.length ||
+    edges.length !== data.edges.length ||
+    title !== data.title;
+  return { data: changed ? { ...data, nodes, edges, title } : data, changed };
+}
+
+/* ------------------------------------------------------------------ */
+/* In-canvas generation queue                                          */
+/* ------------------------------------------------------------------ */
+
+const nodeTypeSchema = z.enum(["text", "image", "video", "audio", "script", "compose", "config"]);
+// "cancelled" is generation-job only (user pressed 停止生成); agent
+// runs reuse this schema but never take that value.
+const jobStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
+
+const generationParamsSchema = z.object({
+  model: z.string().max(60),
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]),
+  resolution: z.string().max(20),
+  duration: z.number().min(1).max(60),
+  count: z.number().int().min(1).max(8),
+});
+
+const referenceMediaSchema = z.object({
+  nodeId: z.string().max(64),
+  title: z.string().max(200),
+  type: nodeTypeSchema,
+  url: z.string().max(4000),
+  content: z.string().max(2000),
+  // Why this reference is fed into generation, so the job record
+  // proves the chain 三视图/场景/道具 → 分镜图 → 镜头视频 instead of
+  // just naming nodes in prompt text: "character-three-view" |
+  // "scene" | "prop" | "storyboard-frame" | "" (plain context).
+  role: z.string().max(40).default(""),
+});
+
+const jobSchema = z.object({
+  id: z.string(),
+  canvasId: z.string(),
+  nodeId: z.string(),
+  nodeType: nodeTypeSchema,
+  title: z.string(),
+  prompt: z.string(),
+  params: generationParamsSchema,
+  referenceMedia: z.array(referenceMediaSchema),
+  status: jobStatusSchema,
+  agentRunId: z.string().nullable(),
+  resultMediaUrl: z.string(),
+  resultPosterUrl: z.string(),
+  resultThumbUrl: z.string(),
+  extraMediaUrls: z.array(z.string()),
+  resultText: z.string(),
+  resultShots: z.array(shotSchema),
+  error: z.string(),
+  taskId: z.string().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+type JobRow = typeof schema.generationJobs.$inferSelect;
+type GenerationJob = z.infer<typeof jobSchema>;
+
+function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function toJob(row: JobRow): GenerationJob {
+  return {
+    id: row.id,
+    canvasId: row.canvasId,
+    nodeId: row.nodeId,
+    nodeType: row.nodeType,
+    title: row.title,
+    prompt: row.prompt,
+    params: parseJson(row.paramsJson, {
+      model: "",
+      aspect: "16:9" as const,
+      resolution: "2K",
+      duration: 5,
+      count: 1,
+    }),
+    referenceMedia: parseJson(row.referenceMediaJson, []),
+    status: row.status,
+    agentRunId: row.agentRunId,
+    resultMediaUrl: row.resultMediaUrl,
+    resultPosterUrl: row.resultPosterUrl,
+    resultThumbUrl: row.resultThumbUrl,
+    extraMediaUrls: parseJson(row.extraMediaUrlsJson, []),
+    resultText: row.resultText,
+    resultShots: parseJson(row.resultShotsJson, []),
+    error: row.error,
+    taskId: row.taskId,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function emptyCanvas(title: string): CanvasData {
+  return {
+    version: 2,
+    baseNodeIds: [],
+    baseEdgeIds: [],
+    title,
+    nodes: [],
+    edges: [],
+    groups: [],
+    templates: [],
+    history: [],
+    viewport: { x: 0, y: 0, k: 0 },
+    publishQueue: [],
+    basePublishIds: [],
+  };
+}
+
+
+// Legacy copy-to-chat "pending" (and orphaned "generating" with no
+// job behind it) becomes failed-with-retry so nothing stays stuck.
+function normalizeLegacyStatuses(data: CanvasData): { data: CanvasData; changed: boolean } {
+  let changed = false;
+  const nodes = data.nodes.map((n) => {
+    if (n.status === "pending" || (n.status === "generating" && !n.generationJobId)) {
+      changed = true;
+      return {
+        ...n,
+        status: "failed" as const,
+        generationError: "之前的生成没有完成，点「重试」直接在画布里重新生成。",
+        generationJobId: null,
+        generationStartedAt: null,
+      };
+    }
+    return n;
+  });
+  return { data: changed ? { ...data, nodes } : data, changed };
+}
+
+type CanvasRow = typeof schema.canvases.$inferSelect;
+
+function parseCanvasRow(row: CanvasRow): { data: CanvasData; changed: boolean } {
+  const parsed = canvasSchema.safeParse(parseJson(row.data, null));
+  if (!parsed.success) return { data: emptyCanvas(row.title || "未命名画布"), changed: false };
+  const { data: stripped, changed } = stripPresetExample(parsed.data);
+  const title = stripped.title || row.title || "未命名画布";
+  const data = {
+    ...stripped,
+    title,
+    version: Math.max(stripped.version, 2),
+    viewport:
+      stripped.version < 2 ? { x: 0, y: 0, k: 0 } : stripped.viewport,
+  };
+  return {
+    data,
+    changed: changed || parsed.data.version < 2 || title !== parsed.data.title,
+  };
+}
+
+function summarizeCanvas(row: CanvasRow): CanvasSummary {
+  const { data } = parseCanvasRow(row);
+  const thumbNode = data.nodes.find(
+    (n) =>
+      (n.type === "image" && (n.thumbUrl || n.mediaUrl)) ||
+      ((n.type === "video" || n.type === "compose") && n.posterUrl),
+  );
+  const thumbnailUrl = thumbNode
+    ? thumbNode.type === "image"
+      ? thumbNode.thumbUrl || thumbNode.mediaUrl
+      : thumbNode.posterUrl
+    : "";
+  return {
+    id: row.id,
+    title: data.title || row.title || "未命名画布",
+    nodeCount: data.nodes.length,
+    publishPendingCount: (data.publishQueue ?? []).filter(
+      (it) => it.status !== "published",
+    ).length,
+    thumbnailUrl: thumbnailUrl.startsWith("blob:") ? "" : thumbnailUrl,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+async function loadCanvasRow(ctx: Ctx, canvasId: string): Promise<CanvasRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.canvases)
+    .where(eq(schema.canvases.id, canvasId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error("这个画布不存在或已经被删除，返回主页重新选择。");
+  return row;
+}
+
+async function loadCanvas(
+  ctx: Ctx,
+  canvasId: string = LEGACY_CANVAS_ID,
+): Promise<CanvasData> {
+  const row = await loadCanvasRow(ctx, canvasId);
+  const { data, changed } = parseCanvasRow(row);
+  // Persist the one-time example removal / title sync so it is
+  // durable even if the client never autosaves; later loads find
+  // nothing to strip.
+  if (changed) await storeCanvas(ctx, canvasId, data);
+  return data;
+}
+
+async function storeCanvas(
+  ctx: Ctx,
+  canvasId: string,
+  input: CanvasData,
+): Promise<Date> {
+  const data: CanvasData = { ...input, baseNodeIds: [], baseEdgeIds: [] };
+  const db = ctx.db<typeof schema>();
+  const now = new Date();
+  const updated = await db
+    .update(schema.canvases)
+    .set({
+      title: data.title || "未命名画布",
+      data: JSON.stringify(data),
+      updatedAt: now,
+    })
+    .where(eq(schema.canvases.id, canvasId))
+    .returning({ id: schema.canvases.id });
+  // Never resurrect a deleted canvas from a stale autosave or a
+  // late background backfill.
+  if (!updated.length) {
+    throw new Error("这个画布不存在或已经被删除，返回主页重新选择。");
+  }
+  return now;
+}
+
+// Patch exactly one node in one canvas's stored document, leaving
+// every other node (and any edits the user made meanwhile, and
+// every other canvas) untouched. A deleted canvas patches nothing.
+async function patchStoredNode(
+  ctx: Ctx,
+  canvasId: string,
+  nodeId: string,
+  patch: (node: CanvasNode, data: CanvasData) => CanvasNode[],
+): Promise<boolean> {
+  let data: CanvasData;
+  try {
+    data = await loadCanvas(ctx, canvasId);
+  } catch {
+    return false;
+  }
+  const index = data.nodes.findIndex((n) => n.id === nodeId);
+  if (index < 0) return false;
+  const target = data.nodes[index];
+  if (!target) return false;
+  const replacement = patch(target, data);
+  const nodes = [
+    ...data.nodes.slice(0, index),
+    ...replacement,
+    ...data.nodes.slice(index + 1),
+  ].slice(0, 500);
+  try {
+    await storeCanvas(ctx, canvasId, { ...data, nodes });
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 三视图 → 分镜图 → 镜头视频 reference chain                            */
+/*                                                                    */
+/* The storyboard pipeline is mandatory, not a prompt suggestion: a  */
+/* 分镜图 (storyboard-frame) is generated FROM the character          */
+/* three-view + scene/prop asset images, and a 镜头视频 (shot-video)  */
+/* is generated FROM its 分镜图 (first frame) + the three-view        */
+/* (identity lock). enqueueGeneration merges the real upstream media  */
+/* into the job's referenceMedia (role-tagged, with stored URLs) and  */
+/* refuses to enqueue a shot video with no generated 分镜图, so no    */
+/* caller — manual click, group generate, or full-auto Agent — can    */
+/* skip the storyboard frame or feed only "@节点名" text.             */
+/* ------------------------------------------------------------------ */
+
+function referenceRoleOf(node: CanvasNode): string {
+  if (node.studioRole === "storyboard-frame" || /分镜图/.test(node.title))
+    return "storyboard-frame";
+  if (
+    node.studioRole === "character" ||
+    /三视图|四视图|角色卡/.test(node.title)
+  )
+    return "character-three-view";
+  if (node.studioRole === "scene" || /^场景[-·]/.test(node.title)) return "scene";
+  if (node.studioRole === "prop" || /^道具[-·]/.test(node.title)) return "prop";
+  return "";
+}
+
+const REFERENCE_ROLE_LABEL: Record<string, string> = {
+  "character-three-view": "角色三视图（锁脸/发型/服装/体型）",
+  scene: "场景图（锁场景）",
+  prop: "道具图（锁道具）",
+  "storyboard-frame": "分镜图（本镜首帧/主参考）",
+};
+
+function isCharacterAsset(node: CanvasNode): boolean {
+  return referenceRoleOf(node) === "character-three-view" && node.type === "image";
+}
+
+type ReferenceMedia = z.infer<typeof referenceMediaSchema>;
+
+// Merge caller-supplied references with the node's real upstream
+// media (direct parents + @mentions in its own prompt), filling in
+// stored URLs and role tags. Order: 分镜图 first (video first frame),
+// then 三视图， 场景， 道具， then plain context — the generating
+// agent feeds them to the media tool in this order.
+function mergeReferenceMedia(
+  data: CanvasData,
+  target: CanvasNode | undefined,
+  content: string,
+  supplied: ReferenceMedia[],
+): ReferenceMedia[] {
+  const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  const merged = new Map<string, ReferenceMedia>();
+  const put = (ref: ReferenceMedia) => {
+    const stored = byId.get(ref.nodeId);
+    const existing = merged.get(ref.nodeId);
+    const next: ReferenceMedia = {
+      nodeId: ref.nodeId,
+      title: ref.title || stored?.title || "",
+      type: ref.type,
+      url:
+        ref.url && !ref.url.startsWith("blob:")
+          ? ref.url
+          : stored && !stored.mediaUrl.startsWith("blob:")
+            ? stored.mediaUrl
+            : "",
+      content: ref.content || stored?.content.trim().slice(0, 2000) || "",
+      role: ref.role || (stored ? referenceRoleOf(stored) : ""),
+    };
+    if (!existing || (!existing.url && next.url)) merged.set(ref.nodeId, next);
+  };
+  for (const ref of supplied) put(ref);
+  if (target) {
+    const parentIds = data.edges
+      .filter((e) => e.to === target.id)
+      .map((e) => e.from);
+    for (const id of parentIds) {
+      const parent = byId.get(id);
+      if (!parent || parent.id === target.id) continue;
+      put({
+        nodeId: parent.id,
+        title: parent.title,
+        type: parent.type,
+        url: parent.mediaUrl,
+        content: parent.content.trim().slice(0, 2000),
+        role: referenceRoleOf(parent),
+      });
+    }
+    for (const node of data.nodes) {
+      if (node.id === target.id || !content.includes(`@${node.title}`)) continue;
+      put({
+        nodeId: node.id,
+        title: node.title,
+        type: node.type,
+        url: node.mediaUrl,
+        content: node.content.trim().slice(0, 2000),
+        role: referenceRoleOf(node),
+      });
+    }
+  }
+  const rank = (role: string) =>
+    role === "storyboard-frame"
+      ? 0
+      : role === "character-three-view"
+        ? 1
+        : role === "scene"
+          ? 2
+          : role === "prop"
+            ? 3
+            : 4;
+  return [...merged.values()]
+    .sort((a, b) => rank(a.role) - rank(b.role))
+    .slice(0, 20);
+}
+
+function generationTaskMessage(job: GenerationJob): string {
+  const p = job.params;
+  const typeGuide: Record<GenerationJob["nodeType"], string> = {
+    image:
+      `用 media.image_gen 生成图片。画幅 ${p.aspect}（9:16/3:4 用竖版，16:9 用横版，1:1 用方形），目标分辨率 ${p.resolution}。` +
+      (p.count > 1
+        ? `数量 ${p.count}：生成 ${Math.min(p.count, 4)} 张不同版本，全部上传，第一张作为 mediaUrl，其余放进 extraMediaUrls。`
+        : "生成 1 张。") +
+      "参考媒体里只要有图片（尤其是标了角色三视图/场景图/道具图的），必须先把它们下载成本地文件、作为参考图真实传给 image_gen 的 images 输入做参考生成，绝不能只看提示词里的 @节点名就凭空画。下载方法：url 以 ./blobs/ 开头的是本空间 blob 相对路径，拼到本机 daemon 的空间地址后下载，即 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<./blobs/ 之后的部分>；http(s) 完整链接直接 curl -L。标了角色三视图的参考图下载不下来就调用 failGeneration 说明，不要在没有三视图参考的情况下生成分镜图凑数。",
+    video:
+      `用 media.generate_video 生成视频，本 job 最多生成 1 条。画幅 ${p.aspect}，时长约 ${p.duration} 秒，分辨率 ${p.resolution}。` +
+      "参考媒体里标了「分镜图（本镜首帧/主参考）」的，必须先下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），作为首帧图真实传给 generate_video 的 image 输入，让视频严格从这张分镜图动起来；标了角色三视图的同样下载后作为身份参考一并传入（工具只收一张图时优先传分镜图，并在提示词里写死三视图的长相/发型/服装/体型）。分镜图参考下载不下来就调用 failGeneration 说明，不要跳过分镜图凭空生成视频。生成失败不要反复重试，最多再试 1 次。",
+    audio:
+      `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因，不要拿无关文件凑数。`,
+    text: "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。",
+    script:
+      "把一句话故事拆成分镜表，通过 completeGeneration 的 shots 回填（每行含 id、no、duration、shot、visual、dialogue；visual 是可直接文生图的画面提示词，dialogue 没有就留空）。不要生成媒体文件。",
+    compose:
+      "视频合成节点正常走合成任务（ffmpeg 拼接参考片段）；如果走到这里，说明没有可拼接的片段，调用 failGeneration 说明先把已生成的视频连到合成节点左侧，不要生成无关视频凑数。",
+    config:
+      "生成配置节点本身不直接生成（它把上游输入组装后生成到下游目标节点）；如果走到这里，调用 failGeneration 说明请在生成配置节点上点「开始生成」，不要生成无关内容凑数。",
+  };
+  const refs = job.referenceMedia.length
+    ? job.referenceMedia
+        .map(
+          (r) =>
+            `- 「${r.title}」（${r.type}${r.role && REFERENCE_ROLE_LABEL[r.role] ? `，参考角色：${REFERENCE_ROLE_LABEL[r.role]}` : ""}）${r.url ? `媒体：${r.url}` : "无媒体"}${r.content ? `，内容：${r.content}` : ""}`,
+        )
+        .join("\n")
+    : "（无）";
+  const hasThreeView = job.referenceMedia.some(
+    (r) => r.role === "character-three-view" && r.url,
+  );
+  const hasFrame = job.referenceMedia.some(
+    (r) => r.role === "storyboard-frame" && r.url,
+  );
+  const storyboardLock =
+    job.nodeType === "image" && hasThreeView
+      ? `分镜图锁定（最高优先级）：这是按角色三视图生成的分镜图。严格保持三视图里同一人物的脸型、五官、发型发色、服装、体型完全一致，只换本镜的动作、表情、机位和场景；场景/道具参考图同理锁定。生成的是单帧电影画面，不是三视图排版、不要把正面/侧面/背面并排画出来。`
+      : job.nodeType === "video" && hasFrame
+        ? `分镜锁定（最高优先级）：以分镜图为首帧和构图基准生成本镜视频，人物长相/发型/服装/体型严格对齐角色三视图参考，只让画面按提示词动起来，不要换脸、不要换装、不要偏离分镜图构图。`
+        : "";
+  return [
+    `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `canvasId：${job.canvasId}（这个 job 只属于这一张画布，回填靠 jobId 自动落到该画布，不要改其他画布）`,
+    `jobId：${job.id}`,
+    `节点：${job.title}（${job.nodeType}，nodeId=${job.nodeId}）`,
+    `参数：模型 ${p.model}，画幅 ${p.aspect}，分辨率 ${p.resolution}，时长 ${p.duration}s，数量 ${p.count}`,
+    job.agentRunId
+      ? `这是全自动任务（agentRunId=${job.agentRunId}）的一部分：如果失败，failGeneration 的 error 必须写清类别——额度不足 / 限流排队 / 内容被拒 / 工具不可用——全自动 Agent 会据此自动重试或等待续跑，不要含糊写「生成失败」。`
+      : "",
+    ``,
+    `完整提示词（已拼好 @引用 与上游上下文）：`,
+    job.prompt,
+    ``,
+    `参考媒体（上游/@引用节点，已按 分镜图→三视图→场景→道具 排序，生成时必须真实传入）：`,
+    refs,
+    storyboardLock,
+    ``,
+    `执行步骤：`,
+    `1. 先用 artifact.invoke_action 调用本空间的 claimGeneration，参数 {"jobId":"${job.id}"} 领取任务。如果返回 claimed=false，说明已被领取或已结束，立即停止，不要重复生成。`,
+    `2. 生成：${typeGuide[job.nodeType]}`,
+    `3. 媒体文件（图片/视频/音频）生成后，用 artifact.invoke_action 调用 uploadMedia 上传：参数 {"dataBase64":{"$file":"<生成文件的本地路径>"},"mimeType":"<文件 MIME 类型>","filename":"<文件名>"}，拿到返回的 url。`,
+    `3.4 视频文件上传前必须转成手机能直接播的格式：ffmpeg -y -i <生成视频> -c:v libx264 -pix_fmt yuv420p -profile:v high -crf 23 -maxrate 2500k -bufsize 5000k -c:a aac -movflags +faststart <临时目录>/play.mp4（moov 放文件头、码率别太高，手机直连才能边下边播、拖进度；转码失败就上传原文件，不要因此让整个 job 失败）。上传的是这个 play.mp4。`,
+    `3.5 视频节点必须抽封面帧（画布靠封面图秒显画面，不能等浏览器加载视频）：用 exec 跑 ffmpeg -y -ss 0.5 -i <视频本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败就改 -ss 0 再试；还失败才跳过，不要因此让整个 job 失败）。封面图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "poster.jpg"），拿到 posterUrl。`,
+    `3.6 图片节点必须做缩略图（原图约 1MB，画布节点只显示小图、点开才看原图，不然一墙资产卡加载不出来全是黑的）：用 exec 跑 ffmpeg -y -i <图片本地路径> -vf scale=480:-2 -q:v 4 <临时目录>/thumb.jpg（失败就跳过，不要因此让整个 job 失败）。缩略图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "thumb.jpg"），拿到 thumbUrl。多图时只给第一张（mediaUrl 那张）做缩略图。`,
+    `4. 成功后用 artifact.invoke_action 调用 completeGeneration 回填：媒体类参数 {"jobId":"${job.id}","mediaUrl":"<uploadMedia 返回的 url>"}（视频另加 "posterUrl":"<封面图 url>"，图片另加 "thumbUrl":"<缩略图 url>"，多图时另加 "extraMediaUrls":[...]）；文本类用 {"jobId":"${job.id}","textResult":"<文本>"}；脚本类用 {"jobId":"${job.id}","shots":[...]}。`,
+    `5. 任何一步失败（工具不可用、额度不足、内容被拒等），用 artifact.invoke_action 调用 failGeneration，参数 {"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
+    ``,
+    `只做这一个 job，不要顺手改画布上其他节点。`,
+  ].join("\n");
+}
+
+// 短剧工作室 timeline merge （一键合成）: the job's reference media are
+// the episode's shot clips (in order) plus the dubbing track. The
+// background agent downloads them, concatenates with ffmpeg, mixes
+// the dubbing, uploads the merged episode and backfills the
+// timeline node. Honest failure when clips are missing or ffmpeg is
+// unavailable — never a fake "merged" result.
+function timelineMergeTaskMessage(job: GenerationJob): string {
+  const clips = job.referenceMedia.filter(
+    (r) => (r.type === "video" || r.type === "compose") && r.url,
+  );
+  const audios = job.referenceMedia.filter((r) => r.type === "audio" && r.url);
+  const clipLines = clips.length
+    ? clips.map((r, i) => `${i + 1}. 「${r.title}」 ${r.url}`).join("\n")
+    : "（没有已生成的视频片段）";
+  const audioLines = audios.length
+    ? audios.map((r) => `- 「${r.title}」 ${r.url}`).join("\n")
+    : "（无配音轨）";
+  return [
+    `你是「Muse画布大王」的后台视频合成任务。用户在视频合成/时间线节点「${job.title}」点了「合成」，你要把连入的视频片段按顺序拼成一条成片视频（有音频轨就混音）并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `canvasId：${job.canvasId}（这个合成 job 只属于这一张画布，回填靠 jobId 自动落到该画布，不要改其他画布）`,
+    `jobId：${job.id}`,
+    `合成节点：${job.title}（nodeId=${job.nodeId}），画幅 ${job.params.aspect}`,
+    ``,
+    `片段清单（节点内容，含顺序与时长）：`,
+    job.prompt,
+    ``,
+    `已生成的视频片段（按此顺序拼接）：`,
+    clipLines,
+    ``,
+    `配音轨：`,
+    audioLines,
+    ``,
+    `执行步骤：`,
+    `1. 先用 artifact.invoke_action 调用 claimGeneration，参数 {"jobId":"${job.id}"}。返回 claimed=false 就立即停止。`,
+    `2. 如果上面没有已生成的视频片段，直接调用 failGeneration，error 写清「还没有可合成的视频片段，先把已生成的视频节点连到合成节点左侧再合成」，然后结束，不要拿无关视频凑数。`,
+    `3. 用 exec 下载每个片段和配音文件到临时目录（curl -L）。某个文件下载失败就 failGeneration 说明哪个片段下不下来，不要跳过它假装拼好。`,
+    `4. 用 ffmpeg 拼接：先把各片段统一到相同分辨率/帧率（按画幅 ${job.params.aspect}：9:16→720x1280，16:9→1280x720，1:1→960x960，3:4→960x1280；scale+pad 保持比例不拉伸，fps=24，编码 libx264 + aac、-pix_fmt yuv420p、-crf 23、-maxrate 2500k、-movflags +faststart，让手机能边下边播），再 concat 成整集；有配音轨时把配音混入（amix 或直接替换/叠加，配音为主、片段原声压低或静音），配音比视频短就补静音、长就截断到视频长度。ffmpeg 不可用或拼接报错且修不好，failGeneration 如实说明原因。`,
+    `5. 合成文件用 artifact.invoke_action 调用 uploadMedia 上传：{"dataBase64":{"$file":"<合成文件本地路径>"},"mimeType":"video/mp4","filename":"<集名>-整集.mp4"}，拿到 url。再抽封面帧（画布靠封面图秒显成片画面）：ffmpeg -y -ss 0.5 -i <合成文件本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败改 -ss 0；还失败才跳过，不要因此让合成失败），封面图用 uploadMedia 上传（mimeType "image/jpeg"）拿到 posterUrl。最后调用 completeGeneration：{"jobId":"${job.id}","mediaUrl":"<url>","posterUrl":"<封面图 url>"}。`,
+    `6. 任何一步失败，调用 failGeneration：{"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
+    ``,
+    `只做这一个合成 job，不要顺手改画布上其他节点。`,
+  ].join("\n");
+}
+
+// Poster backfill: video nodes created before poster extraction (or
+// whose generating agent skipped it) have media but no still frame,
+// so the canvas cannot show their picture without loading the video
+// itself. One background agent downloads each clip, extracts a frame
+// with ffmpeg, uploads it and writes it back via setNodePoster —
+// one node at a time so posters appear incrementally.
+function posterBackfillTaskMessage(
+  canvasId: string,
+  missing: Array<{ id: string; title: string; mediaUrl: string }>,
+): string {
+  const lines = missing
+    .map((n, i) => `${i + 1}. nodeId=${n.id}「${n.title}」 mediaUrl=${n.mediaUrl}`)
+    .join("\n");
+  return [
+    `你是「Muse画布大王」的后台封面补抽任务。画布上有 ${missing.length} 个视频节点已经有视频、但还没有封面图，用户在画布上看不到画面。你的任务是逐个抽一帧封面图回填，不要给用户发消息，不要改动任何其他节点内容。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `canvasId：${canvasId}（只补这一张画布的节点）`,
+    ``,
+    `待补封面的节点：`,
+    lines,
+    ``,
+    `对每个节点依次做（做完一个立刻回填一个，不要攒到最后）：`,
+    `1. 下载视频到临时目录。mediaUrl 以 ./blobs/ 开头的是本空间 blob 相对路径：拼到本机 daemon 的空间地址后下载，即 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<./blobs/ 之后的部分>（端口用你运行环境里能访问 daemon 的那个；之前合成时间线下载片段用的就是这个方法）。mediaUrl 是 http(s) 完整链接就直接 curl -L 下载。`,
+    `2. 抽帧：ffmpeg -y -ss 0.5 -i <下载的视频> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster-<nodeId>.jpg（失败改 -ss 0 再试一次）。`,
+    `3. 上传封面图：artifact.invoke_action 调用 uploadMedia，参数 {"dataBase64":{"$file":"<poster jpg 本地路径>"},"mimeType":"image/jpeg","filename":"poster.jpg"}，拿到 url。`,
+    `4. 回填：artifact.invoke_action 调用 setNodePoster，参数 {"canvasId":"${canvasId}","nodeId":"<nodeId>","posterUrl":"<封面图 url>","mediaUrl":"<上面清单里该节点的 mediaUrl 原样>"}。`,
+    `某个节点下载或抽帧实在失败就跳过它、继续下一个，不要因为一个失败放弃全部，也不要拿别的视频的帧或无关图片凑数。全部处理完直接结束。`,
+  ].join("\n");
+}
+
+// Thumbnail backfill: image nodes created before thumbnails existed
+// only have the ~1MB original, and a wall of them loading full-size
+// left asset cards black on slow networks. One background agent
+// downloads each original (never regenerates it — no generation
+// quota spent), shrinks it to a width-480 JPEG, uploads it and
+// writes it back via setNodeThumb, one node at a time.
+function thumbBackfillTaskMessage(
+  canvasId: string,
+  missing: Array<{ id: string; title: string; mediaUrl: string }>,
+): string {
+  const lines = missing
+    .map((n, i) => `${i + 1}. nodeId=${n.id}「${n.title}」 mediaUrl=${n.mediaUrl}`)
+    .join("\n");
+  return [
+    `你是「Muse画布大王」的后台缩略图补做任务。画布上有 ${missing.length} 个图片节点只有约 1MB 的原图、还没有小图缩略图，用户在画布上看不到画面（全是黑卡）。你的任务是逐个把原图缩小成缩略图回填，不要给用户发消息，不要改动任何其他节点内容，更不要重新生成图片（不花生成额度，只下载已有原图缩小）。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `canvasId：${canvasId}（只补这一张画布的节点）`,
+    ``,
+    `待补缩略图的节点：`,
+    lines,
+    ``,
+    `对每个节点依次做（做完一个立刻回填一个，不要攒到最后）：`,
+    `1. 下载原图到临时目录。mediaUrl 以 ./blobs/ 开头的是本空间 blob 相对路径：拼到本机 daemon 的空间地址后下载，即 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<./blobs/ 之后的部分>（端口用你运行环境里能访问 daemon 的那个；之前补视频封面下载片段用的就是这个方法）。mediaUrl 是 http(s) 完整链接就直接 curl -L 下载。`,
+    `2. 缩小：ffmpeg -y -i <下载的原图> -vf scale=480:-2 -q:v 4 <临时目录>/thumb-<nodeId>.jpg。`,
+    `3. 上传缩略图：artifact.invoke_action 调用 uploadMedia，参数 {"dataBase64":{"$file":"<thumb jpg 本地路径>"},"mimeType":"image/jpeg","filename":"thumb.jpg"}，拿到 url。`,
+    `4. 回填：artifact.invoke_action 调用 setNodeThumb，参数 {"canvasId":"${canvasId}","nodeId":"<nodeId>","thumbUrl":"<缩略图 url>","mediaUrl":"<上面清单里该节点的 mediaUrl 原样>"}。`,
+    `某个节点下载或缩小实在失败就跳过它、继续下一个，不要因为一个失败放弃全部，也不要拿别的图片凑数。全部处理完直接结束。`,
+  ].join("\n");
+}
+
+// A job whose agent died without calling complete/fail must not spin
+// forever: past these ages it becomes failed-with-retry.
+const STALE_QUEUED_MS = 30 * 60 * 1000;
+const STALE_RUNNING_MS = 60 * 60 * 1000;
+
+async function failStaleJobs(ctx: Ctx, rows: JobRow[]): Promise<JobRow[]> {
+  const now = Date.now();
+  const stale = rows.filter((row) => {
+    const age = now - row.updatedAt.getTime();
+    return (
+      (row.status === "queued" && age > STALE_QUEUED_MS) ||
+      (row.status === "running" && age > STALE_RUNNING_MS)
+    );
+  });
+  if (!stale.length) return rows;
+  const db = ctx.db<typeof schema>();
+  for (const row of stale) {
+    const error = "生成超时没有返回，点「重试」重新生成。";
+    await db
+      .update(schema.generationJobs)
+      .set({ status: "failed", error, updatedAt: new Date() })
+      .where(eq(schema.generationJobs.id, row.id));
+    await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) =>
+      node.generationJobId === row.id
+        ? [{ ...node, status: "failed", generationError: error, generationStartedAt: null }]
+        : [node],
+    );
+  }
+  const staleIds = new Set(stale.map((r) => r.id));
+  return rows.map((row) =>
+    staleIds.has(row.id)
+      ? { ...row, status: "failed" as const, error: "生成超时没有返回，点「重试」重新生成。", updatedAt: new Date() }
+      : row,
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Agent creation panel: chat → plan → nodes/edges → generation        */
+/* ------------------------------------------------------------------ */
+
+// 短剧工作室 structured settings from the studio panel. Null for
+// ordinary Agent messages.
+const studioSettingsSchema = z.object({
+  sourceKind: z.enum(["idea", "script", "upload", "ecommerce"]).default("idea"),
+  episodes: z.number().int().min(1).max(100).default(1),
+  genres: z.array(z.string().max(20)).max(12).default([]),
+  market: z.enum(["domestic", "overseas"]).default("domestic"),
+  episodeDuration: z.number().int().min(30).max(300).default(90),
+});
+
+const agentSettingsSchema = z.object({
+  // fullauto = 全自动 (whole chain, batched, retry, compose, cover);
+  // auto = first batch only; confirm = nodes only, user generates.
+  mode: z.enum(["fullauto", "auto", "confirm"]).default("fullauto"),
+  mediaKind: z.enum(["video", "image", "3d"]).default("video"),
+  model: z.string().max(60).default("智能模型"),
+  aspect: z
+    .enum(["智能", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "3:2", "2:3", "4:5"])
+    .default("智能"),
+  resolution: z.enum(["智能", "480P", "720P", "1080P"]).default("智能"),
+  duration: z.number().min(1).max(60).default(5),
+  style: z.string().max(40).default(""),
+  count: z.number().int().min(1).max(8).default(1),
+  studio: studioSettingsSchema.nullable().default(null),
+});
+
+const agentAttachmentSchema = z.object({
+  name: z.string().max(200),
+  type: z.string().max(100),
+  url: z.string().max(4000),
+  nodeId: z.string().max(64).nullable().default(null),
+});
+
+const agentReferenceSchema = z.object({
+  nodeId: z.string().max(64),
+  title: z.string().max(200),
+  type: nodeTypeSchema,
+  url: z.string().max(4000).default(""),
+  content: z.string().max(2000).default(""),
+  // Chip thumbnail in the panel (image thumb / video poster) and
+  // the node's generation status at send time, so 「这个视频」 in
+  // the conversation points at exactly one known node.
+  thumbUrl: z.string().max(4000).default(""),
+  posterUrl: z.string().max(4000).default(""),
+  status: z.string().max(20).default(""),
+});
+
+const agentMessageSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  runId: z.string().nullable(),
+  role: z.enum(["user", "agent", "progress"]),
+  content: z.string(),
+  attachments: z.array(agentAttachmentSchema),
+  references: z.array(agentReferenceSchema),
+  settings: agentSettingsSchema.nullable(),
+  createdAt: z.string(),
+});
+
+const agentRunSchema = z.object({
+  id: z.string(),
+  sessionId: z.string(),
+  userMessageId: z.string(),
+  status: jobStatusSchema,
+  mode: z.enum(["fullauto", "auto", "confirm"]),
+  progress: z.string(),
+  error: z.string(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+const agentSessionSchema = z.object({
+  id: z.string(),
+  canvasId: z.string(),
+  title: z.string(),
+  messageCount: z.number(),
+  updatedAt: z.string(),
+});
+
+type AgentSettings = z.infer<typeof agentSettingsSchema>;
+type AgentMessageRow = typeof schema.agentMessages.$inferSelect;
+type AgentRunRow = typeof schema.agentRuns.$inferSelect;
+
+function toAgentMessage(row: AgentMessageRow): z.infer<typeof agentMessageSchema> {
+  const settings = parseJson<unknown>(row.settingsJson, null);
+  const parsedSettings = agentSettingsSchema.safeParse(settings);
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    runId: row.runId,
+    role: row.role,
+    content: row.content,
+    attachments: parseJson(row.attachmentsJson, []),
+    references: parseJson(row.referencesJson, []),
+    settings: parsedSettings.success ? parsedSettings.data : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+function toAgentRun(row: AgentRunRow): z.infer<typeof agentRunSchema> {
+  return {
+    id: row.id,
+    sessionId: row.sessionId,
+    userMessageId: row.userMessageId,
+    status: row.status,
+    mode: row.mode,
+    progress: row.progress,
+    error: row.error,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+// Built-in （官方） skill behaviours, keyed by the /name the user picks
+// in the panel. The background agent follows these definitions.
+// The mandatory storyboard chain, shared by every skill that makes
+// shots: 三视图 (identity) → 分镜图 (per-shot frame generated FROM
+// the three-view + scene/prop) → 镜头视频 (generated FROM the frame
+// as first frame + three-view identity lock). Never skip the frame.
+const STORYBOARD_CHAIN_RULE =
+  "分镜铁律（三视图→分镜图→镜头视频，缺一不可）：先有角色三视图/场景/道具资产图，再为每一镜建一个分镜图图片节点（studioRole=storyboard-frame，标题如「第1集·镜01分镜图」），最后才是镜头视频节点（studioRole=shot-video）。连线必须齐全：分镜表→分镜图、出场角色三视图/场景/道具→分镜图、分镜图→镜头视频、出场角色三视图→镜头视频。生成分镜图时 referenceMedia 必须放出场角色三视图+场景图（+道具图）的 {nodeId,title,type,url,content,role}（role 分别 character-three-view/scene/prop，url 用资产节点真实 mediaUrl），prompt 写死「严格保持三视图同一人物脸型五官发型服装体型，只换本镜动作表情机位场景；单帧画面不是三视图排版」。生成镜头视频时 referenceMedia 必须放对应分镜图（role=storyboard-frame，作首帧）+出场角色三视图（role=character-three-view，锁脸），且必须等分镜图生成完成（有 mediaUrl）后才能 enqueue 视频——服务端会拒绝没有分镜图的镜头视频，绝不跳过分镜图直接生成视频，也绝不只把 @节点名写进提示词冒充参考图。";
+
+const SKILL_GUIDES: Record<string, string> = {
+  短剧工作室:
+    "短剧工作室：按七阶段流水线做短剧——剧本大纲→资产区三视图/场景/道具→分镜表→逐镜分镜图（根据三视图生成）→镜头视频（以分镜图为首帧）→配音→时间线拼集。详细流水线见下方「短剧工作室流水线」一节，严格按它执行并分阶段汇报。",
+  剧本医生:
+    "剧本医生：诊断用户引用/粘贴的剧本（没有剧本就请用户先粘贴或 @引用脚本/文本节点，不要编造诊断对象）。建一个文本节点「剧本医生诊断」（studioRole=doctor、review=pending、version=R01），内容分节：①节奏（每集钩子位置、拖沓段落）②钩子（开场3秒、集尾悬念）③人设（动机、反差、记忆点）④逻辑漏洞（前后矛盾、降智桥段）⑤修改建议（逐条可执行，注明改哪一集哪一场、怎么改）。诊断要具体到集/场/台词，不要泛泛而谈。可再建一个文本节点「修改版大纲」给出改后分集大纲，连线 诊断→修改版大纲。文本内容你直接写好，不用 enqueueGeneration。",
+  视频反解:
+    "视频反解：分析用户引用/上传的视频（能拿到文件就下载后用 ffmpeg 抽帧逐帧看画面、镜头运动、光影与节奏），输出一个脚本节点（分镜表：镜号/时长/景别/画面提示词/台词）+ 每镜分镜图节点（studioRole=storyboard-frame）+ 对应镜头视频节点；画布上已有角色三视图/场景资产时，分镜图必须连上并以它们为参考生成。拿不到视频文件时不要编造具体画面，在回复里说明没能读到视频，并先建好空分镜表结构请用户补充。",
+  剧本资产一站成片:
+    "剧本资产一站成片：把用户的剧本/想法做成全链路——脚本节点（完整分镜表）→ 角色三视图/场景/道具资产图 → 逐镜分镜图（studioRole=storyboard-frame，根据三视图+场景图参考生成）→ 镜头视频（studioRole=shot-video，以分镜图为首帧+三视图锁脸）→ 配音/BGM 音频节点，全部左→右连线。先出三视图、再出分镜图、最后出视频，保证角色一致性，绝不跳过分镜图。",
+  电影广告全能导演:
+    "电影广告全能导演：按电影广告结构导演（3 秒钩子 → 产品/主体特写 → 情绪或卖点高潮 → 品牌收尾定格），先建主体/产品三视图或设定图资产，再出脚本节点（分镜表）+ 逐镜分镜图（根据三视图/设定图参考生成）+ 镜头视频（以分镜图为首帧），提示词写清镜头语言、光影和产品质感。",
+  角色四视图:
+    "角色四视图：为同一角色建 4 个图片节点（正面全身、侧面全身、背面全身、面部特写），提示词锁定同一长相、发型、服装、体型，纯色背景设定图风格；有参考图就用 @引用锁脸。四个节点竖排或 2×2 排布，不重叠。",
+  微表情导演:
+    "微表情导演：建人像视频节点，提示词细写微表情变化过程（眼神移动、眨眼、嘴角微动、呼吸感、情绪转折的时间点），近景/特写，浅景深；有角色参考图就作为首帧引用。",
+  多机位九宫格:
+    "多机位九宫格：建一个图片节点，提示词要求同一场景同一主体 9 个机位（全景、特写、俯拍、仰拍、侧面、背面、过肩、主观视角、远景）拼成 3×3 网格，风格光线一致。",
+  角色三视图:
+    "角色三视图：建一个图片节点，同一角色正面/侧面/背面全身并排，纯色背景，服装发型体型完全一致，设定图风格。",
+  光影校正:
+    "光影校正：基于引用图片建一个新的图片节点，提示词保留主体与构图，只校正光影（主光方向、面部阴影层次、轮廓光、避免死黑过曝），生成时把原图作为参考。",
+  图片超分画质增强:
+    "图片超分画质增强：基于引用/上传的图片建一个新的图片节点，提示词要求保持原图内容、构图、人物长相完全不变，只做高清增强（细节锐化、去噪、质感提升），生成时把原图作为参考图传入，目标分辨率用设置里的清晰度（智能则用最高档）。没有引用图片时在回复里请用户先 @引用或上传图片，不要凭空生成一张无关图冒充超分。",
+  创作分镜:
+    "创作分镜：把想法拆成电影级分镜——先确认/建角色三视图与场景资产图，再脚本节点分镜表（镜号/时长/景别/运镜/画面提示词/台词，运镜写清推拉摇移跟），再为每镜建分镜图节点（studioRole=storyboard-frame，根据出场角色三视图+场景图参考生成）并连线，最后建镜头视频节点（以分镜图为首帧）。画布上已有三视图就直接用它，不要重画一个新角色。",
+  一站式营销视频创作:
+    "一站式营销视频创作：按 UGC 带货结构（痛点钩子 → 产品展示 → 使用场景 → 卖点字幕感画面 → 行动号召收尾）先建产品/人物设定图资产，再出脚本节点 + 逐镜分镜图（根据设定图参考生成）+ 镜头视频（以分镜图为首帧）+ 口播音频节点，口播台词写进口播节点。",
+  剧情短片:
+    "剧情短片：标准工作流——想法先扩成故事梗概文本节点，再角色三视图/场景资产图，再脚本节点分镜表，再逐镜分镜图（根据三视图+场景图参考生成），再镜头视频（以分镜图为首帧+三视图锁脸），最后配音/BGM 节点，左→右连线成片链路。",
+  电商套图:
+    "电商套图：建一组风格统一的商品图片节点（主图、场景图、细节特写、尺寸/规格感图、卖点图共 4-5 张），同一商品外观、配色、光线一致，背景干净，适合电商平台。",
+  海报设计:
+    "海报设计：建海报图片节点（按设置画幅，默认竖版），提示词写清主视觉、标题文字位置与内容、营销氛围（节日/活动热点），文字尽量简短准确；可再建一个备选版式节点。",
+  品牌设计:
+    "品牌设计：根据公司名称、业务与客群，建品牌视觉节点组：Logo 方向图片节点（2 个不同方向）、品牌色与字体说明文本节点、应用场景图节点（名片/招牌/包装）。",
+  科普视频制作:
+    "科普视频制作：把科学问题做成讲解视频链路——讲解脚本节点（分镜表，台词通俗易懂）+ 每段分镜图节点（有讲解员/主体设定图就以它为参考生成）+ 镜头视频节点（以分镜图为首帧）+ 讲解配音音频节点。",
+  Goal: "Goal 模式：用户描述的是最终目标，你自己拆解达成目标需要的节点链路（脚本/图片/视频/音频），说明规划后执行。",
+  整理画布:
+    "整理画布：按项目/分组语义重新排布现有节点（不是简单网格）。详细排布规则见下方「整理画布规则」一节；只移动节点位置，不改内容、不删节点、不生成媒体，排完汇报分区结果。",
+  发布文案生成:
+    "发布文案生成：为待发布条目按目标平台分别写发布文案（标题/正文/话题标签/活动标签），贴合各平台风格，用 updatePublishItem 回填 copies 并把状态置为 copy-ready。详细规则见下方「待发布规则」一节。",
+  全自动发布:
+    "全自动发布：把待发布条目逐平台真实发布到用户已登录的创作者账号（浏览器自动化打开各平台创作者中心），每平台结果用 updatePublishItem 回填。登录失效/验证码/风控必须停下置 needs-login 让用户本人扫码或短信验证，绝不代输密码验证码、绝不编造发布成功、绝不重复发布已成功平台。详细规则见下方「待发布规则」一节。",
+};
+
+// 待发布 rules, injected for 发布文案生成 / 全自动发布 runs. Honest
+// boundary: the canvas has no platform publishing API and cannot
+// log in for the user — real publishing rides the user's own
+// logged-in creator accounts in the Muse browser, and stops for
+// QR/SMS verification whenever a platform asks.
+const PUBLISH_GUIDE = [
+  `【待发布规则 — 本次运行按这个执行】`,
+  `平台入口（首批五家，浏览器自动化真实路径）：抖音 https://creator.douyin.com/（内容管理→发布视频）、快手 https://cp.kuaishou.com/（内容发布）、小红书 https://creator.xiaohongshu.com/（发布笔记→上传视频）、微信视频号 https://channels.weixin.qq.com/（内容管理→视频→发表动态）、微博 https://weibo.com/（发微博上传视频/创作者中心）。其余平台（B站、今日头条/西瓜、百家号等）尚未接入，用户勾了也不要假装能发，在汇报里说明待接入。`,
+  `文案生成（发布文案生成技能）：先 getCanvas 读 publishQueue 里对应条目（用户需求里带条目 id）和视频节点内容/分镜，理解视频讲什么；为每个目标平台分别写：抖音=钩子标题+口语正文+热门话题；快手=直白标题+接地气描述+最多3个话题；小红书=笔记体标题（关键词靠前）+分段正文+3-5个精准话题；视频号=稳重短标题（6-16字）+简洁描述+2-3个话题；微博=话题体正文（#话题#）+一句话钩子。activity 写适合的平台活动/挑战标签（没有把握的活动不要编造活动名，写通用活动标签方向即可）。写好后调用 updatePublishItem：{canvasId, itemId, status:"copy-ready", copies:[{platform,title,body,hashtags,activity}]}，platform 用条目 platforms 里的 id。不要建画布节点冒充文案。`,
+  `全自动发布（全自动发布技能）：先 getCanvas 读 publishQueue 对应条目，核对视频 url、封面 url、各平台文案和已有 results——results 里 status=published 的平台直接跳过（防重复发布），只发未成功的目标平台。逐平台用浏览器打开创作者中心：先检查登录态（页面显示用户昵称/头像才算已登录）。未登录、要扫码、要短信验证码、要人脸/风控验证时：立即停下该平台，调用 updatePublishItem 把该平台 result 置 needs-login（message 写清去哪个平台扫码/短信），条目状态置 needs-login，继续下一个平台；绝不代输密码、验证码，绝不绕过风控。已登录则上传视频文件（videoUrl 是 ./blobs/ 相对路径就拼 daemon 空间地址下载成本地文件再上传，http(s) 直接下载）、选/传封面、填该平台标题/正文/话题/活动标签、按条目 scheduledAt 设平台定时（有的话）、发布；发布后回作品管理确认真的出现，拿到作品链接再回填 result {platform,status:"published",url,message:"",at:当前时间ISO}。上传失败/审核拦截/页面异常就回填 failed+具体原因，不要重试到触发风控。全部平台处理完：全成功条目状态 published；有 needs-login 则 needs-login；其余失败则 failed。最后 postAgentReply 汇报逐平台结果（成功链接/待登录平台/失败原因），没真发出去的绝不写已发布。`,
+  `创作者收益资格（实名、粉丝门槛、活动规则）由各平台决定，不要向用户承诺收益；文案里不要写保证上热门/保证收益之类的话。`,
+].join("\n");
+
+// 整理画布 protocol, injected when the user asks the Agent to tidy
+// the canvas （整理画布 / 排版）. Semantic zoning by project/group,
+// flow order inside each zone, position-only updates.
+const ORGANIZE_GUIDE = [
+  `【整理画布规则 — 本次运行按这个执行】`,
+  `1. 先 getCanvas 读全部节点、连线、分组。按语义归类分区：优先用 groupId 分组，其次 studioRole/episode（短剧资产区、第N集），再看标题前缀与内容主题（如「荒诞舞蹈」「第1集·镜01」），连线连通的节点尽量同区。每个项目/分组一个区，不要把不同项目混排，也不要简单按行列网格硬排。`,
+  `2. 布局：各区自上而下排成横向泳道（区与区纵向间隔 ≥220）；区内左→右按创作流程分列：剧本/文本 → 资产/角色图 → 图片/分镜图 → 视频/镜头 → 音频/配音 → 合成/成片 → 封面；同列节点竖排，间距横向 ≥110、纵向 ≥60，节点不重叠（宽度参考：脚本 420、图片/视频 240-340、文本 300、音频 320；高度约 200-420）。生成配置（config）节点放在它上游与下游之间。`,
+  `3. 只用 applyCanvasOps 的 updates 改 x/y（归属明显错位时可同时改 groupId），一次最多 60 个节点，节点多就分多次调用。绝不改标题、内容、媒体、状态，不删节点、不删连线、不新建无关节点。`,
+  `4. 纯整理任务不生成任何媒体、不合成、不做封面（除非用户在同一条需求里另外要求）。排完用 postAgentReply 汇报：分了几区、每区叫什么几个节点、总共移动了多少个节点。`,
+].join("\n");
+
+// 短剧工作室 six-stage pipeline. Injected into the agent task when
+// the user starts from the studio panel (settings.studio) or picks
+// the /短剧工作室 skill. Mirrors the studio form: script engineering,
+// asset lock-face, per-episode groups with review states, and a
+// timeline node for the final merge — with hard generation caps so
+// one run never burns the whole quota.
+function studioPipelineGuide(settings: AgentSettings): string {
+  const st = settings.studio ?? {
+    sourceKind: "idea" as const,
+    episodes: 1,
+    genres: [] as string[],
+    market: "domestic" as const,
+    episodeDuration: 90,
+  };
+  const aspect =
+    settings.aspect === "16:9" || settings.aspect === "1:1" || settings.aspect === "3:4"
+      ? settings.aspect
+      : "9:16";
+  const sourceLabel =
+    st.sourceKind === "idea"
+      ? "一句话想法（扩写成完整短剧）"
+      : st.sourceKind === "script"
+        ? "粘贴的剧本/小说（改编拆解，保留核心剧情与人物，不要整段照抄原文进节点）"
+        : st.sourceKind === "upload"
+          ? "上传的剧本文本文件（内容已附在用户需求里，改编拆解）"
+          : "电商短剧（围绕商品与卖点设计剧情，商品要自然植入并有特写镜头）";
+  const shotsPerEpisode = st.episodeDuration <= 60 ? "8-10" : st.episodeDuration <= 90 ? "10-12" : "12-15";
+  return [
+    `【短剧工作室流水线 — 本次运行按这个执行】`,
+    `参数：起点=${sourceLabel}；集数=${st.episodes}；题材=${st.genres.length ? st.genres.join("、") : "按内容自选"}；风格=${settings.style || "真人写实"}；画幅=${aspect}；市场=${st.market === "overseas" ? "出海（台词用英文，画面避免中文招牌文字）" : "国内（中文台词）"}；单集时长目标≈${st.episodeDuration}秒（每集 ${shotsPerEpisode} 个镜头，每镜 5-10 秒）。`,
+    `通用规则：所有新建节点 review="pending"（待确认）、version="R01"；资产节点 asset=true。applyCanvasOps 的 nodes 每项可带 groupId/asset/review/version/studioRole/episode，groups 参数可新建分组 [{id,title}]。分阶段执行：每完成一个阶段，先 postAgentReply 进度「阶段X/7 <阶段名>：<做了什么>」，再 applyCanvasOps 建该阶段节点（可多次调用，一次最多 60 节点）。布局：先 getCanvas 找空白区，整体左→右：剧本组 → 资产区（三视图/场景/道具）→ 第1集组（组内左→右：分镜表 → 分镜图列 → 镜头视频列 → 配音/时间线）→（第2集组在第1集组下方，依次向下）。节点间距横向≥90、纵向≥50，不重叠。`,
+    `阶段一 剧本：建分组「剧本」，内含 2 个文本节点（studioRole=outline）：「故事梗概与人物关系」（梗概、主角/反派/配角人设、人物关系、核心冲突与反转、题材钩子）和「分集大纲」（逐集一行：第N集 标题｜本集冲突｜集尾钩子；集数多时每集一行写满 ${st.episodes} 集）。内容直接写好，不用生成。`,
+    `阶段二 资产：建分组「资产区」。自动提取主要角色（最多 4 个）、主要场景（最多 3 个）、关键道具（最多 2 个），各建图片节点：角色=「角色卡-<名字>」studioRole=character、aspect=3:4，提示词锁脸写死：「同一角色三视图：正面/侧面/背面全身并排，纯色背景；长相（脸型/五官/发型发色）、服装、体型三面完全一致；<具体长相服装描述>；${settings.style || "真人写实"}风格，角色设定图」；场景=「场景-<名字>」studioRole=scene、aspect=${aspect}，空镜无人物；道具=「道具-<名字>」studioRole=prop、aspect=1:1，设定板。`,
+    `阶段三 拆分镜表：为第 1 集建分组「第1集」：1 个脚本节点「第1集·分镜表」studioRole=episode-script、episode=1，shots 粒度到秒级子镜头——no=镜号（01、02…），duration=时间码（如 0-6s、6-12s，累计≈${st.episodeDuration}s），shot=景别+运镜（如 近景·缓慢推镜），visual=画面提示词（主体动作、场景、光线、情绪，并写明出场资产 @角色卡-<名字> @场景-<名字>，末尾写「尾帧：<定格画面描述>，衔接下一镜」），dialogue=台词+音色（如 林晚（清冷女声，压低）：「……」${st.market === "overseas" ? "，台词用英文" : ""}；无台词写音效/BGM 提示）。`,
+    `阶段四 分镜图与镜头视频：然后为每一镜建分镜图图片节点「第1集·镜01分镜图」… studioRole=storyboard-frame、episode=1、aspect=${aspect}，content=本镜分镜图提示词（@出场角色卡-<名字> @场景-<名字> + 本镜景别/动作/表情/光线 + 写死「根据角色三视图生成：严格保持同一人物脸型五官发型服装体型，只换本镜动作表情机位场景；单帧电影画面，不是三视图排版」）；再为每镜建视频节点「第1集·镜01」… studioRole=shot-video、episode=1、aspect=${aspect}、duration=该镜秒数，content=可直接生成的视频提示词（以 @第1集·镜01分镜图 为首帧 + @角色卡-<名字> 锁脸 + 动作过程+运镜+台词口型提示+尾帧衔接下一镜）。连线必须齐全：大纲→分镜表；分镜表→每镜分镜图；出场资产（三视图/场景/道具）→对应分镜图；分镜图→对应镜头视频；出场角色三视图→对应镜头视频（锁脸）。布局：分镜表在组内最左，分镜图排成一列（按镜号竖排）在分镜表右侧，镜头视频排成一列在分镜图右侧、与分镜图逐镜对齐。绝不跳过分镜图把分镜表/三视图直接连到视频就生成。`,
+    st.episodes > 1
+      ? `多集结构（额度保护）：第 2-${st.episodes} 集只建结构不生成——每集建分组「第N集」+ 脚本节点「第N集·分镜表」（shots 写简版分镜：每镜一行时间码/景别/画面/台词要点）+ 每镜分镜图节点（studioRole=storyboard-frame，连好三视图/场景→分镜图→镜头视频）+ 镜头视频节点 + 时间线节点（见阶段七）。集数超过 10 时只建到第 10 集结构，其余集只在分集大纲里列出，并在汇报里说明。续跑方式写进汇报：用户在 Agent 里说「继续做第N集」，或点组头「整组生成」。`
+      : `单集试跑：只做第 1 集全链路。`,
+    settings.mode === "fullauto"
+      ? `阶段五 全自动生成（突破单轮限额、分批续跑到全部完成，严格按依赖顺序）：先生成资产图（三视图/场景/道具），再生成第 1 集全部的分镜图（根据三视图+场景图），再生成全部镜头视频（以分镜图为首帧+三视图锁脸），最后配音。按依赖分批 enqueueGeneration（每批并发上限 图片≤4、视频≤2、音频≤1，参数带 agentRunId），一批排完轮询 generationStatus 等它全部 done/failed（exec sleep 20-30 秒再查），再排下一批，直到全部生成完；每批更新进度，进度里必须报「分镜图 x/y」。失败自动重试 1 次；额度/限流就 sleep 90 秒重试、最多 3 轮，仍不行才暂停汇报卡在哪、已完成 x/y、剩哪些。参考传递是硬要求：分镜图的 referenceMedia 放出场三视图+场景（+道具）{nodeId,title,type,url,content,role}（role=character-three-view/scene/prop，url 必须是资产生成完成后的真实 mediaUrl——所以必须等资产 done 再 enqueue 分镜图）；镜头视频的 referenceMedia 放对应分镜图（role=storyboard-frame）+出场三视图（role=character-three-view），必须等分镜图 done 再 enqueue 视频，服务端会拒绝没有分镜图的镜头视频，不要跳过。prompt 拼完整（@资产+分镜表对应镜+尾帧衔接）。多集时仍只把第 1 集全链生成完，其余集保留结构，汇报里说明说「继续做第N集」续跑。`
+      : `阶段五 生成（${settings.mode === "auto" ? "自动模式" : "确认模式：跳过本阶段，只建节点"}）：${settings.mode === "auto" ? "用 enqueueGeneration 逐个排队，硬上限：图片≤6 张（优先主角三视图+场景/道具，其次第 1 集前 2 镜分镜图）、视频只生成第 1 集前 2 镜、音频≤1 条（阶段六配音）。顺序不能乱：先 enqueue 资产图，轮询 generationStatus 等资产 done 后再 enqueue 前 2 镜分镜图（referenceMedia 放三视图+场景真实 url+role），等分镜图 done 后才 enqueue 对应 2 条镜头视频（referenceMedia 放分镜图 role=storyboard-frame + 三视图 role=character-three-view）；等不到就只排到分镜图为止并在汇报里说明。其余节点保持待生成，在汇报里说明点分镜表「按三视图生成分镜图」/节点「立即生成」/组头「整组生成」续跑。prompt 拼完整（@资产+分镜表对应镜+尾帧衔接）。" : "汇报里告诉用户检查节点后点分镜表「按三视图生成分镜图」生成分镜图，再点节点「立即生成」或组头「整组生成」。"}`,
+    `阶段六 配音：第 1 集建音频节点「第1集·配音」studioRole=dubbing、episode=1，content=全集台词汇总（按镜号顺序，逐句标角色+音色+情绪）+ BGM 风格一句。连线：分镜表→配音。${settings.mode !== "confirm" ? "enqueueGeneration 生成这一条音频（全自动模式带 agentRunId 并等它完成）。" : ""}`,
+    settings.mode === "fullauto"
+      ? `阶段七 时间线+成片+封面（全自动）：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒）。连线：每个镜头视频→时间线、配音→时间线。等全部镜头+配音 done 后，自动 enqueueGeneration 合成时间线（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-第1集」aspect=${aspect}（吸睛封面：主角大特写+核心冲突画面+标题大字位置），enqueue 生成并等 done（进度【全自动·封面】）。`
+      : `阶段七 时间线：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒；点「一键合成」把已生成的片段+配音拼成整集）。连线：每个镜头视频→时间线、配音→时间线。不要自动 enqueue 时间线合成（片段可能还没生成完），等用户点节点上的「一键合成」。`,
+    `汇报（postAgentReply reply）：按阶段列清建了什么（大纲/资产几张/第1集几镜/配音/时间线）、分镜图生成了几张（分镜图 x/y，必须单列）、生成了什么（x/y）、没生成的为什么、用户下一步怎么续跑（确认/弃用/重拍在节点上点；整组生成在组头；片段齐了点时间线「一键合成」）。${settings.mode === "fullauto" ? "汇报必须包含可点击定位行（格式严格，每行一个）：成片节点：<时间线nodeId>「第1集·时间线」；封面节点：<封面nodeId>「封面-第1集」。" : ""}`,
+  ].join("\n");
+}
+
+function agentTaskMessage(args: {
+  runId: string;
+  sessionId: string;
+  canvasId: string;
+  content: string;
+  skillName: string;
+  skillTemplate: string;
+  settings: AgentSettings;
+  attachments: z.infer<typeof agentAttachmentSchema>[];
+  references: z.infer<typeof agentReferenceSchema>[];
+  history: Array<{ role: string; content: string }>;
+}): string {
+  const s = args.settings;
+  const skillGuide =
+    SKILL_GUIDES[args.skillName] ??
+    Object.entries(SKILL_GUIDES).find(([name]) => args.content.includes(`/${name}`))?.[1] ??
+    "";
+  const isStudio =
+    Boolean(s.studio) || args.skillName === "短剧工作室" || args.content.includes("/短剧工作室");
+  const isOrganize =
+    args.skillName === "整理画布" ||
+    /整理(一下)?画布|画布(太乱|整理|排版)|重新排布|排版一下/.test(args.content);
+  const refs = args.references.length
+    ? args.references
+        .map(
+          (r) =>
+            `- 「${r.title}」（${r.type}，nodeId=${r.nodeId}${r.status ? `，状态 ${r.status}` : ""}）${r.url ? `媒体：${r.url}` : "无媒体"}${r.content ? `，提示词/内容：${r.content}` : ""}`,
+        )
+        .join("\n")
+    : "（无）";
+  const atts = args.attachments.length
+    ? args.attachments
+        .map((a) => `- ${a.name}（${a.type}）${a.url}${a.nodeId ? `，已建画布节点 nodeId=${a.nodeId}` : ""}`)
+        .join("\n")
+    : "（无）";
+  const history = args.history.length
+    ? args.history.map((m) => `${m.role === "user" ? "用户" : "Agent"}：${m.content.slice(0, 500)}`).join("\n")
+    : "（这是本会话第一条）";
+  return [
+    `你是「Muse画布大王」里的创作 Agent。用户在画布右侧 Agent 面板里发了一条创作需求，你要直接在画布上建节点、连线，并按模式生成，最后在面板里汇报。不要让用户复制任何东西到聊天，也不要给用户发聊天消息。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `canvasId：${args.canvasId}（本次运行只属于这一张画布；下面所有 getCanvas / applyCanvasOps / enqueueGeneration / generationStatus 调用都必须带 "canvasId":"${args.canvasId}"，绝不要读写其他画布）`,
+    `runId：${args.runId}，sessionId：${args.sessionId}`,
+    `模式：${
+      s.mode === "fullauto"
+        ? "全自动模式（自主走完整链：规划→建节点连线→分批生成全部媒体→失败自动重试/额度等待续跑→合成成片→生成封面→汇报；不要中途停下来等用户点生成，也不要只排队就汇报完成）"
+        : s.mode === "auto"
+          ? "自动模式（建好节点后直接逐个生成首批）"
+          : "确认模式（只建节点和提示词，不自动生成，等用户在画布上点生成）"
+    }`,
+    `创作设置：类型 ${s.mediaKind === "video" ? "视频" : s.mediaKind === "image" ? "图片" : "3D模型（以 3D 风格渲染图片节点呈现）"}，模型 ${s.model}，比例 ${s.aspect}，清晰度 ${s.resolution}，时长 ${s.duration}s，风格 ${s.style || "（未指定）"}，生成数量 ${s.count}`,
+    args.skillName ? `用户选的技能：/${args.skillName}` : `用户没选技能，按普通创作需求处理。`,
+    skillGuide ? `技能行为定义：${skillGuide}` : "",
+    STORYBOARD_CHAIN_RULE,
+    args.skillName === "发布文案生成" || args.skillName === "全自动发布"
+      ? PUBLISH_GUIDE
+      : "",
+    isStudio ? studioPipelineGuide(s) : "",
+    isOrganize ? ORGANIZE_GUIDE : "",
+    args.skillTemplate ? `自定义技能提示词模板（按这个模板执行）：\n${args.skillTemplate}` : "",
+    ``,
+    `用户需求：`,
+    args.content,
+    ``,
+    `@引用 / 加入对话的画布节点（用户说「这个/它/上面那个」时指的就是这些节点，按 nodeId 精确对应，不要猜别的节点；要改它就用 applyCanvasOps 的 updates 改该 nodeId，要重新生成它就对该 nodeId 调 enqueueGeneration，不要新建一个无关节点冒充）：`,
+    refs,
+    ``,
+    `上传的参考附件：`,
+    atts,
+    ``,
+    `本会话之前的对话（上下文）：`,
+    history,
+    ``,
+    `执行步骤：`,
+    `1. 先用 artifact.invoke_action 调用 claimAgentRun，参数 {"runId":"${args.runId}"}。返回 claimed=false 就立即停止，不要重复执行。`,
+    `2. 用 getCanvas（参数 {"canvasId":"${args.canvasId}"}）读现有画布，了解已有节点、标题和布局，找到空白区域：新节点组放在现有内容右侧（x 从现有最大 x+节点宽 再加约 160 起）或下方空白处，左→右排布（脚本→图片→视频→音频），节点间距横向约 110、纵向约 60，不要和已有节点重叠。节点宽度参考：脚本 420、图片/视频 240-340、文本 300、音频 320；高度约 200-420。`,
+    s.mode === "fullauto"
+      ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
+      : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,review?,version?,studioRole?,episode?}],"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config（compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
+    s.mode === "fullauto"
+      ? [
+          `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
+          `5.1 列生成清单：把本次要生成的全部媒体节点（图片/视频/音频，含合成与封面）按依赖排序（资产三视图/场景/道具→分镜图→镜头视频→配音→合成成片→封面），总数记为 y，分镜图单独记为「分镜图 x/y」。只要任务里有镜头视频，就必须先有对应分镜图节点并排在视频之前生成，绝不跳过分镜图。纯整理画布、纯文本/脚本任务跳过生成、合成与封面，排完/写完直接汇报。`,
+          `5.2 分批生成：逐批调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia/agentRunId，canvasId 必须传 "${args.canvasId}"，agentRunId 必须传 "${args.runId}"，「停止全自动」靠它取消未开始的生成）。每批并发上限：图片≤4、视频≤2、音频≤1。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}，url 用真实 mediaUrl：分镜图必须带出场三视图（role=character-three-view）+场景（role=scene）+道具（role=prop），镜头视频必须带对应分镜图（role=storyboard-frame，首帧）+三视图（role=character-three-view，锁脸），且等上一阶段 done（有 mediaUrl）后才 enqueue 下一阶段。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio。分辨率：图片用 2K，视频用 1080p（清晰度 480P/720P 用 720p）。不要对 config 节点本身调 enqueueGeneration，要生成就对它的下游目标节点调。`,
+          `5.3 等批完成再续下一批：一批排完后轮询 generationStatus（参数 {"canvasId":"${args.canvasId}"}，返回本画布最近 job 的 status/error/resultMediaUrl），exec sleep 20-30 秒查一次，直到这一批全部 done/failed（单批最多等约 25 分钟）；每完成一批发进度「【全自动·生成 x/y】已完成 x 个（分镜图 a/b），正在生成<下一批节点标题>」（x=累计已完成数，a/b=分镜图已完成/总数，没有分镜图就省略括号）。全部批次跑完才进入合成/封面，不要因为超过 4 图/2 视频就停下让用户发「继续」。`,
+          `5.4 失败自动重试：某 job failed 先看 error。普通失败（工具抖动、内容被拒）对同一 nodeId 自动重试 1 次（内容被拒就微调 prompt 避开被拒元素再重试）；额度不足/限流/排队等待类：exec sleep 90 秒后重试，最多 3 轮等待续跑。仍不行才暂停：发进度「【全自动·暂停】卡在<节点标题>：<原因>，已完成 x/y，还剩<节点标题+nodeId 清单>」，然后按第 7 步 status=failed 汇报，用户点「继续全自动」会复用已完成节点续跑。`,
+          `5.5 合成成片：任务含 ≥2 条视频片段、或用户要成片/整集/拼起来时，建 compose 节点「成片-<主题>」（已有 timeline/合成节点就用它），把片段视频与配音音频连入（applyCanvasOps edges），发进度「【全自动·合成】…」，enqueueGeneration 合成（nodeType=compose，referenceMedia 放片段+配音，带 agentRunId）并轮询等 done；合成失败按 5.4 重试。单条视频任务跳过合成，该视频即成片。`,
+          `5.6 生成封面：视频/成片任务建图片节点「封面-<主题>」（画幅跟成片，竖版 9:16），提示词做吸睛社交封面（主体大特写、强对比配色、标题大字排版位置、情绪钩子），发进度「【全自动·封面】…」，enqueue 生成并等 done。纯图片任务本身即封面，不另建；纯文本/脚本/整理任务跳过。`,
+          `5.7 停止检查：每次 enqueueGeneration / applyCanvasOps / postAgentReply 后留意返回；报错含「已停止」或 runStatus=cancelled 说明用户点了「停止全自动」，立即停手结束，不要再建节点或生成。`,
+          `5.8 继续/复用：用户需求以「继续全自动」开头时，先 getCanvas 盘点已有节点：status=done 且有 mediaUrl 的直接复用、绝不重复生成，只补生成 draft/failed/缺失的节点和未完成的合成/封面；汇报写清复用了几个、新生成几个。`,
+        ].join("\n")
+      : s.mode === "auto"
+        ? `5. 自动模式生成：对新建的媒体节点逐个调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia，canvasId 必须传 "${args.canvasId}"）。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}（分镜图带三视图+场景、镜头视频带分镜图+三视图，url 用真实 mediaUrl；上一阶段没生成好就不要 enqueue 下一阶段，在汇报里说明续跑方式）。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio、脚本 Muse 脚本、文本 Muse 文本。分辨率：图片用 2K（清晰度 1080P 也用 2K），视频用 1080p（清晰度 480P/720P 就用 720p）。单次运行上限：图片最多生成 6 张（资产三视图/场景优先，其次分镜图）、视频最多 2 条（且对应分镜图已生成）、音频最多 1 条；超出的节点只建不生成，在汇报里说明用户可点节点上的「立即生成」，或切「全自动」模式一句话跑完整链。脚本/文本节点内容你已经写好就不用再生成。生成前先 postAgentReply 进度「正在生成：…」。注意 enqueueGeneration 只是排队，后台会自动生成并回填节点，你不用等它完成。不要对 config（生成配置）节点本身调 enqueueGeneration，要生成就对它的下游目标节点调（没有下游就先建一个对应类型节点连在它右侧）。`
+        : `5. 确认模式：不要调用 enqueueGeneration，只建节点和提示词，在汇报里告诉用户检查后点节点「立即生成」。`,
+    s.mode === "fullauto"
+      ? `6. 全部完成后先发进度「【全自动·完成】生成 x/y，成片与封面已就绪」，再用 postAgentReply 汇报：{"runId":"${args.runId}","kind":"reply","status":"done","content":"<汇报>"}。汇报必须包含可点击定位行（格式严格，每行一个，nodeId 用真实节点 id）：成片节点：<nodeId>「<标题>」；封面节点：<nodeId>「<标题>」（没有成片/封面就省略对应行）。再列建了哪些节点、生成 x/y、分镜图 a/b（有分镜图就必须单列）、失败重试过什么。汇报简洁具体，用中文。`
+      : `6. 完成后用 postAgentReply 汇报：{"runId":"${args.runId}","kind":"reply","status":"done","content":"<汇报：建了哪些节点、连了什么线、生成了/排队了什么、没生成的为什么、下一步建议>"}。汇报简洁具体，用中文。`,
+    `7. 任何一步失败，用 postAgentReply：{"runId":"${args.runId}","kind":"reply","status":"failed","content":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
+    ``,
+    `只做这一次运行，不要顺手改画布上无关的节点。`,
+  ]
+    .filter((line) => line !== "")
+    .join("\n");
+}
+
+// An agent run whose task died without reporting must not spin
+// forever in the panel: past these ages it becomes failed + retry.
+const STALE_AGENT_QUEUED_MS = 15 * 60 * 1000;
+const STALE_AGENT_RUNNING_MS = 60 * 60 * 1000;
+
+async function failStaleAgentRuns(ctx: Ctx, rows: AgentRunRow[]): Promise<AgentRunRow[]> {
+  const now = Date.now();
+  const stale = rows.filter((row) => {
+    const age = now - row.updatedAt.getTime();
+    // A queued run with no taskId is a 插话 message legitimately
+    // waiting its turn behind the current run — never stale-fail
+    // it; promotion spawns it when the predecessor finishes.
+    return (
+      (row.status === "queued" && row.taskId && age > STALE_AGENT_QUEUED_MS) ||
+      (row.status === "running" && age > STALE_AGENT_RUNNING_MS)
+    );
+  });
+  if (!stale.length) return rows;
+  const db = ctx.db<typeof schema>();
+  const error = "Agent 运行超时没有返回，点「重试发送」再试一次。";
+  for (const row of stale) {
+    await db
+      .update(schema.agentRuns)
+      .set({ status: "failed", error, progress: "运行超时", updatedAt: new Date() })
+      .where(eq(schema.agentRuns.id, row.id));
+  }
+  const staleIds = new Set(stale.map((r) => r.id));
+  return rows.map((row) =>
+    staleIds.has(row.id)
+      ? { ...row, status: "failed" as const, error, progress: "运行超时", updatedAt: new Date() }
+      : row,
+  );
+}
+
+// Spawn the background agent for one run. Shared by sendAgentMessage
+// (immediate run) and queue promotion （插话 run whose turn came).
+async function spawnAgentRunTask(
+  ctx: Ctx,
+  args: Parameters<typeof agentTaskMessage>[0],
+): Promise<{ spawned: boolean; taskId: string | null; error: string | null }> {
+  try {
+    const result = await ctx.agent.spawnTask(agentTaskMessage(args), {
+      expectsAction: "postAgentReply",
+      dedupeKey: `canvas-agent-${args.runId}`,
+    });
+    if (result.ok) return { spawned: true, taskId: result.taskId, error: null };
+    return { spawned: false, taskId: null, error: result.error };
+  } catch (e) {
+    return { spawned: false, taskId: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+// 任务中插话 queue: when no run in the session is active, spawn the
+// oldest waiting （排队中， taskId null) run exactly as it was sent —
+// content, skill, settings, attachments and references all come
+// from the stored message/run rows. Called when a run finishes
+// (postAgentReply), on panel poll (listAgentMessages, covers a
+// predecessor that died silently), and on send. A spawn failure
+// fails that run honestly and tries the next in line.
+async function promoteNextQueuedAgentRun(ctx: Ctx, sessionId: string): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const recent = await db
+      .select()
+      .from(schema.agentRuns)
+      .where(eq(schema.agentRuns.sessionId, sessionId))
+      .orderBy(desc(schema.agentRuns.createdAt))
+      .limit(100);
+    const runs = recent.reverse();
+    const active = runs.some(
+      (r) => r.status === "running" || (r.status === "queued" && r.taskId),
+    );
+    if (active) return;
+    const next = runs.find((r) => r.status === "queued" && !r.taskId);
+    if (!next) return;
+    const msgRows = await db
+      .select()
+      .from(schema.agentMessages)
+      .where(eq(schema.agentMessages.id, next.userMessageId))
+      .limit(1);
+    const msg = msgRows[0];
+    if (!msg) {
+      await db
+        .update(schema.agentRuns)
+        .set({ status: "failed", error: "排队消息找不到了，请重新发送。", progress: "运行失败", updatedAt: new Date() })
+        .where(eq(schema.agentRuns.id, next.id));
+      continue;
+    }
+    const allMsgs = await db
+      .select()
+      .from(schema.agentMessages)
+      .where(eq(schema.agentMessages.sessionId, sessionId))
+      .orderBy(schema.agentMessages.createdAt)
+      .limit(200);
+    const history = allMsgs
+      .filter((m) => m.id !== msg.id && m.createdAt.getTime() <= msg.createdAt.getTime() && m.role !== "progress")
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const parsedSettings = agentSettingsSchema.safeParse(parseJson(msg.settingsJson, {}));
+    const settings = parsedSettings.success ? parsedSettings.data : agentSettingsSchema.parse({});
+    const sessionRows = await db
+      .select({ canvasId: schema.agentSessions.canvasId })
+      .from(schema.agentSessions)
+      .where(eq(schema.agentSessions.id, sessionId))
+      .limit(1);
+    const { spawned, taskId, error } = await spawnAgentRunTask(ctx, {
+      runId: next.id,
+      sessionId,
+      canvasId: sessionRows[0]?.canvasId ?? LEGACY_CANVAS_ID,
+      content: msg.content,
+      skillName: next.skillName,
+      skillTemplate: next.skillTemplate,
+      settings,
+      attachments: parseJson(msg.attachmentsJson, []),
+      references: parseJson(msg.referencesJson, []),
+      history,
+    });
+    if (spawned) {
+      await db
+        .update(schema.agentRuns)
+        .set({ taskId, progress: "排队结束，正在执行…", updatedAt: new Date() })
+        .where(eq(schema.agentRuns.id, next.id));
+      return;
+    }
+    await db
+      .update(schema.agentRuns)
+      .set({
+        status: "failed",
+        error: `Agent 没能启动：${error ?? "未知原因"}。点「重试发送」再试一次。`,
+        progress: "启动失败",
+        updatedAt: new Date(),
+      })
+      .where(eq(schema.agentRuns.id, next.id));
+  }
+}
+
+// Voice transcription fallback task: the browser recorded audio
+// (no Web Speech API), uploaded it to blob storage, and this
+// background agent transcribes it for real with faster-whisper and
+// writes the Chinese text back for the composer to fill in.
+function transcriptionTaskMessage(job: {
+  id: string;
+  audioUrl: string;
+  mimeType: string;
+}): string {
+  return [
+    `你是「Muse画布大王」的后台语音转写任务。用户在画布里用麦克风说了一段话，浏览器没有语音识别，录音已上传，你要把录音转成中文文字回填，不要给用户发消息，不要改画布。`,
+    ``,
+    `空间 slug：libtvshi-wu-xian-hua-bu`,
+    `jobId：${job.id}`,
+    `录音文件：${job.audioUrl}（${job.mimeType || "audio"}）`,
+    ``,
+    `执行步骤：`,
+    `1. 下载录音到临时目录。audioUrl 以 ./blobs/ 开头的是本空间 blob 相对路径：拼到本机 daemon 的空间地址后下载，即 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<./blobs/ 之后的部分>（端口用你运行环境里能访问 daemon 的那个）；是 http(s) 完整链接就直接 curl -L 下载。下载失败就调用 failTranscription 说明原因。`,
+    `2. 转写（中文，要快——用户在输入框前等着）：优先用本机 faster-whisper：~/workspace/video-toolkit/.venv/bin/python -c 用 faster_whisper.WhisperModel("base", device="cpu", compute_type="int8") 转写，language="zh"，vad_filter=True，拼接所有 segment 文本（base 模型小、下载快，短语音指令够用；如果 "small" 模型已在本地缓存里可以直接用 small 更准）。base 下载失败就退到 "tiny"。也可以用你环境里现成的语音转文字工具/技能，但必须是真转写录音内容，不许编造。整个转写请在几分钟内完成，不要长时间下载大模型让用户干等。`,
+    `3. 转写出文字后调用 completeTranscription：{"jobId":"${job.id}","text":"<转写出的中文原文，保留原意，不要润色扩写>"}。`,
+    `4. 录音里没有可辨认的人声、或转写工具实在不可用，调用 failTranscription：{"jobId":"${job.id}","error":"<给用户看的中文原因，如：没听清，请靠近麦克风再说一次>"}，然后结束。`,
+  ].join("\n");
+}
+
+const uploadResponse = z.object({ url: z.string(), key: z.string() });
+
+export const Actions = {
+  listCanvases: defineAction({
+    description:
+      "Lists the user's canvas projects for the home page, most recently updated first, each with its name, node count, a thumbnail from its first image/video poster, and update time.",
+    request: z.object({}),
+    response: z.object({ canvases: z.array(canvasSummarySchema) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.canvases)
+        .orderBy(desc(schema.canvases.updatedAt))
+        .limit(200);
+      return { canvases: rows.map(summarizeCanvas) };
+    },
+  }),
+
+  createCanvas: defineAction({
+    description:
+      "Creates a brand-new, truly blank canvas project (zero nodes, zero edges, no example or template content) named 未命名画布 N unless a title is given, persisted server-side so it appears on the home page and survives reopening.",
+    request: z.object({
+      title: z.string().trim().min(1).max(120).optional(),
+    }),
+    response: z.object({
+      canvas: canvasSummarySchema,
+      data: getCanvasResponse,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ title: schema.canvases.title })
+        .from(schema.canvases)
+        .limit(500);
+      let title = args.title?.trim() ?? "";
+      if (!title) {
+        let maxN = 0;
+        for (const row of rows) {
+          const match = row.title.match(/^未命名画布\s*(\d+)$/);
+          if (match) maxN = Math.max(maxN, Number(match[1]));
+        }
+        title = `未命名画布 ${maxN + 1}`;
+      }
+      const now = new Date();
+      const id = `canvas-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const data = emptyCanvas(title);
+      await db.insert(schema.canvases).values({
+        id,
+        title,
+        data: JSON.stringify(data),
+        createdAt: now,
+        updatedAt: now,
+      });
+      const row: CanvasRow = {
+        id,
+        title,
+        data: JSON.stringify(data),
+        createdAt: now,
+        updatedAt: now,
+      };
+      return {
+        canvas: summarizeCanvas(row),
+        data: { ...data, canvasId: id, updatedAt: now.toISOString() },
+      };
+    },
+  }),
+
+  renameCanvas: defineAction({
+    description:
+      "Renames one canvas project on the home page; the new name is stored in the canvas document so it matches the project name shown inside the canvas.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      title: z.string().trim().min(1).max(120),
+    }),
+    response: z.object({ ok: z.literal(true), canvas: canvasSummarySchema }),
+    async handler(ctx, args): Promise<{ ok: true; canvas: CanvasSummary }> {
+      const data = await loadCanvas(ctx, args.canvasId);
+      const updatedAt = await storeCanvas(ctx, args.canvasId, {
+        ...data,
+        title: args.title,
+      });
+      const row = await loadCanvasRow(ctx, args.canvasId);
+      return {
+        ok: true,
+        canvas: summarizeCanvas({ ...row, updatedAt }),
+      };
+    },
+  }),
+
+  deleteCanvas: defineAction({
+    description:
+      "Deletes one canvas project after the user confirms on the home page, together with its generation jobs and Agent sessions/messages/runs, so no background work can resurrect or write into it. Other canvases are untouched.",
+    request: z.object({ canvasId: canvasIdSchema }),
+    response: z.object({
+      ok: z.literal(true),
+      deleted: z.boolean(),
+      deletedJobs: z.number(),
+      deletedSessions: z.number(),
+    }),
+    async handler(ctx, args): Promise<{ ok: true; deleted: boolean; deletedJobs: number; deletedSessions: number }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select({ id: schema.canvases.id })
+        .from(schema.canvases)
+        .where(eq(schema.canvases.id, args.canvasId))
+        .limit(1);
+      if (!rows[0]) {
+        return { ok: true, deleted: false, deletedJobs: 0, deletedSessions: 0 };
+      }
+      const jobRows = await db
+        .select({ id: schema.generationJobs.id })
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.canvasId, args.canvasId));
+      const sessionRows = await db
+        .select({ id: schema.agentSessions.id })
+        .from(schema.agentSessions)
+        .where(eq(schema.agentSessions.canvasId, args.canvasId));
+      const sessionIds = sessionRows.map((row) => row.id);
+      if (sessionIds.length) {
+        await db
+          .delete(schema.agentMessages)
+          .where(inArray(schema.agentMessages.sessionId, sessionIds));
+        await db
+          .delete(schema.agentRuns)
+          .where(inArray(schema.agentRuns.sessionId, sessionIds));
+        await db
+          .delete(schema.agentSessions)
+          .where(eq(schema.agentSessions.canvasId, args.canvasId));
+      }
+      await db
+        .delete(schema.generationJobs)
+        .where(eq(schema.generationJobs.canvasId, args.canvasId));
+      await db
+        .delete(schema.canvases)
+        .where(eq(schema.canvases.id, args.canvasId));
+      return {
+        ok: true,
+        deleted: true,
+        deletedJobs: jobRows.length,
+        deletedSessions: sessionRows.length,
+      };
+    },
+  }),
+
+  getCanvas: defineAction({
+    description:
+      "Loads one saved canvas project by canvasId (nodes, edges, groups, templates, history); a newly created canvas is truly blank with no example workflow, leftover preset example nodes are removed, and legacy pending nodes become failed-with-retry. Omitting canvasId loads the original pre-multi-canvas project.",
+    request: z.object({ canvasId: canvasIdSchema }),
+    response: getCanvasResponse,
+    async handler(ctx, args): Promise<z.infer<typeof getCanvasResponse>> {
+      const row = await loadCanvasRow(ctx, args.canvasId);
+      const loaded = await loadCanvas(ctx, args.canvasId);
+      const { data, changed } = normalizeLegacyStatuses(loaded);
+      const updatedAt = changed
+        ? await storeCanvas(ctx, args.canvasId, data)
+        : row.updatedAt;
+      return {
+        ...data,
+        canvasId: args.canvasId,
+        updatedAt: updatedAt.toISOString(),
+      };
+    },
+  }),
+
+  saveCanvas: defineAction({
+    description:
+      "Autosaves one canvas project's whole document (nodes, edges, groups, templates, history) by canvasId so edits survive refresh, returning home, and reopening; other canvases are untouched.",
+    request: canvasSchema.extend({ canvasId: canvasIdSchema }),
+    response: saveCanvasResponse,
+    async handler(ctx, args): Promise<z.infer<typeof saveCanvasResponse>> {
+      // Never persist blob: object URLs — they die with the tab. The
+      // node's localOnly flag survives so the UI can ask for a re-drop.
+      // Strip the retired example here too, so an already-open client
+      // autosaving its stale copy cannot resurrect preset nodes.
+      const { canvasId: _canvasId, ...docArgs } = args;
+      const cleaned: CanvasData = stripPresetExample({
+        ...docArgs,
+        viewport: { x: 0, y: 0, k: 0 },
+        nodes: args.nodes.map((n) => ({
+          ...n,
+          ...(n.mediaUrl.startsWith("blob:")
+            ? { mediaUrl: "", localOnly: true }
+            : {}),
+          ...(n.posterUrl.startsWith("blob:") ? { posterUrl: "" } : {}),
+          ...(n.thumbUrl.startsWith("blob:") ? { thumbUrl: "" } : {}),
+        })),
+      }).data;
+      // Preserve server-side additions the client has not seen yet
+      // (Agent-created nodes/edges, generation sibling nodes), and
+      // never let a stale autosave revert a finished generation
+      // back to 生成中 with no media.
+      const stored = await loadCanvas(ctx, args.canvasId);
+      const incomingIds = new Set(cleaned.nodes.map((n) => n.id));
+      const baseIds = new Set(args.baseNodeIds);
+      const storedById = new Map(stored.nodes.map((n) => [n.id, n]));
+      const mergedNodes = cleaned.nodes.map((n) => {
+        const server = storedById.get(n.id);
+        // A poster/thumbnail backfilled server-side (ensureVideoPosters /
+        // ensureImageThumbs / completeGeneration) must not be wiped by
+        // a stale autosave from a client that has not merged it yet.
+        const withPoster =
+          server && server.mediaUrl === n.mediaUrl && (server.posterUrl || server.thumbUrl)
+            ? {
+                ...n,
+                posterUrl: n.posterUrl || server.posterUrl,
+                thumbUrl: n.thumbUrl || server.thumbUrl,
+              }
+            : n;
+        if (
+          server &&
+          server.status === "done" &&
+          server.generationJobId &&
+          server.generationJobId === n.generationJobId &&
+          n.status === "generating"
+        ) {
+          return {
+            ...withPoster,
+            status: "done" as const,
+            mediaUrl: server.mediaUrl || n.mediaUrl,
+            posterUrl: server.posterUrl || withPoster.posterUrl,
+            thumbUrl: server.thumbUrl || withPoster.thumbUrl,
+            localOnly: server.localOnly,
+            content: server.type === "text" ? server.content : n.content,
+            shots: server.type === "script" && server.shots.length ? server.shots : n.shots,
+            generationError: "",
+            generationStartedAt: null,
+          };
+        }
+        return withPoster;
+      });
+      const preservedNodes = stored.nodes.filter(
+        (n) => !incomingIds.has(n.id) && !baseIds.has(n.id),
+      );
+      const finalNodes = [...mergedNodes, ...preservedNodes].slice(0, 500);
+      const finalIds = new Set(finalNodes.map((n) => n.id));
+      const incomingEdgeIds = new Set(cleaned.edges.map((e) => e.id));
+      const baseEdgeIds = new Set(args.baseEdgeIds);
+      const preservedEdges = stored.edges.filter(
+        (e) =>
+          !incomingEdgeIds.has(e.id) &&
+          !baseEdgeIds.has(e.id) &&
+          finalIds.has(e.from) &&
+          finalIds.has(e.to),
+      );
+      // Same preservation for groups the Agent just created （资产区 /
+      // 第N集）: keep a stored group the client has not merged yet as
+      // long as a surviving node still belongs to it. A group the
+      // user ungrouped has no members left, so it stays deleted.
+      const incomingGroupIds = new Set(cleaned.groups.map((g) => g.id));
+      const referencedGroupIds = new Set(
+        finalNodes.map((n) => n.groupId).filter((id): id is string => Boolean(id)),
+      );
+      const preservedGroups = stored.groups.filter(
+        (g) => !incomingGroupIds.has(g.id) && referencedGroupIds.has(g.id),
+      );
+      // 待发布 queue merge: per item the newer updatedAt wins, so
+      // Agent-written publish results/copies survive a stale client
+      // autosave, and client edits survive Agent writes. Stored
+      // items the client has never seen are preserved; seen-but-
+      // absent items were deleted by the user and stay deleted.
+      const storedPublishById = new Map(stored.publishQueue.map((it) => [it.id, it]));
+      const incomingPublishIds = new Set(cleaned.publishQueue.map((it) => it.id));
+      const basePublishIds = new Set(args.basePublishIds);
+      const mergedPublish = cleaned.publishQueue.map((it) => {
+        const server = storedPublishById.get(it.id);
+        return server && server.updatedAt > it.updatedAt ? server : it;
+      });
+      const preservedPublish = stored.publishQueue.filter(
+        (it) => !incomingPublishIds.has(it.id) && !basePublishIds.has(it.id),
+      );
+      const { data } = normalizeLegacyStatuses({
+        ...cleaned,
+        nodes: finalNodes,
+        edges: [...cleaned.edges, ...preservedEdges].slice(0, 1000),
+        groups: [...cleaned.groups, ...preservedGroups].slice(0, 100),
+        publishQueue: [...mergedPublish, ...preservedPublish].slice(0, 100),
+      });
+      const updatedAt = await storeCanvas(ctx, args.canvasId, data);
+      return { ok: true, canvasId: args.canvasId, updatedAt: updatedAt.toISOString() };
+    },
+  }),
+
+  uploadMedia: defineAction({
+    description:
+      "Stores a media file dropped or picked in the canvas into the space's blob storage and returns a persistent URL for the node preview.",
+    request: z.object({
+      dataBase64: z.string().min(1).max(24_000_000),
+      mimeType: z.string().min(1).max(100),
+      filename: z.string().max(200),
+    }),
+    response: uploadResponse,
+    async handler(ctx, args): Promise<z.infer<typeof uploadResponse>> {
+      const binary = atob(args.dataBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const ext = (args.filename.split(".").pop() ?? "bin").toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+      const key = `canvas-media/${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      const url = await ctx.blobs.getUrl(key);
+      return { url, key };
+    },
+  }),
+
+  enqueueGeneration: defineAction({
+    description:
+      "Starts in-canvas generation for one node in the canvas named by canvasId: creates a generation job owned by that canvas, marks the node generating, and spawns a background agent task that generates and writes the result back onto that canvas's node.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      nodeId: z.string().min(1).max(64),
+      nodeType: nodeTypeSchema,
+      title: z.string().max(200),
+      // Node's own prompt text, so the stored document matches what
+      // the user sees even if autosave has not flushed yet.
+      content: z.string().max(20000),
+      // Full assembled prompt: @ references + upstream context + params.
+      prompt: z.string().min(1).max(30000),
+      params: generationParamsSchema,
+      referenceMedia: z.array(referenceMediaSchema).max(20),
+      // 全自动 run that owns this generation (停止全自动 cancels by
+      // it). Null/absent = the user's own manual generation.
+      agentRunId: z.string().max(64).nullable().default(null),
+    }),
+    response: z.object({
+      jobId: z.string(),
+      status: jobStatusSchema,
+      spawned: z.boolean(),
+      taskId: z.string().nullable(),
+      error: z.string().nullable(),
+      // Active (queued/running) jobs already ahead of this one, so
+      // the canvas can show a real queue position.
+      queueAhead: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      // The owning canvas must exist; a deleted canvas gets no new
+      // jobs and is never resurrected by generation.
+      await loadCanvasRow(ctx, args.canvasId);
+      // A stopped 全自动 run must not enqueue anything further: the
+      // background agent sees this error and stops its chain. A run
+      // from another canvas must not enqueue here either.
+      if (args.agentRunId) {
+        const runRows = await db
+          .select({
+            status: schema.agentRuns.status,
+            sessionId: schema.agentRuns.sessionId,
+          })
+          .from(schema.agentRuns)
+          .where(eq(schema.agentRuns.id, args.agentRunId))
+          .limit(1);
+        const run = runRows[0];
+        if (!run) throw new Error("全自动运行不存在，不再排队新的生成。");
+        if (run.status === "cancelled") {
+          throw new Error("全自动已停止，不再排队新的生成。");
+        }
+        const sessionRows = await db
+          .select({ canvasId: schema.agentSessions.canvasId })
+          .from(schema.agentSessions)
+          .where(eq(schema.agentSessions.id, run.sessionId))
+          .limit(1);
+        if (sessionRows[0] && sessionRows[0].canvasId !== args.canvasId) {
+          throw new Error("这个全自动任务属于另一张画布，不能在这里生成。");
+        }
+      }
+      // 三视图 → 分镜图 → 镜头视频 hard chain: merge the node's real
+      // upstream media into the job references (role-tagged, stored
+      // URLs) no matter what the caller passed, and refuse to skip
+      // a stage. Compose/timeline jobs keep their clip order as-is.
+      const canvasData = await loadCanvas(ctx, args.canvasId);
+      const targetNode = canvasData.nodes.find((n) => n.id === args.nodeId);
+      const isComposeJob =
+        args.nodeType === "compose" ||
+        targetNode?.type === "compose" ||
+        targetNode?.studioRole === "timeline";
+      const referenceMedia = isComposeJob
+        ? args.referenceMedia
+        : mergeReferenceMedia(canvasData, targetNode, args.content, args.referenceMedia);
+      let prompt = args.prompt;
+      if (!isComposeJob && targetNode?.studioRole === "storyboard-frame") {
+        const threeViews = referenceMedia.filter(
+          (r) => r.role === "character-three-view",
+        );
+        if (!threeViews.some((r) => r.url)) {
+          if (threeViews.length) {
+            throw new Error(
+              "分镜图缺少可用的三视图参考：角色三视图还没生成好，先生成三视图，再按三视图生成分镜图。",
+            );
+          }
+          if (canvasData.nodes.some((n) => isCharacterAsset(n) && n.mediaUrl)) {
+            throw new Error(
+              "分镜图缺少三视图参考：把出场角色的三视图（角色卡）连到分镜图左侧，或在分镜图提示词里 @角色卡，再生成。分镜图必须根据三视图生成，不能凭空画。",
+            );
+          }
+        }
+        if (!prompt.includes("分镜图锁定")) {
+          prompt +=
+            "\n\n分镜图锁定：根据参考媒体里的角色三视图（+场景图/道具图）生成本镜分镜图，严格保持同一人物脸型、五官、发型发色、服装、体型一致，只换本镜动作、表情、机位和场景；单帧电影画面，不是三视图排版。";
+        }
+      }
+      if (!isComposeJob && targetNode?.studioRole === "shot-video") {
+        const frames = referenceMedia.filter((r) => r.role === "storyboard-frame");
+        if (!frames.length) {
+          throw new Error(
+            "缺分镜图：镜头视频必须先有按三视图生成的分镜图。在分镜表节点点「按三视图生成分镜图」（或分组头「补分镜图」）补齐分镜图，再生成视频——不跳过分镜图直接生成。",
+          );
+        }
+        if (!frames.some((r) => r.url)) {
+          throw new Error(
+            "分镜图还没生成好：等对应分镜图生成完成，再生成镜头视频——不跳过分镜图直接生成。",
+          );
+        }
+        if (!prompt.includes("分镜锁定")) {
+          prompt +=
+            "\n\n分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。";
+        }
+      }
+      const activeBefore = await db
+        .select({ id: schema.generationJobs.id })
+        .from(schema.generationJobs)
+        .where(inArray(schema.generationJobs.status, ["queued", "running"]));
+      const queueAhead = activeBefore.length;
+      const now = new Date();
+      const jobId = `job-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      const row: JobRow = {
+        id: jobId,
+        canvasId: args.canvasId,
+        nodeId: args.nodeId,
+        nodeType: args.nodeType,
+        title: args.title,
+        prompt,
+        paramsJson: JSON.stringify(args.params),
+        referenceMediaJson: JSON.stringify(referenceMedia),
+        status: "queued",
+        agentRunId: args.agentRunId,
+        resultMediaUrl: "",
+        resultPosterUrl: "",
+        resultThumbUrl: "",
+        extraMediaUrlsJson: "[]",
+        resultText: "",
+        resultShotsJson: "[]",
+        error: "",
+        taskId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await db.insert(schema.generationJobs).values(row);
+      await patchStoredNode(ctx, args.canvasId, args.nodeId, (node) => [
+        {
+          ...node,
+          title: args.title || node.title,
+          content: args.content,
+          aspect: args.params.aspect,
+          resolution: args.params.resolution,
+          duration: args.params.duration,
+          count: args.params.count,
+          status: "generating",
+          generationError: "",
+          generationJobId: jobId,
+          generationStartedAt: now.toISOString(),
+        },
+      ]);
+
+      // Preferred path: spawn the generating agent right away so the
+      // user never leaves the canvas. If spawning fails the job
+      // stays queued for listPendingGenerations pickup instead of
+      // being lost.
+      let spawned = false;
+      let taskId: string | null = null;
+      let spawnError: string | null = null;
+      // A 短剧工作室 timeline node merges its upstream clips instead
+      // of generating a fresh video.
+      const storedNode = targetNode;
+      const isTimelineMerge =
+        storedNode?.studioRole === "timeline" ||
+        storedNode?.type === "compose" ||
+        args.nodeType === "compose";
+      try {
+        const result = await ctx.agent.spawnTask(
+          isTimelineMerge ? timelineMergeTaskMessage(toJob(row)) : generationTaskMessage(toJob(row)),
+          {
+            expectsAction: "completeGeneration",
+            dedupeKey: `canvas-generation-${jobId}`,
+          },
+        );
+        if (result.ok) {
+          spawned = true;
+          taskId = result.taskId;
+          await db
+            .update(schema.generationJobs)
+            .set({ taskId, updatedAt: new Date() })
+            .where(eq(schema.generationJobs.id, jobId));
+        } else {
+          spawnError = result.error;
+        }
+      } catch (e) {
+        spawnError = e instanceof Error ? e.message : String(e);
+      }
+      if (!spawned && spawnError) {
+        await db
+          .update(schema.generationJobs)
+          .set({ error: `后台生成任务没派出去，任务在队列里等待领取：${spawnError}`.slice(0, 1000), updatedAt: new Date() })
+          .where(eq(schema.generationJobs.id, jobId));
+      }
+      return { jobId, status: "queued" as const, spawned, taskId, error: spawnError, queueAhead };
+    },
+  }),
+
+  listPendingGenerations: defineAction({
+    description:
+      "Lists queued and running canvas generation jobs (optionally only one canvas's, by canvasId) with their full prompt, params and reference media, for a background generating agent to pick up.",
+    request: z.object({ canvasId: z.string().min(1).max(64).optional() }),
+    response: z.object({ jobs: z.array(jobSchema) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(
+          args.canvasId
+            ? and(
+                eq(schema.generationJobs.canvasId, args.canvasId),
+                inArray(schema.generationJobs.status, ["queued", "running"]),
+              )
+            : inArray(schema.generationJobs.status, ["queued", "running"]),
+        )
+        .orderBy(schema.generationJobs.createdAt)
+        .limit(100);
+      const fresh = await failStaleJobs(ctx, rows);
+      return {
+        jobs: fresh
+          .filter((r) => r.status === "queued" || r.status === "running")
+          .map(toJob),
+      };
+    },
+  }),
+
+  claimGeneration: defineAction({
+    description:
+      "Claims a queued canvas generation job by marking it running; already running, done or failed jobs are refused so generation never runs twice.",
+    request: z.object({ jobId: z.string().min(1).max(64) }),
+    response: z.object({
+      claimed: z.boolean(),
+      status: jobStatusSchema.nullable(),
+      job: jobSchema.nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return { claimed: false, status: null, job: null };
+      if (row.status !== "queued") {
+        return { claimed: false, status: row.status, job: toJob(row) };
+      }
+      // Belt and braces for 停止全自动： a job owned by a cancelled
+      // run is cancelled here instead of claimed, even if the stop
+      // raced this claim.
+      if (row.agentRunId) {
+        const runRows = await db
+          .select({ status: schema.agentRuns.status })
+          .from(schema.agentRuns)
+          .where(eq(schema.agentRuns.id, row.agentRunId))
+          .limit(1);
+        if (runRows[0]?.status === "cancelled") {
+          await db
+            .update(schema.generationJobs)
+            .set({ status: "cancelled", error: "全自动已停止", updatedAt: new Date() })
+            .where(eq(schema.generationJobs.id, args.jobId));
+          return {
+            claimed: false,
+            status: "cancelled" as const,
+            job: toJob({ ...row, status: "cancelled", error: "全自动已停止" }),
+          };
+        }
+      }
+      const now = new Date();
+      await db
+        .update(schema.generationJobs)
+        .set({ status: "running", error: "", updatedAt: now })
+        .where(eq(schema.generationJobs.id, args.jobId));
+      return {
+        claimed: true,
+        status: "running" as const,
+        job: toJob({ ...row, status: "running", error: "", updatedAt: now }),
+      };
+    },
+  }),
+
+  completeGeneration: defineAction({
+    description:
+      "Writes a finished generation back onto its canvas node (media URL plus poster frame for video or thumbnail for image, text result, or storyboard shots) and marks the job done; extra image URLs become sibling nodes.",
+    request: z.object({
+      jobId: z.string().min(1).max(64),
+      mediaUrl: z.string().max(4000).optional(),
+      posterUrl: z.string().max(4000).optional(),
+      thumbUrl: z.string().max(4000).optional(),
+      extraMediaUrls: z.array(z.string().max(4000)).max(7).optional(),
+      textResult: z.string().max(20000).optional(),
+      shots: z.array(shotSchema).max(60).optional(),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      nodeFound: z.boolean(),
+      status: jobStatusSchema,
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; nodeFound: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`生成任务不存在：${args.jobId}`);
+      // Terminal jobs are final: a late complete must not resurrect
+      // a failed job (or overwrite a done one), and a job the user
+      // stopped （停止生成） must never write its result back.
+      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+        return { ok: true, nodeFound: true, status: row.status };
+      }
+      const mediaUrl = (args.mediaUrl ?? "").trim();
+      const posterUrl = (args.posterUrl ?? "").trim();
+      const thumbUrl = (args.thumbUrl ?? "").trim();
+      const extraMediaUrls = (args.extraMediaUrls ?? []).map((u) => u.trim()).filter(Boolean);
+      const textResult = args.textResult ?? "";
+      const shots = args.shots ?? [];
+      if (!mediaUrl && !textResult.trim() && shots.length === 0) {
+        throw new Error("completeGeneration 需要 mediaUrl、textResult 或 shots 至少一项");
+      }
+      const now = new Date();
+      await db
+        .update(schema.generationJobs)
+        .set({
+          status: "done",
+          resultMediaUrl: mediaUrl,
+          resultPosterUrl: posterUrl,
+          resultThumbUrl: thumbUrl,
+          extraMediaUrlsJson: JSON.stringify(extraMediaUrls),
+          resultText: textResult,
+          resultShotsJson: JSON.stringify(shots),
+          error: "",
+          updatedAt: now,
+        })
+        .where(eq(schema.generationJobs.id, args.jobId));
+
+      // Only this node's generation fields change; the prompt and
+      // every other node stay exactly as the user left them. If the
+      // node was deleted meanwhile, the job still completes and the
+      // result stays recorded on the job row.
+      const nodeFound = await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) => {
+        // A 生成配置 hub only mirrors job state; media/text results
+        // belong to its downstream target node, never the hub card.
+        if (node.type === "config") {
+          return [{ ...node, status: "done" as const, generationError: "", generationStartedAt: null }];
+        }
+        const done: CanvasNode = {
+          ...node,
+          status: "done",
+          generationError: "",
+          generationStartedAt: null,
+          // A reshoot of a discarded studio node comes back as
+          // 待确认 for the user to review the new version.
+          review: node.review === "discarded" ? "pending" : node.review,
+        };
+        if (mediaUrl) {
+          done.mediaUrl = mediaUrl;
+          done.localOnly = false;
+          // New media invalidates the old poster/thumbnail;
+          // ensureVideoPosters / ensureImageThumbs backfill when the
+          // agent did not supply a fresh one.
+          done.posterUrl = posterUrl;
+          done.thumbUrl = thumbUrl;
+        }
+        if (row.nodeType === "text" && textResult.trim()) done.content = textResult;
+        if (row.nodeType === "script" && shots.length) done.shots = shots;
+        const siblings = extraMediaUrls.map((url, i) => ({
+          ...done,
+          id: `${row.nodeId}-extra-${row.id}-${i + 1}`.slice(0, 64),
+          title: `${node.title} ${i + 2}`,
+          mediaUrl: url,
+          posterUrl: "",
+          thumbUrl: "",
+          x: node.x + 380 * (i + 1),
+          groupId: null,
+          generationJobId: null,
+        }));
+        return [done, ...siblings];
+      });
+      return { ok: true, nodeFound, status: "done" };
+    },
+  }),
+
+  failGeneration: defineAction({
+    description:
+      "Marks a canvas generation job failed with a user-readable reason and shows that reason plus a retry button on the node.",
+    request: z.object({
+      jobId: z.string().min(1).max(64),
+      error: z.string().min(1).max(1000),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      nodeFound: z.boolean(),
+      status: jobStatusSchema,
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{ ok: true; nodeFound: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`生成任务不存在：${args.jobId}`);
+      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+        return { ok: true, nodeFound: true, status: row.status };
+      }
+      await db
+        .update(schema.generationJobs)
+        .set({ status: "failed", error: args.error, updatedAt: new Date() })
+        .where(eq(schema.generationJobs.id, args.jobId));
+      const nodeFound = await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) =>
+        node.generationJobId === row.id
+          ? [
+              {
+                ...node,
+                status: "failed",
+                generationError: args.error,
+                generationStartedAt: null,
+              },
+            ]
+          : [node],
+      );
+      return { ok: true, nodeFound, status: "failed" };
+    },
+  }),
+
+  cancelGeneration: defineAction({
+    description:
+      "Stops a queued or running generation job at the user's request （停止生成）: the job becomes cancelled and terminal, the node returns to draft, and any late backfill from the background agent is ignored instead of written.",
+    request: z.object({ jobId: z.string().min(1).max(64) }),
+    response: z.object({
+      ok: z.literal(true),
+      cancelled: z.boolean(),
+      status: jobStatusSchema.nullable(),
+    }),
+    async handler(ctx, args): Promise<{ ok: true; cancelled: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" | null }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return { ok: true, cancelled: false, status: null };
+      if (row.status !== "queued" && row.status !== "running") {
+        return { ok: true, cancelled: false, status: row.status };
+      }
+      await db
+        .update(schema.generationJobs)
+        .set({ status: "cancelled", error: "已停止生成", updatedAt: new Date() })
+        .where(eq(schema.generationJobs.id, args.jobId));
+      // Node back to draft (keep any media it already had); a hub
+      // config node mirroring this job is reset by the client poll.
+      await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) =>
+        node.generationJobId === row.id
+          ? [{ ...node, status: "draft" as const, generationError: "", generationStartedAt: null }]
+          : [node],
+      );
+      return { ok: true, cancelled: true, status: "cancelled" };
+    },
+  }),
+
+  generationStatus: defineAction({
+    description:
+      "Returns recent generation jobs for the canvas named by canvasId and their outcomes so the open canvas can poll and merge finished media into its own nodes in place.",
+    request: z.object({ canvasId: canvasIdSchema }),
+    response: z.object({ jobs: z.array(jobSchema) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.canvasId, args.canvasId))
+        .orderBy(desc(schema.generationJobs.createdAt))
+        .limit(50);
+      const fresh = await failStaleJobs(ctx, rows);
+      return { jobs: fresh.map(toJob) };
+    },
+  }),
+
+  generationUsage: defineAction({
+    description:
+      "Video-quota usage visualization data computed from this space's real generation_jobs across all canvases (last 24h / 7 days video successes, failures, quota-wall failures, active queue, per-day bars, image/audio counts). Muse does not expose an exact account quota balance, so this never invents a remaining count — it reports only what the canvas actually generated and when it last hit a quota wall.",
+    request: z.object({
+      // Client timezone offset minutes east of UTC (e.g. 480 for
+      // Asia/Shanghai) so per-day bars bucket by the user's days.
+      tzOffsetMinutes: z.number().int().min(-840).max(840).default(480),
+    }),
+    response: z.object({
+      checkedAt: z.string(),
+      status: z.enum(["ok", "warn", "blocked"]),
+      video: z.object({
+        success24h: z.number(),
+        failed24h: z.number(),
+        success7d: z.number(),
+        failed7d: z.number(),
+        quotaFailed7d: z.number(),
+        quotaFailed24h: z.number(),
+        active: z.number(),
+        queued: z.number(),
+        running: z.number(),
+        lastQuotaFailAt: z.string().nullable(),
+        lastSuccessAt: z.string().nullable(),
+        // Rolling-window estimate: when the oldest success inside
+        // the 7-day window ages out. An estimate, never a promise.
+        earliestRolloutAt: z.string().nullable(),
+        daily: z.array(
+          z.object({
+            date: z.string(),
+            success: z.number(),
+            failed: z.number(),
+            quotaFailed: z.number(),
+          }),
+        ),
+      }),
+      image: z.object({
+        success24h: z.number(),
+        success7d: z.number(),
+        failed7d: z.number(),
+        active: z.number(),
+      }),
+      audio: z.object({
+        success24h: z.number(),
+        success7d: z.number(),
+        failed7d: z.number(),
+        active: z.number(),
+      }),
+      compose7d: z.number(),
+      // A 全自动 run that paused on quota, so the quota panel can
+      // link straight back to its 继续全自动 entry in the Agent panel.
+      pausedFullauto: z
+        .object({
+          runId: z.string(),
+          sessionId: z.string(),
+          canvasId: z.string(),
+          progress: z.string(),
+          at: z.string(),
+        })
+        .nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const nowMs = now.getTime();
+      const dayMs = 24 * 60 * 60 * 1000;
+      const quotaPattern = /额度|上限|limit|quota|已用完|用完/i;
+
+      // Timeline-merge / compose jobs are ffmpeg assembly, not video
+      // generation, so they must not inflate the video count. The
+      // job row alone cannot tell a timeline node from a shot node,
+      // so resolve node roles from the canvas documents.
+      const mergeNodeKeys = new Set<string>();
+      const canvasRows = await db
+        .select({ id: schema.canvases.id, data: schema.canvases.data })
+        .from(schema.canvases)
+        .limit(200);
+      for (const row of canvasRows) {
+        const parsed = canvasSchema.safeParse(parseJson(row.data, null));
+        if (!parsed.success) continue;
+        for (const node of parsed.data.nodes) {
+          if (node.type === "compose" || node.studioRole === "timeline") {
+            mergeNodeKeys.add(`${row.id}:${node.id}`);
+          }
+        }
+      }
+
+      const jobs = await db
+        .select({
+          canvasId: schema.generationJobs.canvasId,
+          nodeId: schema.generationJobs.nodeId,
+          nodeType: schema.generationJobs.nodeType,
+          status: schema.generationJobs.status,
+          error: schema.generationJobs.error,
+          createdAt: schema.generationJobs.createdAt,
+          updatedAt: schema.generationJobs.updatedAt,
+        })
+        .from(schema.generationJobs)
+        .orderBy(desc(schema.generationJobs.createdAt))
+        .limit(5000);
+
+      type Bucket = {
+        success24h: number;
+        failed24h: number;
+        success7d: number;
+        failed7d: number;
+        active: number;
+      };
+      const bucket = (): Bucket => ({
+        success24h: 0,
+        failed24h: 0,
+        success7d: 0,
+        failed7d: 0,
+        active: 0,
+      });
+      const video = bucket();
+      const image = bucket();
+      const audio = bucket();
+      let quotaFailed7d = 0;
+      let quotaFailed24h = 0;
+      let queued = 0;
+      let running = 0;
+      let compose7d = 0;
+      let lastQuotaFailMs: number | null = null;
+      let lastSuccessMs: number | null = null;
+      let oldestSuccess7dMs: number | null = null;
+
+      // Per-day bars in the user's timezone, oldest → today.
+      const offsetMs = args.tzOffsetMinutes * 60 * 1000;
+      const dayKey = (ms: number): string =>
+        new Date(ms + offsetMs).toISOString().slice(0, 10);
+      const dailyMap = new Map<
+        string,
+        { date: string; success: number; failed: number; quotaFailed: number }
+      >();
+      for (let i = 6; i >= 0; i--) {
+        const date = dayKey(nowMs - i * dayMs);
+        dailyMap.set(date, { date, success: 0, failed: 0, quotaFailed: 0 });
+      }
+
+      for (const job of jobs) {
+        // Terminal outcomes count at finish time; active jobs count now.
+        const atMs =
+          job.status === "done" || job.status === "failed"
+            ? job.updatedAt.getTime()
+            : job.createdAt.getTime();
+        const ageMs = nowMs - atMs;
+        const isMerge =
+          job.nodeType === "compose" ||
+          mergeNodeKeys.has(`${job.canvasId}:${job.nodeId}`);
+        if (isMerge) {
+          if (job.status === "done" && ageMs <= 7 * dayMs) compose7d += 1;
+          continue;
+        }
+        const target =
+          job.nodeType === "video"
+            ? video
+            : job.nodeType === "image"
+              ? image
+              : job.nodeType === "audio"
+                ? audio
+                : null;
+        if (!target) continue;
+        if (job.status === "queued" || job.status === "running") {
+          target.active += 1;
+          if (job.nodeType === "video") {
+            if (job.status === "queued") queued += 1;
+            else running += 1;
+          }
+          continue;
+        }
+        if (job.status !== "done" && job.status !== "failed") continue;
+        if (ageMs > 7 * dayMs) continue;
+        const quotaFail =
+          job.nodeType === "video" &&
+          job.status === "failed" &&
+          quotaPattern.test(job.error);
+        if (job.status === "done") {
+          target.success7d += 1;
+          if (ageMs <= dayMs) target.success24h += 1;
+        } else {
+          target.failed7d += 1;
+          if (ageMs <= dayMs) target.failed24h += 1;
+        }
+        if (job.nodeType === "video") {
+          if (quotaFail) {
+            quotaFailed7d += 1;
+            if (ageMs <= dayMs) quotaFailed24h += 1;
+            if (lastQuotaFailMs === null || atMs > lastQuotaFailMs) {
+              lastQuotaFailMs = atMs;
+            }
+          }
+          if (job.status === "done") {
+            if (lastSuccessMs === null || atMs > lastSuccessMs) {
+              lastSuccessMs = atMs;
+            }
+            if (oldestSuccess7dMs === null || atMs < oldestSuccess7dMs) {
+              oldestSuccess7dMs = atMs;
+            }
+          }
+          const day = dailyMap.get(dayKey(atMs));
+          if (day) {
+            if (job.status === "done") day.success += 1;
+            else day.failed += 1;
+            if (quotaFail) day.quotaFailed += 1;
+          }
+        }
+      }
+
+      // Status light, rules shown verbatim in the panel:
+      // blocked = latest video outcome was a quota wall (quota
+      // failure inside 7d with no success after it);
+      // warn = quota failure in the last 24h (recovered since), or
+      // last-24h successes at least double the 7-day daily average
+      // and at least 5 (a burst that eats the window fast).
+      const dailyAverage7d = video.success7d / 7;
+      const status: "ok" | "warn" | "blocked" =
+        lastQuotaFailMs !== null &&
+        (lastSuccessMs === null || lastQuotaFailMs > lastSuccessMs)
+          ? "blocked"
+          : quotaFailed24h > 0 ||
+              (video.success24h >= 5 && video.success24h >= dailyAverage7d * 2)
+            ? "warn"
+            : "ok";
+
+      // Most recent 全自动 run that failed/paused on quota (7d), for
+      // the panel's 继续全自动 link.
+      let pausedFullauto: {
+        runId: string;
+        sessionId: string;
+        canvasId: string;
+        progress: string;
+        at: string;
+      } | null = null;
+      const runRows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.mode, "fullauto"))
+        .orderBy(desc(schema.agentRuns.updatedAt))
+        .limit(30);
+      for (const run of runRows) {
+        if (run.status !== "failed") continue;
+        if (nowMs - run.updatedAt.getTime() > 7 * dayMs) continue;
+        if (!quotaPattern.test(`${run.progress} ${run.error}`)) continue;
+        const sessionRows = await db
+          .select({ canvasId: schema.agentSessions.canvasId })
+          .from(schema.agentSessions)
+          .where(eq(schema.agentSessions.id, run.sessionId))
+          .limit(1);
+        pausedFullauto = {
+          runId: run.id,
+          sessionId: run.sessionId,
+          canvasId: sessionRows[0]?.canvasId ?? LEGACY_CANVAS_ID,
+          progress: run.progress,
+          at: run.updatedAt.toISOString(),
+        };
+        break;
+      }
+
+      return {
+        checkedAt: now.toISOString(),
+        status,
+        video: {
+          success24h: video.success24h,
+          failed24h: video.failed24h,
+          success7d: video.success7d,
+          failed7d: video.failed7d,
+          quotaFailed7d,
+          quotaFailed24h,
+          active: video.active,
+          queued,
+          running,
+          lastQuotaFailAt:
+            lastQuotaFailMs === null
+              ? null
+              : new Date(lastQuotaFailMs).toISOString(),
+          lastSuccessAt:
+            lastSuccessMs === null
+              ? null
+              : new Date(lastSuccessMs).toISOString(),
+          earliestRolloutAt:
+            oldestSuccess7dMs === null
+              ? null
+              : new Date(oldestSuccess7dMs + 7 * dayMs).toISOString(),
+          daily: [...dailyMap.values()],
+        },
+        image: {
+          success24h: image.success24h,
+          success7d: image.success7d,
+          failed7d: image.failed7d,
+          active: image.active,
+        },
+        audio: {
+          success24h: audio.success24h,
+          success7d: audio.success7d,
+          failed7d: audio.failed7d,
+          active: audio.active,
+        },
+        compose7d,
+        pausedFullauto,
+      };
+    },
+  }),
+
+  setNodePoster: defineAction({
+    description:
+      "Writes a poster frame image URL onto one video node in the canvas named by canvasId so the canvas shows its picture instantly; ignored when the node's media has changed since extraction.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      nodeId: z.string().min(1).max(64),
+      posterUrl: z.string().min(1).max(4000),
+      // The media the poster was extracted from; when given and the
+      // node now points at different media, the stale poster is dropped.
+      mediaUrl: z.string().max(4000).default(""),
+    }),
+    response: z.object({ ok: z.literal(true), updated: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; updated: boolean }> {
+      let updated = false;
+      const found = await patchStoredNode(ctx, args.canvasId, args.nodeId, (node) => {
+        if (args.mediaUrl && node.mediaUrl !== args.mediaUrl) return [node];
+        updated = true;
+        return [{ ...node, posterUrl: args.posterUrl }];
+      });
+      return { ok: true, updated: found && updated };
+    },
+  }),
+
+  ensureVideoPosters: defineAction({
+    description:
+      "Finds video nodes in the canvas named by canvasId that have media but no poster frame and spawns a background agent to extract and backfill their posters with ffmpeg; safe to call repeatedly.",
+    request: z.object({ canvasId: canvasIdSchema, force: z.boolean().default(false) }),
+    response: z.object({
+      missing: z.number(),
+      spawned: z.boolean(),
+      nodeIds: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const data = await loadCanvas(ctx, args.canvasId);
+      const missing = data.nodes
+        .filter(
+          (n) =>
+            (n.type === "video" || n.type === "compose") &&
+            n.mediaUrl &&
+            !n.mediaUrl.startsWith("blob:") &&
+            !n.posterUrl,
+        )
+        .slice(0, 40)
+        .map((n) => ({ id: n.id, title: n.title, mediaUrl: n.mediaUrl }));
+      if (!missing.length) return { missing: 0, spawned: false, nodeIds: [] };
+      // Dedupe on the missing set within a 10-minute bucket so the
+      // client polling on open cannot spawn a swarm; force (the
+      // node's retry button) bypasses the bucket.
+      const hash = missing
+        .map((n) => n.id)
+        .join("|")
+        .split("")
+        .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7)
+        .toString(36);
+      const bucket = args.force ? Date.now() : Math.floor(Date.now() / 600000);
+      let spawned = false;
+      try {
+        const result = await ctx.agent.spawnTask(posterBackfillTaskMessage(args.canvasId, missing), {
+          expectsAction: "setNodePoster",
+          dedupeKey: `poster-backfill-${args.canvasId}-${hash}-${bucket}`,
+        });
+        spawned = result.ok;
+      } catch {
+        spawned = false;
+      }
+      return { missing: missing.length, spawned, nodeIds: missing.map((n) => n.id) };
+    },
+  }),
+
+  setNodeThumb: defineAction({
+    description:
+      "Writes a thumbnail image URL onto one image node in the canvas named by canvasId so the canvas shows its picture from the small file instead of the ~1MB original; ignored when the node's media has changed since the thumbnail was made.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      nodeId: z.string().min(1).max(64),
+      thumbUrl: z.string().min(1).max(4000),
+      // The media the thumbnail was made from; when given and the
+      // node now points at different media, the stale thumb is dropped.
+      mediaUrl: z.string().max(4000).default(""),
+    }),
+    response: z.object({ ok: z.literal(true), updated: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; updated: boolean }> {
+      let updated = false;
+      const found = await patchStoredNode(ctx, args.canvasId, args.nodeId, (node) => {
+        if (args.mediaUrl && node.mediaUrl !== args.mediaUrl) return [node];
+        updated = true;
+        return [{ ...node, thumbUrl: args.thumbUrl }];
+      });
+      return { ok: true, updated: found && updated };
+    },
+  }),
+
+  ensureImageThumbs: defineAction({
+    description:
+      "Finds image nodes in the canvas named by canvasId that have media but no thumbnail and spawns a background agent to shrink the existing originals into width-480 thumbnails and backfill them (no regeneration, no generation quota spent); safe to call repeatedly.",
+    request: z.object({ canvasId: canvasIdSchema, force: z.boolean().default(false) }),
+    response: z.object({
+      missing: z.number(),
+      spawned: z.boolean(),
+      nodeIds: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const data = await loadCanvas(ctx, args.canvasId);
+      const missing = data.nodes
+        .filter(
+          (n) =>
+            n.type === "image" &&
+            n.mediaUrl &&
+            !n.mediaUrl.startsWith("blob:") &&
+            !n.thumbUrl,
+        )
+        .slice(0, 40)
+        .map((n) => ({ id: n.id, title: n.title, mediaUrl: n.mediaUrl }));
+      if (!missing.length) return { missing: 0, spawned: false, nodeIds: [] };
+      // Same dedupe shape as ensureVideoPosters: one backfill agent
+      // per missing-set per 10-minute bucket; force bypasses it.
+      const hash = missing
+        .map((n) => n.id)
+        .join("|")
+        .split("")
+        .reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) >>> 0, 7)
+        .toString(36);
+      const bucket = args.force ? Date.now() : Math.floor(Date.now() / 600000);
+      let spawned = false;
+      try {
+        const result = await ctx.agent.spawnTask(thumbBackfillTaskMessage(args.canvasId, missing), {
+          expectsAction: "setNodeThumb",
+          dedupeKey: `thumb-backfill-${args.canvasId}-${hash}-${bucket}`,
+        });
+        spawned = result.ok;
+      } catch {
+        spawned = false;
+      }
+      return { missing: missing.length, spawned, nodeIds: missing.map((n) => n.id) };
+    },
+  }),
+
+  updatePublishItem: defineAction({
+    description:
+      "Writes back one 待发布 queue item in the canvas named by canvasId: status, per-platform publish copies, and per-platform publish results (merged by platform, so already-published platforms keep their record). Used by the publishing Agent after generating copy or really publishing; the queue lives in the canvas document and survives refresh.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      itemId: z.string().min(1).max(64),
+      status: z
+        .enum(["pending", "copy-ready", "publishing", "published", "needs-login", "failed", "scheduled"])
+        .optional(),
+      copies: z.array(publishCopySchema).max(20).optional(),
+      results: z.array(publishResultSchema).max(20).optional(),
+      scheduledAt: z.string().max(40).optional(),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      item: publishItemSchema.nullable(),
+    }),
+    async handler(ctx, args) {
+      const data = await loadCanvas(ctx, args.canvasId);
+      const index = data.publishQueue.findIndex((it) => it.id === args.itemId);
+      if (index < 0) return { ok: false, item: null };
+      const current = data.publishQueue[index] as PublishItem;
+      const resultByPlatform = new Map(current.results.map((r) => [r.platform, r]));
+      for (const r of args.results ?? []) resultByPlatform.set(r.platform, r);
+      const copyByPlatform = new Map(current.copies.map((c) => [c.platform, c]));
+      for (const c of args.copies ?? []) copyByPlatform.set(c.platform, c);
+      const next: PublishItem = {
+        ...current,
+        status: args.status ?? current.status,
+        scheduledAt: args.scheduledAt ?? current.scheduledAt,
+        copies: [...copyByPlatform.values()].slice(0, 20),
+        results: [...resultByPlatform.values()].slice(0, 20),
+        updatedAt: new Date().toISOString(),
+      };
+      const publishQueue = [...data.publishQueue];
+      publishQueue[index] = next;
+      await storeCanvas(ctx, args.canvasId, { ...data, publishQueue });
+      return { ok: true, item: next };
+    },
+  }),
+
+  sendAgentMessage: defineAction({
+    description:
+      "Sends a message to the Agent panel of the canvas named by canvasId: stores the user message with attachments, references and creation settings in a session owned by that canvas, creates an agent run, and spawns the background agent that builds nodes/edges on that canvas only and reports back in the panel. If a run is already active in the session the new message queues （任务中插话） and is spawned automatically in order when the current run finishes.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      sessionId: z.string().max(64).nullable().default(null),
+      // 30000 so a pasted script / novel excerpt fits （短剧工作室）.
+      content: z.string().trim().min(1).max(30000),
+      skillName: z.string().max(60).default(""),
+      skillTemplate: z.string().max(4000).default(""),
+      settings: agentSettingsSchema,
+      attachments: z.array(agentAttachmentSchema).max(8).default([]),
+      references: z.array(agentReferenceSchema).max(20).default([]),
+    }),
+    response: z.object({
+      sessionId: z.string(),
+      messageId: z.string(),
+      runId: z.string(),
+      spawned: z.boolean(),
+      error: z.string().nullable(),
+      // 插话 queue: true when this message waits behind an active
+      // run; queuePosition = how many runs are ahead of it.
+      queued: z.boolean(),
+      queuePosition: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await loadCanvasRow(ctx, args.canvasId);
+      const now = new Date();
+      const stamp = now.getTime().toString(36);
+      const rand = () => Math.random().toString(36).slice(2, 10);
+
+      let sessionId = args.sessionId;
+      let history: Array<{ role: string; content: string }> = [];
+      if (sessionId) {
+        const existing = await db
+          .select()
+          .from(schema.agentSessions)
+          .where(eq(schema.agentSessions.id, sessionId))
+          .limit(1);
+        // A session from another canvas is never reused here: the
+        // message starts a fresh session on this canvas instead of
+        // crossing projects.
+        if (!existing[0] || existing[0].canvasId !== args.canvasId) {
+          sessionId = null;
+        }
+      }
+      if (!sessionId) {
+        sessionId = `sess-${stamp}-${rand()}`;
+        const title =
+          args.content.replace(/^\/\S+\s*/, "").slice(0, 24) || "新会话";
+        await db.insert(schema.agentSessions).values({
+          id: sessionId,
+          canvasId: args.canvasId,
+          title,
+          createdAt: now,
+          updatedAt: now,
+        });
+      } else {
+        const prior = await db
+          .select()
+          .from(schema.agentMessages)
+          .where(eq(schema.agentMessages.sessionId, sessionId))
+          .orderBy(desc(schema.agentMessages.createdAt))
+          .limit(12);
+        history = prior
+          .filter((m) => m.role !== "progress")
+          .reverse()
+          .map((m) => ({ role: m.role, content: m.content }));
+        await db
+          .update(schema.agentSessions)
+          .set({ updatedAt: now })
+          .where(eq(schema.agentSessions.id, sessionId));
+      }
+
+      const messageId = `msg-${stamp}-${rand()}`;
+      const runId = `run-${stamp}-${rand()}`;
+      await db.insert(schema.agentMessages).values({
+        id: messageId,
+        sessionId,
+        runId,
+        role: "user",
+        content: args.content,
+        attachmentsJson: JSON.stringify(args.attachments),
+        referencesJson: JSON.stringify(args.references),
+        settingsJson: JSON.stringify(args.settings),
+        createdAt: now,
+      });
+      await db.insert(schema.agentRuns).values({
+        id: runId,
+        sessionId,
+        userMessageId: messageId,
+        status: "queued",
+        mode: args.settings.mode,
+        progress: "正在规划…",
+        error: "",
+        skillName: args.skillName,
+        skillTemplate: args.skillTemplate,
+        taskId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      // 任务中插话： a run already active (or earlier messages still
+      // waiting) in this session means this message queues instead
+      // of spawning a second agent onto the same canvas. It is
+      // spawned automatically, in order, when its turn comes
+      // (postAgentReply / panel poll promotion) — no resend needed.
+      const sessionRuns = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.sessionId, sessionId))
+        .orderBy(desc(schema.agentRuns.createdAt))
+        .limit(100);
+      const ahead = sessionRuns.filter(
+        (r) => r.id !== runId && (r.status === "queued" || r.status === "running"),
+      );
+      if (ahead.length > 0) {
+        await db
+          .update(schema.agentRuns)
+          .set({
+            progress: `排队中，前面还有 ${ahead.length} 条，当前任务结束自动执行`,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.agentRuns.id, runId));
+        // Self-heal: if the runs ahead are only waiting (predecessor
+        // died without reporting), promotion starts the earliest.
+        await promoteNextQueuedAgentRun(ctx, sessionId);
+        return {
+          sessionId,
+          messageId,
+          runId,
+          spawned: false,
+          error: null,
+          queued: true,
+          queuePosition: ahead.length,
+        };
+      }
+
+      const { spawned, taskId, error: spawnError } = await spawnAgentRunTask(ctx, {
+        runId,
+        sessionId,
+        canvasId: args.canvasId,
+        content: args.content,
+        skillName: args.skillName,
+        skillTemplate: args.skillTemplate,
+        settings: args.settings,
+        attachments: args.attachments,
+        references: args.references,
+        history,
+      });
+      if (spawned) {
+        await db
+          .update(schema.agentRuns)
+          .set({ taskId, updatedAt: new Date() })
+          .where(eq(schema.agentRuns.id, runId));
+      } else {
+        const error = `Agent 没能启动：${spawnError ?? "未知原因"}。点「重试发送」再试一次。`;
+        await db
+          .update(schema.agentRuns)
+          .set({ status: "failed", error, progress: "启动失败", updatedAt: new Date() })
+          .where(eq(schema.agentRuns.id, runId));
+      }
+      return { sessionId, messageId, runId, spawned, error: spawnError, queued: false, queuePosition: 0 };
+    },
+  }),
+
+  listAgentMessages: defineAction({
+    description:
+      "Lists Agent panel sessions belonging to the canvas named by canvasId and, for the active session, its messages and run states so the panel can poll progress, replies and failures. Pass sessionId null for a fresh empty conversation, or omit it for that canvas's most recent session.",
+    request: z.object({
+      canvasId: canvasIdSchema,
+      sessionId: z.string().max(64).nullable().optional(),
+    }),
+    response: z.object({
+      sessions: z.array(agentSessionSchema),
+      activeSessionId: z.string().nullable(),
+      messages: z.array(agentMessageSchema),
+      runs: z.array(agentRunSchema),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const sessionRows = await db
+        .select()
+        .from(schema.agentSessions)
+        .where(eq(schema.agentSessions.canvasId, args.canvasId))
+        .orderBy(desc(schema.agentSessions.updatedAt))
+        .limit(30);
+      const sessions: z.infer<typeof agentSessionSchema>[] = [];
+      for (const row of sessionRows) {
+        const msgs = await db
+          .select({ id: schema.agentMessages.id })
+          .from(schema.agentMessages)
+          .where(eq(schema.agentMessages.sessionId, row.id));
+        sessions.push({
+          id: row.id,
+          canvasId: row.canvasId,
+          title: row.title,
+          messageCount: msgs.length,
+          updatedAt: row.updatedAt.toISOString(),
+        });
+      }
+      const requestedSessionId =
+        args.sessionId && sessions.some((session) => session.id === args.sessionId)
+          ? args.sessionId
+          : undefined;
+      const activeSessionId =
+        args.sessionId === null
+          ? null
+          : (requestedSessionId ?? sessions[0]?.id ?? null);
+      if (!activeSessionId) {
+        return { sessions, activeSessionId: null, messages: [], runs: [] };
+      }
+      const messageRows = await db
+        .select()
+        .from(schema.agentMessages)
+        .where(eq(schema.agentMessages.sessionId, activeSessionId))
+        .orderBy(schema.agentMessages.createdAt)
+        .limit(200);
+      const runRows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.sessionId, activeSessionId))
+        .orderBy(desc(schema.agentRuns.createdAt))
+        .limit(100);
+      await failStaleAgentRuns(ctx, runRows);
+      // 插话 queue self-healing on poll: if the previous run ended
+      // (or died silently and just stale-failed) spawn the next
+      // waiting message now, then return the fresh run states.
+      await promoteNextQueuedAgentRun(ctx, activeSessionId);
+      const freshRunRows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.sessionId, activeSessionId))
+        .orderBy(desc(schema.agentRuns.createdAt))
+        .limit(100);
+      const freshRuns = freshRunRows.reverse();
+      return {
+        sessions,
+        activeSessionId,
+        messages: messageRows.map(toAgentMessage),
+        runs: freshRuns.map(toAgentRun),
+      };
+    },
+  }),
+
+  claimAgentRun: defineAction({
+    description:
+      "Claims a queued Agent panel run by marking it running; already running, done or failed runs are refused so the agent never executes twice.",
+    request: z.object({ runId: z.string().min(1).max(64) }),
+    response: z.object({
+      claimed: z.boolean(),
+      status: jobStatusSchema.nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.id, args.runId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) return { claimed: false, status: null };
+      if (row.status !== "queued") return { claimed: false, status: row.status };
+      await db
+        .update(schema.agentRuns)
+        .set({ status: "running", progress: "正在规划…", error: "", updatedAt: new Date() })
+        .where(eq(schema.agentRuns.id, args.runId));
+      return { claimed: true, status: "running" as const };
+    },
+  }),
+
+  applyCanvasOps: defineAction({
+    description:
+      "Applies the Agent's changes to one canvas in one batch: adds new nodes and edges and updates named existing nodes, leaving every other node, the user's own edits, and every other canvas untouched. The canvas is taken from canvasId and, when runId is given, must match that run's owning canvas. Adding a node whose id already exists is skipped, so retries are safe.",
+    request: z.object({
+      canvasId: z.string().min(1).max(64).optional(),
+      runId: z.string().max(64).default(""),
+      groups: z.array(groupSchema).max(40).default([]),
+      nodes: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(64),
+            type: nodeTypeSchema,
+            title: z.string().max(200),
+            content: z.string().max(20000).default(""),
+            mediaUrl: z.string().max(4000).default(""),
+            posterUrl: z.string().max(4000).default(""),
+            thumbUrl: z.string().max(4000).default(""),
+            x: z.number().finite(),
+            y: z.number().finite(),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
+            duration: z.number().min(1).max(60).default(5),
+            count: z.number().int().min(1).max(8).default(1),
+            resolution: z.string().max(20).default("2K"),
+            shots: z.array(shotSchema).max(60).default([]),
+            groupId: z.string().max(64).nullable().default(null),
+            asset: z.boolean().default(false),
+            review: z.enum(["none", "pending", "confirmed", "discarded"]).default("none"),
+            version: z.string().max(10).default(""),
+            studioRole: z
+              .enum(["", "outline", "character", "scene", "prop", "episode-script", "storyboard-frame", "shot-video", "dubbing", "timeline", "doctor"])
+              .default(""),
+            episode: z.number().int().min(0).max(100).default(0),
+            genKind: z.enum(["image", "text", "video", "audio"]).default("image"),
+            genModel: z.string().max(60).default(""),
+          }),
+        )
+        .max(60)
+        .default([]),
+      updates: z
+        .array(
+          z.object({
+            id: z.string().min(1).max(64),
+            title: z.string().max(200).optional(),
+            content: z.string().max(20000).optional(),
+            mediaUrl: z.string().max(4000).optional(),
+            posterUrl: z.string().max(4000).optional(),
+            thumbUrl: z.string().max(4000).optional(),
+            x: z.number().finite().optional(),
+            y: z.number().finite().optional(),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).optional(),
+            duration: z.number().min(1).max(60).optional(),
+            count: z.number().int().min(1).max(8).optional(),
+            resolution: z.string().max(20).optional(),
+            shots: z.array(shotSchema).max(60).optional(),
+            groupId: z.string().max(64).nullable().optional(),
+            asset: z.boolean().optional(),
+            review: z.enum(["none", "pending", "confirmed", "discarded"]).optional(),
+            version: z.string().max(10).optional(),
+            studioRole: z
+              .enum(["", "outline", "character", "scene", "prop", "episode-script", "storyboard-frame", "shot-video", "dubbing", "timeline", "doctor"])
+              .optional(),
+            episode: z.number().int().min(0).max(100).optional(),
+            genKind: z.enum(["image", "text", "video", "audio"]).optional(),
+            genModel: z.string().max(60).optional(),
+          }),
+        )
+        .max(60)
+        .default([]),
+      edges: z.array(edgeSchema).max(240).default([]),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      addedNodeIds: z.array(z.string()),
+      updatedNodeIds: z.array(z.string()),
+      addedEdgeIds: z.array(z.string()),
+      addedGroupIds: z.array(z.string()),
+      nodeCount: z.number(),
+    }),
+    async handler(ctx, args) {
+      const emptyResult = {
+        ok: true as const,
+        addedNodeIds: [] as string[],
+        updatedNodeIds: [] as string[],
+        addedEdgeIds: [] as string[],
+        addedGroupIds: [] as string[],
+        nodeCount: 0,
+      };
+      let canvasId = args.canvasId ?? LEGACY_CANVAS_ID;
+      if (args.runId) {
+        const db = ctx.db<typeof schema>();
+        const runRows = await db
+          .select({
+            status: schema.agentRuns.status,
+            sessionId: schema.agentRuns.sessionId,
+          })
+          .from(schema.agentRuns)
+          .where(eq(schema.agentRuns.id, args.runId))
+          .limit(1);
+        const run = runRows[0];
+        // A deleted run (its canvas was deleted) or a stopped
+        // 全自动 run may not add or move nodes any more, however
+        // late its background agent calls in.
+        if (!run || run.status === "cancelled") return emptyResult;
+        const sessionRows = await db
+          .select({ canvasId: schema.agentSessions.canvasId })
+          .from(schema.agentSessions)
+          .where(eq(schema.agentSessions.id, run.sessionId))
+          .limit(1);
+        const runCanvasId = sessionRows[0]?.canvasId;
+        if (!runCanvasId) return emptyResult;
+        if (args.canvasId && args.canvasId !== runCanvasId) {
+          throw new Error("这个 Agent 任务属于另一张画布，不能在这里改节点。");
+        }
+        canvasId = runCanvasId;
+      }
+      const data = await loadCanvas(ctx, canvasId);
+      const byId = new Map(data.nodes.map((n) => [n.id, n]));
+      const addedNodeIds: string[] = [];
+      for (const spec of args.nodes) {
+        if (byId.has(spec.id) || isPresetNodeId(spec.id)) continue;
+        const created = node({
+          id: spec.id,
+          type: spec.type,
+          title: spec.title,
+          content: spec.content,
+          mediaUrl: spec.mediaUrl.startsWith("blob:") ? "" : spec.mediaUrl,
+          posterUrl: spec.posterUrl.startsWith("blob:") ? "" : spec.posterUrl,
+          thumbUrl: spec.thumbUrl.startsWith("blob:") ? "" : spec.thumbUrl,
+          status: spec.mediaUrl ? "done" : "draft",
+          x: spec.x,
+          y: spec.y,
+          aspect: spec.aspect,
+          duration: spec.duration,
+          count: spec.count,
+          resolution: spec.resolution,
+          shots: spec.shots,
+          groupId: spec.groupId,
+          asset: spec.asset,
+          review: spec.review,
+          version: spec.version,
+          studioRole: spec.studioRole,
+          episode: spec.episode,
+          genKind: spec.genKind,
+          genModel: spec.genModel,
+        });
+        byId.set(created.id, created);
+        addedNodeIds.push(created.id);
+      }
+      const updatedNodeIds: string[] = [];
+      for (const update of args.updates) {
+        const existing = byId.get(update.id);
+        if (!existing) continue;
+        const { id: _id, ...patch } = update;
+        byId.set(update.id, {
+          ...existing,
+          ...patch,
+          mediaUrl:
+            patch.mediaUrl !== undefined && !patch.mediaUrl.startsWith("blob:")
+              ? patch.mediaUrl
+              : existing.mediaUrl,
+          posterUrl:
+            patch.posterUrl !== undefined && !patch.posterUrl.startsWith("blob:")
+              ? patch.posterUrl
+              : patch.mediaUrl !== undefined && patch.mediaUrl !== existing.mediaUrl
+                ? ""
+                : existing.posterUrl,
+          thumbUrl:
+            patch.thumbUrl !== undefined && !patch.thumbUrl.startsWith("blob:")
+              ? patch.thumbUrl
+              : patch.mediaUrl !== undefined && patch.mediaUrl !== existing.mediaUrl
+                ? ""
+                : existing.thumbUrl,
+        });
+        updatedNodeIds.push(update.id);
+      }
+      const nodes = [...byId.values()].slice(0, 500);
+      const finalIds = new Set(nodes.map((n) => n.id));
+      const existingEdgeIds = new Set(data.edges.map((e) => e.id));
+      const existingPairs = new Set(data.edges.map((e) => `${e.from}->${e.to}`));
+      const addedEdges = args.edges.filter(
+        (e) =>
+          !existingEdgeIds.has(e.id) &&
+          !existingPairs.has(`${e.from}->${e.to}`) &&
+          e.from !== e.to &&
+          finalIds.has(e.from) &&
+          finalIds.has(e.to),
+      );
+      const edges = [...data.edges, ...addedEdges].slice(0, 1000);
+      const existingGroupIds = new Set(data.groups.map((g) => g.id));
+      const addedGroups = args.groups.filter((g) => !existingGroupIds.has(g.id));
+      const groups = [...data.groups, ...addedGroups].slice(0, 100);
+      await storeCanvas(ctx, canvasId, { ...data, nodes, edges, groups });
+      if (args.runId) {
+        const db = ctx.db<typeof schema>();
+        await db
+          .update(schema.agentRuns)
+          .set({
+            progress: `已建 ${addedNodeIds.length} 个节点、${addedEdges.length} 条连线`,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.agentRuns.id, args.runId));
+      }
+      return {
+        ok: true as const,
+        addedNodeIds,
+        updatedNodeIds,
+        addedEdgeIds: addedEdges.map((e) => e.id),
+        addedGroupIds: addedGroups.map((g) => g.id),
+        nodeCount: nodes.length,
+      };
+    },
+  }),
+
+  postAgentReply: defineAction({
+    description:
+      "Writes the Agent's progress update or final reply into the panel conversation and updates the run state (running, done or failed).",
+    request: z.object({
+      runId: z.string().min(1).max(64),
+      kind: z.enum(["progress", "reply"]).default("reply"),
+      status: z.enum(["running", "done", "failed"]).optional(),
+      content: z.string().trim().min(1).max(8000),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      runStatus: jobStatusSchema,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.id, args.runId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`Agent 运行不存在：${args.runId}`);
+      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+        return { ok: true as const, runStatus: row.status };
+      }
+      const now = new Date();
+      await db.insert(schema.agentMessages).values({
+        id: `msg-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        sessionId: row.sessionId,
+        runId: row.id,
+        role: args.kind === "progress" ? "progress" : "agent",
+        content: args.content,
+        attachmentsJson: "[]",
+        referencesJson: "[]",
+        settingsJson: "{}",
+        createdAt: now,
+      });
+      const nextStatus =
+        args.status ?? (args.kind === "progress" ? "running" : row.status);
+      await db
+        .update(schema.agentRuns)
+        .set({
+          status: nextStatus,
+          progress:
+            args.kind === "progress"
+              ? args.content.slice(0, 120)
+              : nextStatus === "done"
+                ? "已完成"
+                : nextStatus === "failed"
+                  ? "运行失败"
+                  : row.progress,
+          error: nextStatus === "failed" ? args.content.slice(0, 1000) : row.error,
+          updatedAt: now,
+        })
+        .where(eq(schema.agentRuns.id, args.runId));
+      await db
+        .update(schema.agentSessions)
+        .set({ updatedAt: now })
+        .where(eq(schema.agentSessions.id, row.sessionId));
+      // This run finished: the next 插话 message in the queue
+      // starts automatically, in order.
+      if (nextStatus === "done" || nextStatus === "failed") {
+        await promoteNextQueuedAgentRun(ctx, row.sessionId);
+      }
+      return { ok: true as const, runStatus: nextStatus };
+    },
+  }),
+
+  stopAgentRun: defineAction({
+    description:
+      "Stops a 全自动 Agent run at the user's request （停止全自动）: the run and its queued follow-ups become cancelled, its queued/running generations are cancelled (nodes back to draft, late backfills ignored), and already-generated media is kept. The user can resume later with 继续全自动 reusing finished nodes.",
+    request: z.object({ runId: z.string().min(1).max(64) }),
+    response: z.object({
+      ok: z.literal(true),
+      stopped: z.boolean(),
+      status: jobStatusSchema.nullable(),
+      cancelledJobs: z.number(),
+      cancelledQueued: z.number(),
+    }),
+    async handler(
+      ctx,
+      args,
+    ): Promise<{
+      ok: true;
+      stopped: boolean;
+      status: "queued" | "running" | "done" | "failed" | "cancelled" | null;
+      cancelledJobs: number;
+      cancelledQueued: number;
+    }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.id, args.runId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) {
+        return { ok: true, stopped: false, status: null, cancelledJobs: 0, cancelledQueued: 0 };
+      }
+      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+        return { ok: true, stopped: false, status: row.status, cancelledJobs: 0, cancelledQueued: 0 };
+      }
+      const now = new Date();
+      await db
+        .update(schema.agentRuns)
+        .set({ status: "cancelled", progress: "已停止全自动", error: "", updatedAt: now })
+        .where(eq(schema.agentRuns.id, row.id));
+
+      // Cancel this run's not-yet-finished generations. Terminal
+      // cancelled jobs ignore late complete/fail backfills, and
+      // their nodes return to draft keeping any media they had.
+      const jobRows = await db
+        .select()
+        .from(schema.generationJobs)
+        .where(eq(schema.generationJobs.agentRunId, row.id));
+      let cancelledJobs = 0;
+      for (const job of jobRows) {
+        if (job.status !== "queued" && job.status !== "running") continue;
+        await db
+          .update(schema.generationJobs)
+          .set({ status: "cancelled", error: "全自动已停止", updatedAt: new Date() })
+          .where(eq(schema.generationJobs.id, job.id));
+        await patchStoredNode(ctx, job.canvasId, job.nodeId, (node) =>
+          node.generationJobId === job.id
+            ? [{ ...node, status: "draft" as const, generationError: "", generationStartedAt: null }]
+            : [node],
+        );
+        cancelledJobs += 1;
+      }
+
+      // Queued follow-ups （插话） in the same session stop too, so
+      // nothing restarts the chain behind the user's back.
+      const sessionRuns = await db
+        .select()
+        .from(schema.agentRuns)
+        .where(eq(schema.agentRuns.sessionId, row.sessionId));
+      let cancelledQueued = 0;
+      for (const queued of sessionRuns) {
+        if (queued.id === row.id || queued.status !== "queued") continue;
+        await db
+          .update(schema.agentRuns)
+          .set({ status: "cancelled", progress: "已停止全自动", updatedAt: new Date() })
+          .where(eq(schema.agentRuns.id, queued.id));
+        cancelledQueued += 1;
+      }
+
+      await db.insert(schema.agentMessages).values({
+        id: `msg-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+        sessionId: row.sessionId,
+        runId: row.id,
+        role: "progress",
+        content: `【全自动·已停止】已取消 ${cancelledJobs} 个未完成生成${cancelledQueued ? `和 ${cancelledQueued} 条排队消息` : ""}，已生成的结果都保留。想接着做就点「继续全自动」，会复用已完成节点不重复生成。`,
+        attachmentsJson: "[]",
+        referencesJson: "[]",
+        settingsJson: "{}",
+        createdAt: now,
+      });
+      await db
+        .update(schema.agentSessions)
+        .set({ updatedAt: now })
+        .where(eq(schema.agentSessions.id, row.sessionId));
+      return { ok: true, stopped: true, status: "cancelled", cancelledJobs, cancelledQueued };
+    },
+  }),
+
+  requestTranscription: defineAction({
+    description:
+      "Voice-input fallback: stores a recorded audio clip reference and spawns a background agent to transcribe it to Chinese text for real (faster-whisper); the client polls transcriptionStatus and fills the composer with the result.",
+    request: z.object({
+      audioUrl: z.string().min(1).max(4000),
+      mimeType: z.string().max(100).default(""),
+    }),
+    response: z.object({
+      jobId: z.string(),
+      status: z.enum(["queued", "running", "done", "failed"]),
+      spawned: z.boolean(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const jobId = `voice-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      await db.insert(schema.transcriptionJobs).values({
+        id: jobId,
+        status: "queued",
+        audioUrl: args.audioUrl,
+        mimeType: args.mimeType,
+        text: "",
+        error: "",
+        taskId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      let spawned = false;
+      let spawnError: string | null = null;
+      try {
+        const result = await ctx.agent.spawnTask(
+          transcriptionTaskMessage({ id: jobId, audioUrl: args.audioUrl, mimeType: args.mimeType }),
+          { expectsAction: "completeTranscription", dedupeKey: `canvas-voice-${jobId}` },
+        );
+        if (result.ok) {
+          spawned = true;
+          await db
+            .update(schema.transcriptionJobs)
+            .set({ taskId: result.taskId, status: "running", updatedAt: new Date() })
+            .where(eq(schema.transcriptionJobs.id, jobId));
+        } else {
+          spawnError = result.error;
+        }
+      } catch (e) {
+        spawnError = e instanceof Error ? e.message : String(e);
+      }
+      if (!spawned) {
+        await db
+          .update(schema.transcriptionJobs)
+          .set({
+            status: "failed",
+            error: `转写任务没派出去：${spawnError ?? "未知原因"}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(schema.transcriptionJobs.id, jobId));
+      }
+      return {
+        jobId,
+        status: spawned ? ("running" as const) : ("failed" as const),
+        spawned,
+        error: spawnError,
+      };
+    },
+  }),
+
+  completeTranscription: defineAction({
+    description:
+      "Writes the transcribed Chinese text back onto a voice-input transcription job so the composer can fill it in.",
+    request: z.object({
+      jobId: z.string().min(1).max(64),
+      text: z.string().trim().min(1).max(8000),
+    }),
+    response: z.object({ ok: z.literal(true), status: z.enum(["queued", "running", "done", "failed"]) }),
+    async handler(ctx, args): Promise<{ ok: true; status: "queued" | "running" | "done" | "failed" }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.transcriptionJobs)
+        .where(eq(schema.transcriptionJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`转写任务不存在：${args.jobId}`);
+      if (row.status === "done" || row.status === "failed") {
+        return { ok: true, status: row.status };
+      }
+      await db
+        .update(schema.transcriptionJobs)
+        .set({ status: "done", text: args.text, error: "", updatedAt: new Date() })
+        .where(eq(schema.transcriptionJobs.id, args.jobId));
+      return { ok: true, status: "done" };
+    },
+  }),
+
+  failTranscription: defineAction({
+    description:
+      "Marks a voice-input transcription job failed with a user-readable reason (no audible speech, tool unavailable, download failed).",
+    request: z.object({
+      jobId: z.string().min(1).max(64),
+      error: z.string().trim().min(1).max(1000),
+    }),
+    response: z.object({ ok: z.literal(true), status: z.enum(["queued", "running", "done", "failed"]) }),
+    async handler(ctx, args): Promise<{ ok: true; status: "queued" | "running" | "done" | "failed" }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.transcriptionJobs)
+        .where(eq(schema.transcriptionJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`转写任务不存在：${args.jobId}`);
+      if (row.status === "done" || row.status === "failed") {
+        return { ok: true, status: row.status };
+      }
+      await db
+        .update(schema.transcriptionJobs)
+        .set({ status: "failed", error: args.error, updatedAt: new Date() })
+        .where(eq(schema.transcriptionJobs.id, args.jobId));
+      return { ok: true, status: "failed" };
+    },
+  }),
+
+  transcriptionStatus: defineAction({
+    description:
+      "Returns one voice-input transcription job's state and transcribed text so the composer can poll and fill in the result.",
+    request: z.object({ jobId: z.string().min(1).max(64) }),
+    response: z.object({
+      jobId: z.string(),
+      status: z.enum(["queued", "running", "done", "failed"]),
+      text: z.string(),
+      error: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.transcriptionJobs)
+        .where(eq(schema.transcriptionJobs.id, args.jobId))
+        .limit(1);
+      const row = rows[0];
+      if (!row) throw new Error(`转写任务不存在：${args.jobId}`);
+      // A transcription agent that died silently must not leave the
+      // composer spinning: past 10 minutes it fails honestly.
+      if (
+        (row.status === "queued" || row.status === "running") &&
+        Date.now() - row.updatedAt.getTime() > 10 * 60 * 1000
+      ) {
+        const error = "语音转写超时没返回，再点麦克风说一次。";
+        await db
+          .update(schema.transcriptionJobs)
+          .set({ status: "failed", error, updatedAt: new Date() })
+          .where(eq(schema.transcriptionJobs.id, row.id));
+        return { jobId: row.id, status: "failed" as const, text: "", error };
+      }
+      return { jobId: row.id, status: row.status, text: row.text, error: row.error };
+    },
+  }),
+
+  listAgentSkills: defineAction({
+    description:
+      "Lists the user's custom Agent skills （新建技能） shown alongside the built-in official skills in the panel's skill menu.",
+    request: z.object({}),
+    response: z.object({
+      skills: z.array(
+        z.object({
+          id: z.string(),
+          name: z.string(),
+          description: z.string(),
+          template: z.string(),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.agentSkills)
+        .orderBy(desc(schema.agentSkills.createdAt))
+        .limit(100);
+      return {
+        skills: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          template: row.template,
+          createdAt: row.createdAt.toISOString(),
+        })),
+      };
+    },
+  }),
+
+  createAgentSkill: defineAction({
+    description:
+      "Creates a custom Agent skill with a name, description and prompt template so it appears in the skill menu for reuse.",
+    request: z.object({
+      name: z.string().trim().min(1).max(40),
+      description: z.string().max(200).default(""),
+      template: z.string().trim().min(1).max(4000),
+    }),
+    response: z.object({ ok: z.literal(true), id: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const id = `skill-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      await db.insert(schema.agentSkills).values({
+        id,
+        name: args.name.replace(/^\//, ""),
+        description: args.description,
+        template: args.template,
+        createdAt: new Date(),
+      });
+      return { ok: true as const, id };
+    },
+  }),
+
+  deleteAgentSkill: defineAction({
+    description: "Deletes one custom Agent skill from the skill menu; built-in official skills cannot be deleted.",
+    request: z.object({ id: z.string().min(1).max(64) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.agentSkills).where(eq(schema.agentSkills.id, args.id));
+      return { ok: true as const };
+    },
+  }),
+} satisfies ActionsModule;

@@ -1,0 +1,293 @@
+/* Liquid Glass theme (2026-12-17 mobile-app redo, user asked for a
+   LibTV-like native-app feel with Liquid Glass): deep blue-black
+   canvas, floating layers are real frosted glass (backdrop blur +
+   saturate, specular top edge, inner glow, big pill radii), node
+   cards stay lightweight translucent with NO backdrop blur so a
+   wall of nodes never janks a phone. Fixed dark by request. */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+}
+
+:root {
+  color-scheme: dark;
+  --bg: #05070d;
+  --surface: #141824;
+  --surface-2: #1b2132;
+  --text: #f2f5fa;
+  --dim: #9aa7bd;
+  --border: rgba(255, 255, 255, 0.1);
+  --accent: #22d3ee;
+  --accent-2: #7dd3fc;
+  --on-accent: #04121d;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+html,
+body {
+  background:
+    radial-gradient(120% 70% at 50% -10%, #16324f 0%, transparent 55%),
+    radial-gradient(90% 60% at 90% 110%, #0d2b3d 0%, transparent 55%),
+    var(--bg);
+  color: var(--text);
+  font-family:
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC",
+    system-ui, sans-serif;
+  overscroll-behavior: none;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+textarea,
+select,
+button {
+  font: inherit;
+}
+
+/* Phone tap targets: at least 32px tall (floating mobile UI sizes
+   its own controls to >=44px explicitly). */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* ---------- Liquid Glass materials ---------- */
+
+/* Floating layers: toolbars, menus, drawers, sheets.
+   This is the ONLY place backdrop blur is spent. */
+.glass {
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 42%, rgba(125, 211, 252, 0.07)),
+    rgba(16, 22, 36, 0.55);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  backdrop-filter: blur(22px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    inset 1px 0 0 rgba(255, 255, 255, 0.08),
+    0 18px 44px rgba(0, 0, 0, 0.48);
+}
+
+/* Heavier glass for sheets/menus that sit over busy canvas. */
+.glass-strong {
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.04) 45%, rgba(34, 211, 238, 0.06)),
+    rgba(12, 17, 29, 0.78);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  backdrop-filter: blur(28px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+/* Node cards / in-canvas surfaces: translucent gradient + specular
+   edge only, deliberately no backdrop-filter (performance). */
+.glass-soft {
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.02) 45%, rgba(125, 211, 252, 0.04)),
+    rgba(18, 24, 38, 0.88);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* Round glass icon button (the big + and friends). */
+.glass-circle {
+  background:
+    radial-gradient(120% 120% at 30% 20%, rgba(255, 255, 255, 0.32), rgba(255, 255, 255, 0.06) 55%),
+    rgba(20, 28, 44, 0.6);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  backdrop-filter: blur(18px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 -8px 16px rgba(125, 211, 252, 0.1),
+    0 14px 34px rgba(0, 0, 0, 0.5);
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.16s;
+}
+.glass-circle:active {
+  transform: scale(0.92);
+}
+
+/* Selected / active ice-blue glow. */
+.glass-active {
+  background:
+    linear-gradient(135deg, rgba(34, 211, 238, 0.34), rgba(125, 211, 252, 0.14)),
+    rgba(14, 32, 48, 0.6);
+  border-color: rgba(125, 211, 252, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 0 0 1px rgba(34, 211, 238, 0.35),
+    0 10px 28px rgba(34, 211, 238, 0.22);
+}
+
+/* ---------- motion ---------- */
+
+@keyframes glass-pop {
+  from {
+    transform: scale(0.9) translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+.glass-pop {
+  animation: glass-pop 0.26s cubic-bezier(0.34, 1.45, 0.64, 1);
+  transform-origin: bottom left;
+}
+.glass-pop-center {
+  animation: glass-pop 0.26s cubic-bezier(0.34, 1.45, 0.64, 1);
+  transform-origin: center;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(46px);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+.sheet-up {
+  animation: sheet-up 0.32s cubic-bezier(0.22, 1.2, 0.36, 1);
+}
+
+@keyframes node-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 22px rgba(34, 211, 238, 0);
+  }
+}
+.node-highlight {
+  animation: node-pulse 0.8s ease-out 2;
+}
+
+@keyframes status-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.status-blink {
+  animation: status-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes agent-panel-in {
+  from {
+    transform: translateX(48px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+.agent-panel-in {
+  animation: agent-panel-in 0.22s ease-out;
+}
+
+.agent-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2c3a52 transparent;
+}
+.agent-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+.agent-scroll::-webkit-scrollbar-thumb {
+  background: #2c3a52;
+  border-radius: 3px;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Voice input: pulsing mic ring + level bars while listening. */
+@keyframes voice-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 113, 133, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgba(251, 113, 133, 0);
+  }
+}
+.voice-listening {
+  animation: voice-ring 1.1s ease-out infinite;
+}
+@keyframes voice-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+.voice-bar {
+  transform-origin: center;
+  animation: voice-bar 0.7s ease-in-out infinite;
+}
+
+/* Connection lines: dashed overlay flowing source → target so the
+   direction reads at a glance. Dash lengths are set inline in world
+   units (divided by zoom); only the offset animates here. */
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+.edge-flow {
+  animation: edge-flow 1.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .node-highlight,
+  .status-blink,
+  .agent-panel-in,
+  .glass-pop,
+  .glass-pop-center,
+  .sheet-up,
+  .voice-listening,
+  .voice-bar,
+  .edge-flow {
+    animation: none;
+  }
+  .glass-circle {
+    transition: none;
+  }
+}
