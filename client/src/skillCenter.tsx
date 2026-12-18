@@ -6,6 +6,7 @@
 // or uploading .md files / delete custom skills.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ApiResponse } from "./api";
+import { PC_SKILLS } from "./pcSkills";
 import {
   IconArrowLeft,
   IconCheck,
@@ -28,11 +29,14 @@ export type BuiltinSkill = {
   steps: string[];
   constraints: string[];
   runPrompt: string;
+  source?: string;
+  pinned?: boolean;
 };
 
-export const BUILTIN_SKILLS: BuiltinSkill[] = [
+const CORE_SKILLS: BuiltinSkill[] = [
   {
     name: "舞蹈复刻",
+    pinned: true,
     desc: "dance-video-ref2v：按参考舞蹈视频的风格、速度与流畅度复刻舞蹈，角色图锁脸锁服装，参考视频生视频，9:16 竖版成片",
     category: "舞蹈",
     steps: [
@@ -75,6 +79,39 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
   { name: "品牌设计", desc: "根据公司名称、业务与客群，生成品牌 Logo 与视觉体系", category: "设计", steps: ["Logo方向图2个", "品牌色与字体说明", "应用场景图（名片/招牌/包装）"], constraints: ["先说清公司名、业务与客群"], runPrompt: "/品牌设计 为我的公司做品牌视觉：Logo方向+品牌色字体+应用场景。" },
   { name: "科普视频制作", desc: "输入科学问题或参考资料，生成画面直观、讲解易懂的科普视频", category: "视频", steps: ["讲解脚本分镜表", "分镜图→镜头视频", "讲解配音音频"], constraints: ["台词通俗易懂"], runPrompt: "/科普视频制作 把我的科学问题做成讲解视频链路。" },
   { name: "整理画布", desc: "按项目/分组语义重新排布节点，流程左→右、分区成泳道，不动内容", category: "画布", steps: ["按项目/分组语义分区", "区内左→右按创作流程分列", "只动位置，汇报分区结果"], constraints: ["不改内容、不删节点、不生成媒体"], runPrompt: "/整理画布 按项目/分组语义重新排布画布节点，只动位置。" },
+];
+
+// 电脑里盘点去重的 92 个 Skill 全部内置：用途 + 核心流程来自清单，
+// 一键运行把技能要点发给 Agent。与核心技能按名称去重，舞蹈复刻置顶。
+const PC_BUILTIN_SKILLS: BuiltinSkill[] = PC_SKILLS.map(([name, desc, category, steps]) => ({
+  name,
+  desc,
+  category,
+  steps,
+  constraints: [
+    "先盘点画布现有节点和 @引用的素材，能复用的资产（三视图/场景/产品图）不重画",
+    "缺关键素材先建节点骨架并在汇报里说清补什么，不编造素材",
+    "生成结果回填画布节点并连线，成片类技能最后合成并出封面",
+  ],
+  runPrompt: `/${name} 按「${name}」技能执行。用途：${desc}。核心流程：${steps.join(" → ")}。先盘点画布现有节点和我 @引用的素材，按流程在画布上建节点、连线并生成；缺素材先建骨架并在汇报里告诉我补什么，不要编造。`,
+  source: "电脑 Skill",
+}));
+
+export const BUILTIN_SKILLS: BuiltinSkill[] = (() => {
+  const seen = new Set<string>();
+  const merged: BuiltinSkill[] = [];
+  for (const skill of [...CORE_SKILLS, ...PC_BUILTIN_SKILLS]) {
+    const key = skill.name.replace(/\s*v\d+(\.\d+)?(\s*pro)?$/i, "").trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(skill);
+  }
+  return merged.sort((a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false));
+})();
+
+export const SKILL_CATEGORIES: string[] = [
+  "全部",
+  ...Array.from(new Set(BUILTIN_SKILLS.map((s) => s.category))),
 ];
 
 const DISABLED_KEY = "canvas-skill-disabled-v1";
@@ -148,6 +185,7 @@ export function SkillCenter({
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<"all" | "builtin" | "custom">("all");
+  const [category, setCategory] = useState("全部");
   const [detail, setDetail] = useState<SkillRow | null>(null);
   const [disabled, setDisabled] = useState<Set<string>>(() => loadDisabledSkills());
   const [importing, setImporting] = useState(false);
@@ -200,7 +238,13 @@ export function SkillCenter({
   const rows = useMemo<SkillRow[]>(() => {
     const q = query.trim().toLowerCase();
     const builtin: SkillRow[] = BUILTIN_SKILLS.filter(
-      (s) => !q || s.name.toLowerCase().includes(q) || s.desc.includes(q) || s.category.includes(q),
+      (s) =>
+        (category === "全部" || s.category === category) &&
+        (!q ||
+          s.name.toLowerCase().includes(q) ||
+          s.desc.includes(q) ||
+          s.category.includes(q) ||
+          s.steps.some((step) => step.includes(q))),
     ).map((skill) => ({ kind: "builtin", skill }));
     const customRows: SkillRow[] = custom
       .filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.includes(q))
@@ -208,7 +252,7 @@ export function SkillCenter({
     if (tab === "builtin") return builtin;
     if (tab === "custom") return customRows;
     return [...builtin, ...customRows];
-  }, [custom, query, tab]);
+  }, [custom, query, tab, category]);
 
   const runRow = useCallback(
     (row: SkillRow) => {
@@ -341,7 +385,7 @@ export function SkillCenter({
             <p className="truncate text-xs text-[var(--dim)]">
               {detail
                 ? detail.kind === "builtin"
-                  ? `内置技能 · ${detail.skill.category}`
+                  ? `内置技能 · ${detail.skill.category}${detail.skill.source ? ` · ${detail.skill.source}` : ""}`
                   : "自定义技能"
                 : `内置 ${BUILTIN_SKILLS.length} 个 · 自定义 ${custom.length} 个，点一键运行直接发给 Agent`}
             </p>
@@ -386,6 +430,18 @@ export function SkillCenter({
                   {item.label}
                 </button>
               ))}
+            </div>
+            <div className="flex w-full flex-wrap gap-1" role="group" aria-label="技能分类筛选">
+              {SKILL_CATEGORIES.map((c) => {
+                const count = c === "全部" ? BUILTIN_SKILLS.length : BUILTIN_SKILLS.filter((s) => s.category === c).length;
+                return (
+                  <button key={c} type="button" aria-label={`分类筛选：${c}（${count}个）`} aria-pressed={category === c}
+                    onClick={() => setCategory(c)}
+                    className={`min-h-9 rounded-full px-3 text-xs transition ${category === c ? "bg-cyan-300 font-semibold text-[#04121d]" : "bg-white/5 text-[#c9c9d1] hover:bg-white/10"}`}>
+                    {c} {count}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -446,7 +502,7 @@ export function SkillCenter({
               </p>
               {detail.kind === "builtin" && (
                 <>
-                  <h3 className="mt-4 text-sm font-semibold text-cyan-100">技能步骤</h3>
+                  <h3 className="mt-4 text-sm font-semibold text-cyan-100">核心流程</h3>
                   <ol className="mt-2 space-y-2">
                     {detail.skill.steps.map((step, i) => (
                       <li key={i} className="flex gap-2.5 rounded-2xl bg-white/4 px-3 py-2.5 text-sm leading-relaxed">
@@ -521,7 +577,7 @@ export function SkillCenter({
                     <div className="flex items-center gap-2">
                       <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">/{name}</h3>
                       <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${row.kind === "builtin" ? "bg-cyan-300/15 text-cyan-200" : "bg-amber-300/15 text-amber-200"}`}>
-                        {row.kind === "builtin" ? `内置 · ${row.skill.category}` : "自定义"}
+                        {row.kind === "builtin" ? `${row.skill.pinned ? "置顶 · " : ""}${row.skill.category}${row.skill.source ? " · 电脑" : ""}` : "自定义"}
                       </span>
                     </div>
                     <p className="mt-1.5 line-clamp-3 min-h-[3.75rem] text-xs leading-relaxed text-[var(--dim)]">{desc}</p>

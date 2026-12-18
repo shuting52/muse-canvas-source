@@ -15,7 +15,7 @@ import { fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
-import { loadDisabledSkills } from "./skillCenter";
+import { BUILTIN_SKILLS, loadDisabledSkills } from "./skillCenter";
 import {
 IconArrowUp,
 IconAt,
@@ -117,28 +117,7 @@ const MODE_LABEL: Record<Settings["mode"], string> = {
   confirm: "确认模式",
 };
 
-const OFFICIAL_SKILLS: Array<{ name: string; desc: string }> = [
-  { name: "舞蹈复刻", desc: "dance-video-ref2v：参考舞蹈视频复刻风格/速度/流畅度，锁脸锁服装，SPEED/FLOW编舞，9:16成片" },
-  { name: "短剧工作室", desc: "一句话/剧本/小说/电商商品 → 大纲→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线" },
-  { name: "剧本医生", desc: "诊断节奏、钩子、人设与逻辑漏洞，给逐条修改建议" },
-  { name: "图片超分画质增强", desc: "对你提供的图片做高清增强，细节更锐、质感更好" },
-  { name: "视频反解", desc: "拆解参考视频的镜头与光影，生成分镜表+逐镜分镜图（有三视图就按三视图生成）" },
-  { name: "创作分镜", desc: "三视图→分镜表→逐镜分镜图→镜头视频，内置运镜词典与景别" },
-  { name: "一站式营销视频创作", desc: "输入商品信息或推广需求，轻松做出 UGC 带货视频" },
-  { name: "剧情短片", desc: "标准工作流：想法-剧本-三视图-分镜表-分镜图-成片" },
-  { name: "电商套图", desc: "生成风格统一的商品全套视觉素材，适用于各大电商平台" },
-  { name: "海报设计", desc: "生成更有创意的海报内容，擅长营销场景和节日热点" },
-  { name: "品牌设计", desc: "根据公司名称、业务与客群，生成品牌 Logo 与视觉体系" },
-  { name: "科普视频制作", desc: "输入科学问题或参考资料，生成画面直观、讲解易懂的科普视频" },
-  { name: "剧本资产一站成片", desc: "剧本→三视图/场景→分镜图（按三视图生成）→视频，全链路一站成片" },
-  { name: "电影广告全能导演", desc: "按电影广告结构导演：钩子、产品特写、情绪收尾" },
-  { name: "角色四视图", desc: "同一角色正/侧/背/面部特写，锁定长相与服装" },
-  { name: "微表情导演", desc: "人像微表情变化：眼神、嘴角、呼吸感的细腻表演" },
-  { name: "多机位九宫格", desc: "同一场景 9 个机位拼成一张图，风格光线一致" },
-  { name: "角色三视图", desc: "正面 / 侧面 / 背面设定图，服装发型完全一致" },
-  { name: "光影校正", desc: "主光方向与氛围光校正，电影感布光" },
-  { name: "整理画布", desc: "按项目/分组语义重新排布节点，流程左→右、分区成泳道，不动内容" },
-];
+const OFFICIAL_SKILLS: Array<{ name: string; desc: string }> = BUILTIN_SKILLS.map((s) => ({ name: s.name, desc: s.desc }));
 
 const ASPECTS: Settings["aspect"][] = ["智能", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "3:2", "2:3", "4:5"];
 const RESOLUTIONS: Settings["resolution"][] = ["智能", "480P", "720P", "1080P"];
