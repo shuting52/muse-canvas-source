@@ -14,12 +14,22 @@
     <div data-generated-space-root="">
       <!-- Boot shell: painted instantly from HTML, before the JS bundle
            downloads/parses, so tapping the space never shows a blank
-           page on a slow phone connection. React replaces it on mount.
-           The watchdog below only escalates after automatic retries:
-           a slow-but-progressing load gets time and a calm status
-           line, a hung load reloads itself a few times, and the
-           打开得有点慢 fault page with its 重新打开 button appears
-           only when every automatic retry has been spent. -->
+           page on a slow connection. React replaces it on mount.
+           The watchdog below distinguishes the three ways booting can
+           stall, because each needs a different rescue (2026-12-18
+           evening report: fault page kept coming back and 重新打开
+           never got in):
+           1. Stale cached HTML pointing at a previous build's hashed
+              JS file (404 after an update): a plain reload re-reads
+              the same cached HTML and fails forever, so recovery
+              must bypass the cache.
+           2. Slow-but-progressing download: reloading discards the
+              progress, so it must be left alone (with an elapsed-
+              seconds line so the user waits instead of tapping).
+           3. JS downloaded but never mounted (exec crash): reload.
+           The SDK bundler emits one JS file (no code splitting), so
+           first paint waits on the whole bundle; do not claim a lazy
+           chunk makes this fast. -->
       <div
         data-boot-shell=""
         style="
@@ -65,21 +75,16 @@
     <script>
       (function () {
         var RETRY_KEY = "muse-canvas-boot-retries";
-        var MAX_AUTO_RETRIES = 3;
-        // How long each attempt may take before it counts as hung
-        // and reloads itself. Generous on purpose: restarting a
-        // slow-but-progressing download makes it slower, so only a
-        // genuinely stalled load (25s+ for a small entry bundle)
-        // is retried, and each retry waits longer than the last.
-        var WAIT_MS = [25000, 30000, 40000];
+        var MAX_AUTO_RETRIES = 2;
+        var startedAt = Date.now();
+        var recovering = false;
+        var assetFailed = false;
 
         function readRetries() {
           try {
             var raw = sessionStorage.getItem(RETRY_KEY);
             if (!raw) return 0;
             var parsed = JSON.parse(raw);
-            // A counter from an older session must not eat this
-            // open's retries (main.tsx also clears it on mount).
             if (!parsed || Date.now() - parsed.at > 5 * 60 * 1000) return 0;
             return typeof parsed.count === "number" ? parsed.count : 0;
           } catch (e) {
@@ -98,12 +103,9 @@
           }
         }
 
-        // Reload the way hardReopenCanvas (client/src/reopen.ts)
-        // does, inlined because the bundle has not run: clear saved
-        // viewports and, when a canvas was open, leave a reopen
-        // target so the reload lands back inside that canvas
-        // instead of dumping the user on the home page.
-        function reopen() {
+        // Leave a reopen target so a recovery reload lands back
+        // inside the canvas that was open (see client/src/reopen.ts).
+        function leaveReopenTarget() {
           try {
             for (var i = localStorage.length - 1; i >= 0; i--) {
               var key = localStorage.key(i);
@@ -133,18 +135,44 @@
           } catch (e) {
             /* ignore: reload lands on the home page */
           }
-          window.location.reload();
         }
 
-        var retries = readRetries();
-        var retryBtn = document.querySelector("[data-boot-retry]");
-        if (retryBtn) {
-          retryBtn.addEventListener("click", function () {
-            // Manual tap: fresh retry budget, then really reopen
-            // (into the canvas that was open, via the target above).
-            writeRetries(0);
-            reopen();
-          });
+        // Recovery reload that cannot be defeated by a stale cached
+        // document: first refresh the HTTP cache entry for this page
+        // (cache: "reload" revalidates past the cache), then reload.
+        // If that already failed once (retry count >= 1 and the asset
+        // failed again), navigate to a cache-busting URL instead —
+        // a different URL cannot be served the stale document.
+        // main.tsx strips the muse-boot param again after mount.
+        function recoverReload(strong) {
+          if (recovering) return;
+          recovering = true;
+          leaveReopenTarget();
+          if (strong) {
+            try {
+              var url = new URL(window.location.href);
+              url.searchParams.set("muse-boot", String(Date.now()));
+              window.location.replace(url.toString());
+              return;
+            } catch (e) {
+              /* fall through to plain reload */
+            }
+          }
+          var reloaded = false;
+          function go() {
+            if (reloaded) return;
+            reloaded = true;
+            window.location.reload();
+          }
+          try {
+            fetch(window.location.href, {
+              cache: "reload",
+              credentials: "same-origin",
+            }).then(go, go);
+            window.setTimeout(go, 3000);
+          } catch (e) {
+            go();
+          }
         }
 
         function stillBooting() {
@@ -154,45 +182,127 @@
           var text = document.querySelector("[data-boot-text]");
           if (text) text.textContent = message;
         }
+        var retryBtn = document.querySelector("[data-boot-retry]");
         function showButton() {
           if (retryBtn) retryBtn.style.display = "inline-block";
         }
-
-        if (retries >= MAX_AUTO_RETRIES) {
-          // Automatic retries are spent: this is the fault page.
-          // Show it promptly instead of making the user wait out
-          // another full timeout, and the button reopens for real.
-          window.setTimeout(function () {
-            if (!stillBooting()) return;
-            setText(
-              "打开得有点慢，自动重试了几次还没打开，可能是网络抖了一下。你的画布和节点都还在，点下面重新打开。",
-            );
-            showButton();
-          }, 6000);
-          return;
+        function showFault() {
+          setText(
+            "打开得有点慢，自动重试了几次还没打开，可能是网络抖了一下。你的画布和节点都还在，点下面重新打开。",
+          );
+          showButton();
         }
 
-        // Slow stage: calm status + an optional manual reopen, no
-        // fault wording while automatic recovery is still ahead.
-        window.setTimeout(function () {
-          if (!stillBooting()) return;
-          setText("打开有点慢，正在继续加载，你的画布和节点都还在…");
-          showButton();
-        }, 6000);
+        var retries = readRetries();
+        if (retryBtn) {
+          retryBtn.addEventListener("click", function () {
+            // Manual tap: fresh retry budget, cache-bypassing reopen
+            // (a plain reload is exactly what kept failing).
+            writeRetries(0);
+            setText("正在重新打开，你的画布和节点都还在…");
+            recoverReload(true);
+          });
+        }
 
-        // Hung stage: reload automatically, counting the attempt
-        // so the next load waits longer and eventually escalates
-        // to the fault page above instead of looping forever.
-        window.setTimeout(function () {
-          if (!stillBooting()) return;
+        // Case 1: the JS/CSS asset itself failed (stale cached HTML
+        // -> old hashed file 404, or the connection dropped it).
+        // Recover immediately instead of waiting out a timeout; the
+        // second failure goes straight to the cache-busting URL.
+        function onAssetFailed() {
+          if (assetFailed || !stillBooting()) return;
+          assetFailed = true;
+          if (retries >= MAX_AUTO_RETRIES) {
+            showFault();
+            return;
+          }
           writeRetries(retries + 1);
-          setText(
-            "正在自动重新打开（第 " +
-              (retries + 1) +
-              " 次），你的画布和节点都还在…",
-          );
-          window.setTimeout(reopen, 600);
-        }, WAIT_MS[retries] || 40000);
+          setText("正在自动重新打开，你的画布和节点都还在…");
+          window.setTimeout(function () {
+            recoverReload(retries >= 1);
+          }, 400);
+        }
+        window.addEventListener(
+          "error",
+          function (event) {
+            var target = event && event.target;
+            if (
+              target &&
+              (target.tagName === "SCRIPT" || target.tagName === "LINK")
+            ) {
+              onAssetFailed();
+            }
+          },
+          true,
+        );
+
+        // Resource-timing poll: covers an asset error that fired
+        // before this script ran, and case 3 (JS arrived but the
+        // app never mounted). Case 2 (no completed JS entry yet =
+        // still downloading) is deliberately left alone.
+        var jsDoneAt = 0;
+        function pollResources() {
+          if (!stillBooting() || recovering) return;
+          var entries = [];
+          try {
+            entries = performance.getEntriesByType("resource");
+          } catch (e) {
+            /* resource timing unavailable: elapsed line still runs */
+          }
+          for (var i = 0; i < entries.length; i++) {
+            var entry = entries[i];
+            if (!/\.js($|\?)/.test(entry.name)) continue;
+            if (
+              typeof entry.responseStatus === "number" &&
+              entry.responseStatus >= 400
+            ) {
+              onAssetFailed();
+              return;
+            }
+            if (entry.responseEnd > 0 && !jsDoneAt) {
+              jsDoneAt = Date.now();
+            }
+          }
+          if (jsDoneAt && Date.now() - jsDoneAt > 12000) {
+            // Downloaded but never mounted: exec crash or a wedged
+            // parse. Reloading (cache-safe) is the right rescue.
+            if (retries >= MAX_AUTO_RETRIES) {
+              showFault();
+              return;
+            }
+            writeRetries(retries + 1);
+            setText("正在自动重新打开，你的画布和节点都还在…");
+            recoverReload(retries >= 1);
+          }
+        }
+        window.setInterval(pollResources, 2000);
+
+        // Elapsed-seconds line: proof of life that keeps the user
+        // from tapping 重新打开 and restarting a progressing
+        // download. The button only appears after 25s.
+        window.setInterval(function () {
+          if (!stillBooting() || recovering || assetFailed) return;
+          var seconds = Math.floor((Date.now() - startedAt) / 1000);
+          if (seconds >= 4) {
+            setText(
+              "正在打开…已等待 " +
+                seconds +
+                " 秒，网络慢时可能要一会儿，请别关页面，你的画布和节点都还在。",
+            );
+          }
+          if (seconds >= 25) showButton();
+          if (seconds >= 180) {
+            // Three minutes with no mount and no asset error: the
+            // download is genuinely stalled. One cache-safe auto
+            // recovery, then the fault page.
+            if (retries >= MAX_AUTO_RETRIES) {
+              showFault();
+            } else {
+              writeRetries(retries + 1);
+              setText("正在自动重新打开，你的画布和节点都还在…");
+              recoverReload(retries >= 1);
+            }
+          }
+        }, 1000);
       })();
     </script>
   </body>

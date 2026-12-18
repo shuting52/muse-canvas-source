@@ -1,15 +1,13 @@
 // App shell: home (canvas project list) <-> one open canvas.
 //
-// This module is deliberately tiny and is the only thing the entry
-// bundle must download/parse before first paint, so the home page
-// opens in well under a second even on a slow phone connection.
-// The canvas workspace (App.tsx — nodes, generator, Agent panel,
-// studio, skill center, publish center) is a separate lazy chunk:
-// it downloads when a canvas is opened, and is prefetched in the
-// background once the home page is up so tapping a card still
-// feels instant. Before this split, first paint waited on the
-// whole ~590KB workspace bundle and a slow network left users on
-// the boot watchdog's 打开得有点慢 fault page (2026-12-18 report).
+// NOTE (verified 2026-12-18 evening): the SDK bundler emits ONE JS
+// file with no code splitting, so the lazy() below does not create
+// a separate chunk today — first paint still waits on the whole
+// bundle, and the boot watchdog in client/index.html is what
+// protects slow/stale-cache opens. The lazy boundary is kept so
+// the workspace splits automatically if the bundler gains
+// splitting, and so the chunk-retry/fallback UI below stays the
+// single open-canvas path either way.
 
 import {
   Suspense,

@@ -20,6 +20,20 @@ try {
   /* storage unavailable: watchdog counter expires on its own */
 }
 
+// The boot watchdog's last-resort recovery navigates to a
+// cache-busting ?muse-boot=<ts> URL (stale cached HTML pointing at
+// a previous build's JS). It worked — we are running — so strip the
+// param to keep the address clean for history/reopen logic.
+try {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("muse-boot")) {
+    url.searchParams.delete("muse-boot");
+    window.history.replaceState(null, "", url.toString());
+  }
+} catch {
+  /* URL/history unavailable in this shell: param is harmless */
+}
+
 // Last line of defence on the open path: if anything throws while
 // rendering (a node shape a phone webview chokes on, a panel bug),
 // the user gets a readable 画布没打开 screen with a working
