@@ -34,6 +34,15 @@ import {
   type PowerToolKind,
 } from "./powerTools";
 import { VoiceInputButton } from "./voiceInput";
+import {
+  TimelineDock,
+  fineCutPlan,
+  formatSeconds,
+  loadDeskMode,
+  saveDeskMode,
+  type DeskMode,
+  type TimelineClip,
+} from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
 import {
   PublishCenter,
@@ -81,6 +90,9 @@ IconChat,
 IconLayout,
 IconLink,
 IconListManage,
+IconLock,
+IconTarget,
+IconUnlock,
 IconExpand,
 IconMenu,
 IconMinus,
@@ -329,6 +341,10 @@ const STUDIO_ROLE_LABEL: Record<string, string> = {
 // generation reference. Mirrors the server's referenceRoleOf so the
 // job record, node chips and warnings all agree.
 function referenceRoleOf(node: CanvasNode): string {
+  // 对标反推源 (mirrors the server): analysis role wins over the
+  // reference-video mark so reverse-engineering never mimics motion.
+  if (/^对标视频/.test(node.title) && (node.type === "video" || node.type === "compose"))
+    return "benchmark-video";
   // 参考视频生视频： explicitly marked video nodes travel as
   // reference-video references (mirrors the server).
   if (node.referenceVideo && (node.type === "video" || node.type === "compose"))
@@ -357,9 +373,11 @@ function referenceRoleRank(role: string): number {
           ? 3
           : role === "style-reference" || role === "voice-sample"
             ? 4
-            : role === "reference-video"
+            : role === "benchmark-video"
               ? 5
-              : 6;
+              : role === "reference-video"
+                ? 6
+                : 7;
 }
 
 /* ------------------------------------------------------------------ */
@@ -428,6 +446,93 @@ function formatEditPlan(
     .filter(Boolean)
     .join("\n")
     .slice(0, 20000);
+}
+
+/* ------------------------------------------------------------------ */
+/* 剪辑台时间轴来源 (timeline dock clip source)                        */
+/*                                                                    */
+/* Priority: selected sequence → selected/first compose node's      */
+/* wired clips (saved 选段方案 order first, then sequence order,     */
+/* then title) → every generated video shot on the canvas.           */
+/* Benchmark/reference videos never enter the timeline.              */
+/* ------------------------------------------------------------------ */
+
+function timelineSource(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  selectedId: string | null,
+): { compose: CanvasNode | null; clips: CanvasNode[]; sourceLabel: string } {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const selected = selectedId ? byId.get(selectedId) : undefined;
+  const isClip = (n: CanvasNode) => n.type === "video" || n.type === "compose";
+  const sortByTitle = (a: CanvasNode, b: CanvasNode) =>
+    a.title.localeCompare(b.title, "zh-CN", { numeric: true });
+
+  if (selected?.type === "sequence") {
+    const listed = selected.sequenceIds
+      .map((id) => byId.get(id))
+      .filter((n): n is CanvasNode => n !== undefined && isClip(n));
+    const listedIds = new Set(listed.map((n) => n.id));
+    const wired = edges
+      .filter((e) => e.to === selected.id && !listedIds.has(e.from))
+      .map((e) => byId.get(e.from))
+      .filter((n): n is CanvasNode => n !== undefined && isClip(n));
+    const compose =
+      edges
+        .filter((e) => e.from === selected.id)
+        .map((e) => byId.get(e.to))
+        .find((n): n is CanvasNode => n !== undefined && n.type === "compose") ??
+      nodes.find((n) => n.type === "compose") ??
+      null;
+    return {
+      compose,
+      clips: [...listed, ...wired],
+      sourceLabel: `来自序列「${selected.title}」`,
+    };
+  }
+
+  const compose =
+    selected?.type === "compose"
+      ? selected
+      : (nodes.find((n) => n.type === "compose") ??
+        nodes.find((n) => n.studioRole === "timeline") ??
+        null);
+  if (compose) {
+    const upstream = edges
+      .filter((e) => e.to === compose.id)
+      .map((e) => byId.get(e.from))
+      .filter((n): n is CanvasNode => n !== undefined);
+    const planOrder = new Map(
+      parseEditPlan(compose.content).map((edit, i) => [edit.nodeId, i]),
+    );
+    const seq = upstream.find((n) => n.type === "sequence");
+    const seqOrder = new Map((seq?.sequenceIds ?? []).map((id, i) => [id, i]));
+    const clips = upstream
+      .filter(isClip)
+      .sort((a, b) =>
+        planOrder.has(a.id) || planOrder.has(b.id)
+          ? (planOrder.get(a.id) ?? 999) - (planOrder.get(b.id) ?? 999)
+          : seqOrder.has(a.id) || seqOrder.has(b.id)
+            ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
+            : sortByTitle(a, b),
+      );
+    if (clips.length) {
+      return { compose, clips, sourceLabel: `来自「${compose.title}」连入片段` };
+    }
+  }
+
+  const shots = nodes
+    .filter(
+      (n) =>
+        n.type === "video" &&
+        n.mediaUrl &&
+        !n.mediaUrl.startsWith("blob:") &&
+        referenceRoleOf(n) !== "benchmark-video" &&
+        !n.referenceVideo,
+    )
+    .sort(sortByTitle)
+    .slice(0, 30);
+  return { compose, clips: shots, sourceLabel: "画布视频镜头" };
 }
 
 // 角色卡-林晚 → 林晚；场景-林家老屋 → 林家老屋 (for matching a shot's
@@ -595,6 +700,7 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     sequenceIds: [],
     genStage: "none",
     sampleNodeId: "",
+    locked: false,
     ...patch,
   };
 }
@@ -791,6 +897,44 @@ async function blobToBase64(blob: Blob): Promise<string> {
 // must not use CORS mode (the blob endpoint sends no CORS headers),
 // and a cross-origin image without CORS would taint the canvas and
 // resolve null — the server backfill covers those.
+// Probe a clip's real duration from its media file metadata, so
+// the timeline ruler and fine-cut math use true lengths instead of
+// the node's planned 5/10/15s tier. Metadata only — the video body
+// is not downloaded. Null = could not probe (caller falls back to
+// the node duration and labels it 估）.
+async function probeClipDuration(src: string, timeoutMs = 9000): Promise<number | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    let settled = false;
+    const finish = (value: number | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute("src");
+      try {
+        video.load();
+      } catch {
+        /* already gone */
+      }
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    video.onloadedmetadata = () => {
+      const duration = video.duration;
+      finish(
+        Number.isFinite(duration) && duration > 0
+          ? Math.round(duration * 10) / 10
+          : null,
+      );
+    };
+    video.onerror = () => finish(null);
+    video.src = src;
+  });
+}
+
 async function extractThumbJpeg(src: string, timeoutMs = 25000): Promise<Blob | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -2603,6 +2747,22 @@ function NodeCard({
             参考视频
           </span>
         )}
+        {/^对标视频/.test(node.title) && (node.type === "video" || node.type === "compose") && (
+          <span
+            className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+            title="对标视频：下游反推节点会下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板"
+          >
+            对标反推源
+          </span>
+        )}
+        {node.locked && (
+          <span
+            className="flex shrink-0 items-center gap-0.5 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-semibold text-[#3a2703]"
+            title="已锁定资产：不会被重做、删除、移动或编辑，解锁后才能改"
+          >
+            <IconLock size={10} /> 已锁定
+          </span>
+        )}
         {node.status !== "draft" && (
           <span
             className="flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
@@ -3752,6 +3912,7 @@ function GeneratorPanel({
   allNodes,
   upstream,
   collapsed,
+  lifted,
   textareaRef,
   onToggleCollapse,
   onClose,
@@ -3764,6 +3925,9 @@ function GeneratorPanel({
   allNodes: CanvasNode[];
   upstream: CanvasNode[];
   collapsed: boolean;
+  // Timeline dock is expanded below: sit above it so canvas,
+  // generator and timeline stay on one screen.
+  lifted: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   onToggleCollapse: () => void;
   onClose: () => void;
@@ -3829,7 +3993,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className="glass-strong sheet-up absolute bottom-safe-offset-3 left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)]"
+      className={`glass-strong sheet-up absolute left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)] ${lifted ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -3858,6 +4022,12 @@ function GeneratorPanel({
 
       {!collapsed && (
         <div className="px-4 pb-3.5 pt-2">
+          {node.locked && (
+            <p role="status" className="mb-2 flex items-center gap-1.5 rounded-2xl bg-amber-300/15 px-3.5 py-2 text-[13px] font-medium text-amber-200">
+              <IconLock size={14} />
+              这个资产已锁定：不会被重做、删除、移动或编辑。只改指定资产时其余不动；要改它先点节点工具栏的「解锁」。
+            </p>
+          )}
           <div className="relative">
             {menu && (
               <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
@@ -3906,7 +4076,8 @@ function GeneratorPanel({
               value={node.content}
               {...FIELDS.saveCanvas.nodes.content}
               rows={3}
-              placeholder={meta.placeholder}
+              readOnly={node.locked}
+              placeholder={node.locked ? "已锁定，解锁后才能编辑" : meta.placeholder}
               onChange={(e) => {
                 onPatch(node.id, { content: e.target.value });
                 detectMenu(e.target.value, e.target.selectionStart ?? e.target.value.length);
@@ -4062,16 +4233,18 @@ function GeneratorPanel({
             </label>
             <span className="flex-1" />
             <button type="button"
-              aria-label={refImagesOver ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}，不能生成` : `立即生成：${node.title}`}
+              aria-label={node.locked ? `「${node.title}」已锁定，解锁后才能生成` : refImagesOver ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}，不能生成` : `立即生成：${node.title}`}
               onClick={() => onGenerate(node)}
-              disabled={node.status === "generating" || refImagesOver}
+              disabled={node.locked || node.status === "generating" || refImagesOver}
               className="flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-base font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60 sm:min-h-11 sm:flex-none sm:text-[15px]">
               {node.status === "generating" ? (
                 <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
               ) : (
                 <IconSparkles size={17} />
               )}
-              {refImagesOver
+              {node.locked
+                ? "已锁定"
+                : refImagesOver
                 ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}`
                 : node.status === "generating"
                 ? node.studioRole === "timeline" || node.type === "compose"
@@ -4320,6 +4493,19 @@ function sanitizeImport(raw: unknown): {
         ? (n.genKind as GenKind)
         : "image",
       genModel: typeof n.genModel === "string" ? n.genModel.slice(0, 60) : "",
+      sequenceIds: Array.isArray(n.sequenceIds)
+        ? (n.sequenceIds as unknown[])
+            .filter((id): id is string => typeof id === "string")
+            .map((id) => id.slice(0, 64))
+            .slice(0, 120)
+        : [],
+      genStage: (["none", "sample", "final"] as const).includes(
+        n.genStage as CanvasNode["genStage"],
+      )
+        ? (n.genStage as CanvasNode["genStage"])
+        : "none",
+      sampleNodeId: typeof n.sampleNodeId === "string" ? n.sampleNodeId.slice(0, 64) : "",
+      locked: n.locked === true,
     });
   }
   const ids = new Set(nodes.map((n) => n.id));
@@ -4464,6 +4650,19 @@ export function CanvasWorkspace({
   // entry points (powerTools.tsx), wired to the real generation
   // and transcription queues below.
   const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
+  // 导演台 / 剪辑台分工： director = plan & generate on the canvas
+  // (timeline dock collapsed to a slim bar); editor = timeline
+  // expanded under the same canvas for fine-cut + compose. The dock
+  // is always present and foldable either way.
+  const [deskMode, setDeskMode] = useState<DeskMode>(() => loadDeskMode());
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(
+    () => loadDeskMode() === "editor",
+  );
+  const [targetSeconds, setTargetSeconds] = useState(60);
+  // Real clip durations probed from media files (node duration is
+  // only the planned tier); keyed by node id + media url.
+  const [clipDurations, setClipDurations] = useState<Record<string, number>>({});
+  const clipDurationTriedRef = useRef(new Set<string>());
   // 四视图： canvas / list / grid / tree over the same nodes+edges.
   const [viewMode, setViewMode] = useState<ViewMode>("canvas");
   // 灵感库 (categorized flow cards, one-click apply).
@@ -4671,6 +4870,44 @@ export function CanvasWorkspace({
     dirtyRef.current = true;
     setSaveState((prev) => (prev === "saving" ? prev : "dirty"));
   }, []);
+
+  // 导演台/剪辑台切换： editor expands the timeline dock under the
+  // canvas; director folds it back to the slim bar. Same nodes,
+  // same canvas — only the working surface changes.
+  const switchDeskMode = useCallback(
+    (mode: DeskMode) => {
+      setDeskMode(mode);
+      saveDeskMode(mode);
+      setViewMode("canvas");
+      setTimelineOpen(mode === "editor");
+      showToast(
+        mode === "editor"
+          ? "剪辑台：画布和时间轴同屏，底部排片段、按目标时长精剪、合成成片"
+          : "导演台：专注建节点和生成，时间轴收成底部细条，点展开随时看",
+      );
+    },
+    [showToast],
+  );
+
+  // 资产锁定/解锁 （只改指定资产）: locked nodes refuse regenerate,
+  // delete, drag-move, organize and edits everywhere (client guards
+  // below + server enqueue/applyCanvasOps guards).
+  const setNodesLocked = useCallback(
+    (ids: string[], locked: boolean) => {
+      if (!ids.length) return;
+      const idSet = new Set(ids);
+      markDirty();
+      setNodes((list) =>
+        list.map((n) => (idSet.has(n.id) ? { ...n, locked } : n)),
+      );
+      showToast(
+        locked
+          ? `已锁定 ${ids.length} 个资产：重做/批量生成/删除/整理都不会动它们`
+          : `已解锁 ${ids.length} 个资产，现在可以改了`,
+      );
+    },
+    [markDirty, showToast],
+  );
 
   /* ---------- 视频额度可视化 (auto-detect from real job records) ---------- */
   // Muse does not expose an exact account video-quota balance, so
@@ -5210,6 +5447,7 @@ export function CanvasWorkspace({
       // 模型/分辨率/时长记住默认： any param pick in the generator
       // panel or on a 生成配置 card becomes the new-node default.
       const node = stateRef.current.nodes.find((n) => n.id === id);
+      if (node?.locked && patch.locked !== false) return;
       if (node) {
         const kind = node.type === "config" ? (patch.genKind ?? node.genKind) : node.type;
         if (patch.genModel) rememberGenModel(kind, patch.genModel);
@@ -5296,6 +5534,18 @@ export function CanvasWorkspace({
   const deleteNodes = useCallback(
     (ids: string[]) => {
       if (!ids.length) return;
+      const lockedIds = stateRef.current.nodes
+        .filter((n) => ids.includes(n.id) && n.locked)
+        .map((n) => n.id);
+      if (lockedIds.length) {
+        ids = ids.filter((id) => !lockedIds.includes(id));
+        showToast(
+          ids.length
+            ? `${lockedIds.length} 个已锁定资产没删（解锁后才能删），其余照常删除`
+            : "已锁定资产不能删除，先解锁再删",
+        );
+        if (!ids.length) return;
+      }
       // 权限：删除确认 — one dialog per delete action.
       if (permissionRef.current === "confirm-delete" && gateBypassRef.current <= 0) {
         const titles = stateRef.current.nodes
@@ -5345,6 +5595,7 @@ export function CanvasWorkspace({
           generationError: "",
           generationJobId: null,
           generationStartedAt: null,
+          locked: false,
           shots: source.shots.map((shot) => ({ ...shot, id: uid() })),
         };
       });
@@ -5572,6 +5823,10 @@ export function CanvasWorkspace({
       rowH = Math.max(rowH, h);
     }
 
+    // Locked assets stay exactly where they are.
+    for (const node of list) {
+      if (node.locked) target.delete(node.id);
+    }
     const before = new Map(list.map((n) => [n.id, { x: n.x, y: n.y }]));
     setLayoutUndo(before);
     // Clear selection so the whole tidy board (and its lines) shows
@@ -5940,6 +6195,16 @@ export function CanvasWorkspace({
           `参考视频锁定：参考媒体里的「${refVideoTitles}」是用户设定的参考视频（role=reference-video，带真实媒体链接）。生成时必须下载它并抽关键帧真实传入，参考其动作、运镜、节奏与风格生成新视频；主体与场景按提示词，不要逐帧复制原视频。`,
         );
       }
+      const benchmarkTitles = referenceMedia
+        .filter((r) => r.role === "benchmark-video")
+        .map((r) => r.title)
+        .join("、");
+      if (benchmarkTitles) {
+        lines.push(
+          ``,
+          `对标反推锁定：参考媒体里的「${benchmarkTitles}」是对标视频（role=benchmark-video，带真实媒体链接）。必须下载它、ffprobe 读时长、ffmpeg 抽帧逐帧看画面、有音轨转写台词，再按提示词拆剧情结构/剪辑逻辑/提示词模板；下载不了就如实失败，不要凭标题编造。只拆方法，不照抄原台词与人物。`,
+        );
+      }
       const styleRefTitles = referenceMedia
         .filter((r) => r.role === "style-reference")
         .map((r) => r.title)
@@ -5974,6 +6239,10 @@ export function CanvasWorkspace({
     async (configNode: CanvasNode): Promise<boolean> => {
       const s = stateRef.current;
       const config = s.nodes.find((n) => n.id === configNode.id) ?? configNode;
+      if (config.locked) {
+        showToast(`「${config.title}」已锁定，先解锁再开始生成`);
+        return false;
+      }
       if (config.status === "generating") {
         showToast(`「${config.title}」正在生成中，好了会自动填回下游节点`);
         return false;
@@ -6002,7 +6271,14 @@ export function CanvasWorkspace({
       const kind = config.genKind;
       const kindMeta = GEN_KIND_META[kind];
       const existing = downstream.filter((n) => n.type === kind);
-      let target = existing.find((n) => n.status !== "generating") ?? existing[0] ?? null;
+      let target =
+        existing.find((n) => n.status !== "generating" && !n.locked) ??
+        existing.find((n) => !n.locked) ??
+        null;
+      if (!target && existing.length) {
+        showToast("下游目标节点已锁定，先解锁再开始生成");
+        return false;
+      }
       if (target && target.status === "generating") {
         showToast(`下游「${target.title}」正在生成中，好了再生成下一版`);
         return false;
@@ -6157,6 +6433,10 @@ export function CanvasWorkspace({
   const handleGenerate = useCallback(
     async (node: CanvasNode, extraRefs: CanvasNode[] = []): Promise<boolean> => {
       const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      if (current.locked) {
+        showToast(`「${current.title}」已锁定，不会重新生成；先解锁再生成`);
+        return false;
+      }
       // 序列节点不直接生成：它把排好序的镜头送入时间线。
       if (current.type === "sequence") {
         sequenceToTimelineRef.current?.(current);
@@ -6307,8 +6587,9 @@ export function CanvasWorkspace({
         const frame = pool.find((n) => referenceRoleOf(n) === "storyboard-frame");
         return Boolean(frame?.mediaUrl);
       };
+      const lockedSkipped = candidates.filter((n) => n.locked).length;
       const sorted = candidates
-        .filter((n) => n.status !== "generating" && n.type !== "sequence")
+        .filter((n) => !n.locked && n.status !== "generating" && n.type !== "sequence")
         .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
       const targets = sorted.filter(
         (n) => n.studioRole !== "shot-video" || frameReady(n),
@@ -6316,11 +6597,16 @@ export function CanvasWorkspace({
       const skippedVideos = sorted.length - targets.length;
       if (!targets.length) {
         showToast(
-          skippedVideos
-            ? "镜头视频缺已生成的分镜图：先按三视图生成分镜图，好了再整组生成视频"
-            : "选中的节点都在生成中",
+          lockedSkipped
+            ? `选中的 ${lockedSkipped} 个节点已锁定，不会重做；解锁后才能生成`
+            : skippedVideos
+              ? "镜头视频缺已生成的分镜图：先按三视图生成分镜图，好了再整组生成视频"
+              : "选中的节点都在生成中",
         );
         return;
+      }
+      if (lockedSkipped) {
+        showToast(`${lockedSkipped} 个已锁定资产跳过不重做，其余 ${targets.length} 个照常生成`);
       }
       // 权限：生成前确认 — the whole batch confirms once.
       if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
@@ -6377,6 +6663,7 @@ export function CanvasWorkspace({
       const members = stateRef.current.nodes.filter((n) => n.groupId === group.id);
       const targets = members.filter(
         (n) =>
+          !n.locked &&
           (n.type === "image" || n.type === "video" || n.type === "audio") &&
           n.studioRole !== "timeline" &&
           n.review !== "discarded" &&
@@ -6561,6 +6848,100 @@ export function CanvasWorkspace({
 
   // 样片→正片第一段： clone as a low-cost sample take (image 1K /
   // video 720p short) awaiting confirmation before the final.
+  // 按目标时长精剪： allocate the target across timeline clips
+  // (directorDesk.fineCutPlan), write the result into the compose
+  // node's 选段合成方案 (creating + wiring the compose node when
+  // none exists), so the existing merge job applies the trims for
+  // real. Locked clips keep their place in the plan; a locked
+  // compose node refuses the rewrite.
+  const applyFineCut = useCallback(
+    (composeAfter: boolean) => {
+      const st = stateRef.current;
+      const selectedId = st.selectedIds.length === 1 ? (st.selectedIds[0] ?? null) : null;
+      const { compose, clips } = timelineSource(st.nodes, st.edges, selectedId);
+      if (!clips.length) {
+        showToast("时间轴上还没有片段：先生成或上传视频镜头，再精剪");
+        return;
+      }
+      if (!targetSeconds || targetSeconds < 3) {
+        showToast("先填目标成片时长（至少 3 秒），再点精剪");
+        return;
+      }
+      if (compose?.locked) {
+        showToast(`「${compose.title}」已锁定，先解锁再精剪`);
+        return;
+      }
+      const timed = clips.map((clip) => ({
+        id: clip.id,
+        title: clip.title,
+        duration:
+          clipDurations[`${clip.id}|${clip.mediaUrl}`] ?? clip.duration,
+      }));
+      const plan = fineCutPlan(timed, targetSeconds);
+      if (!plan.edits.length) {
+        showToast("片段时长读不出来，没法精剪；等片段生成好再试");
+        return;
+      }
+      const keptClips = plan.edits
+        .map((edit) => clips.find((clip) => clip.id === edit.nodeId))
+        .filter((clip): clip is CanvasNode => clip !== undefined);
+      const note = `按目标时长 ${targetSeconds}s 精剪：${formatSeconds(plan.totalBefore)} → ${formatSeconds(plan.totalAfter)}${plan.shortBy > 0 ? `（素材还差 ${formatSeconds(plan.shortBy)}，整段保留不拉伸）` : ""}${plan.droppedTitles.length ? `，舍弃过短片段：${plan.droppedTitles.join("、")}` : ""}。`;
+      markDirty();
+      let composeNode: CanvasNode;
+      if (!compose) {
+        const maxX = Math.max(...keptClips.map((clip) => clip.x + nodeW(clip)));
+        const minY = Math.min(...keptClips.map((clip) => clip.y));
+        composeNode = blankNode("compose", maxX + 150, minY, {
+          title: `精剪成片·${targetSeconds}s`,
+          aspect: keptClips.find((clip) => clip.type === "video")?.aspect ?? "9:16",
+        });
+        const created = composeNode;
+        addNodes(
+          [created],
+          keptClips.map((clip) => ({ id: uid(), from: clip.id, to: created.id })),
+          false,
+        );
+      } else {
+        composeNode = compose;
+        const existing = compose;
+        const have = new Set(st.edges.map((e) => `${e.from}->${e.to}`));
+        const missing = keptClips
+          .filter((clip) => !have.has(`${clip.id}->${existing.id}`))
+          .map((clip) => ({ id: uid(), from: clip.id, to: existing.id }));
+        if (missing.length) setEdges((list) => [...list, ...missing]);
+      }
+      const baseContent = composeNode.content
+        .split("\n")
+        .filter((line) => !line.startsWith("按目标时长"))
+        .join("\n");
+      const content = formatEditPlan(
+        [note, baseContent].join("\n"),
+        keptClips,
+        plan.edits,
+      );
+      // patchNode refuses locked nodes; compose lock checked above.
+      patchNode(composeNode.id, { content });
+      setSelectedIds([composeNode.id]);
+      setTimelineOpen(true);
+      if (deskMode !== "editor") {
+        setDeskMode("editor");
+        saveDeskMode("editor");
+      }
+      showToast(
+        composeAfter
+          ? `精剪方案已写入「${composeNode.title}」：${note}正在合成成片…`
+          : `精剪完成：${note}方案已写入「${composeNode.title}」，点「合成成片」拼出来`,
+      );
+      if (composeAfter) {
+        const target = composeNode;
+        // Let the saved plan + wiring land before assembling the
+        // merge request from them (same pattern as EditPlanEditor).
+        window.setTimeout(() => void handleGenerate({ ...target, content }), 120);
+      }
+    },
+    [addNodes, clipDurations, deskMode, handleGenerate, markDirty, patchNode, showToast, targetSeconds],
+  );
+
   const createSample = useCallback(
     (nodeInput: CanvasNode) => {
       const st = stateRef.current;
@@ -7886,6 +8267,9 @@ export function CanvasWorkspace({
       const thumbPromise = file.type.startsWith("image/")
         ? extractThumbJpeg(objectUrl, 15000).catch(() => null)
         : Promise.resolve(null);
+      const posterPromise = file.type.startsWith("video/")
+        ? extractPosterJpeg(objectUrl, 20000).catch(() => null)
+        : Promise.resolve(null);
       const { dataBase64, mimeType } = await fileToBase64(file);
       const res = await api.uploadMedia({ dataBase64, mimeType, filename: file.name });
       let thumbUrl = "";
@@ -7902,7 +8286,21 @@ export function CanvasWorkspace({
           thumbUrl = ""; // backfill will make it later
         }
       }
-      return { url: res.url, thumbUrl };
+      let posterUrl = "";
+      const posterBlob = await posterPromise;
+      if (posterBlob) {
+        try {
+          const posterRes = await api.uploadMedia({
+            dataBase64: await blobToBase64(posterBlob),
+            mimeType: "image/jpeg",
+            filename: "poster.jpg",
+          });
+          posterUrl = posterRes.url;
+        } catch {
+          posterUrl = ""; // backfill will make it later
+        }
+      }
+      return { url: res.url, thumbUrl, posterUrl };
     } finally {
       URL.revokeObjectURL(objectUrl);
     }
@@ -7992,6 +8390,197 @@ export function CanvasWorkspace({
         },
       );
       showToast("风格复刻已开始：风格分析与同风格图生成好会自动填回节点");
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
+
+  // 对标反推： upload a benchmark video, build the node chain
+  // 对标视频 → 剧情结构反推 / 剪辑逻辑反推 / 提示词模板 → 改编分镜脚本
+  // and enqueue the three text analyses. The generating agent
+  // downloads the real video, extracts frames and transcribes audio
+  // (server text guide + benchmark-video role), so the analysis is
+  // grounded in the actual clip, not its title. Only structure and
+  // method are borrowed — characters/lines/scenes are rewritten.
+  const runBenchmark = useCallback(
+    async (file: File, direction: string) => {
+      const { url, posterUrl } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const directionLine = direction
+        ? `改编方向：${direction}`
+        : "改编方向：还没定，先把结构和方法拆清楚，改编时换人物、换台词、换场景。";
+      const benchNode = blankNode("video", origin.x, origin.y + 260, {
+        title: `对标视频·${stamp}`,
+        content: [
+          "用户上传的对标视频：下游三个反推节点会下载它抽帧+转写，拆剧情结构、剪辑逻辑和提示词模板。",
+          directionLine,
+        ].join("\n"),
+        mediaUrl: url,
+        posterUrl,
+        status: "done",
+        aspect: "9:16",
+        asset: true,
+      });
+      const colX = origin.x + nodeW(benchNode) + 140;
+      const structureNode = blankNode("text", colX, origin.y, {
+        title: `剧情结构反推·${stamp}`,
+        content: [
+          `反推上游 @${benchNode.title} 的剧情结构，必须真实下载视频抽帧看画面、转写台词后再写，时间点对得上真实时长。分节写清：`,
+          "①一句话梗概与题材定位 ②开场钩子（前3秒靠什么留人，逐秒写）③逐段结构表（时间段 / 发生了什么 / 情绪走向 / 信息增量）④冲突与反转（埋点在哪、爆点在哪、间隔多久）⑤人物关系与动机 ⑥结尾钩子（为什么想看下一集/评论）⑦可借鉴的结构公式（一句能套用的骨架）与必须换掉的原片元素。",
+          directionLine,
+          "只拆结构，不逐字照抄原台词，不复刻原人物长相。",
+        ].join("\n"),
+      });
+      const editingNode = blankNode("text", colX, origin.y + 300, {
+        title: `剪辑逻辑反推·${stamp}`,
+        content: [
+          `反推上游 @${benchNode.title} 的剪辑逻辑，必须真实下载视频抽帧、按时间点逐镜看后再写。分节写清：`,
+          "①镜头清单表（起止时间 / 景别 / 运镜 / 画面内容 / 转场方式）②节奏曲线（平均镜头时长、最快最慢段落、停顿与加速点）③景别与机位规律（特写给谁、什么时候切反应镜头）④声音设计（台词密度、音效点、配乐进出与情绪关系）⑤字幕与画面文字规律 ⑥可直接执行的剪辑参数（目标总时长、每镜时长范围、转场选择、精剪取舍原则）。",
+          directionLine,
+        ].join("\n"),
+      });
+      const templateNode = blankNode("text", colX, origin.y + 600, {
+        title: `提示词模板·${stamp}`,
+        content: [
+          `把上游 @${benchNode.title} 反推成可复用的提示词模板，必须真实下载视频抽帧看画面后再写。分节给出可直接复制改变量的模板（变量用【】标出）：`,
+          "①角色三视图模板 ②场景模板 ③分镜图模板（按原片景别/构图规律）④镜头视频模板（运镜/动作/节奏/时长）⑤配音台词模板（语气与句式节奏，台词内容换新）⑥封面模板（构图与标题位置）⑦负面约束（不要出现的原片人物、品牌、字幕样式）。",
+          directionLine,
+          "模板只借方法与节奏，主体、台词、场景全部按改编方向换新。",
+        ].join("\n"),
+      });
+      const scriptNode = blankNode(
+        "script",
+        colX + nodeW(structureNode) + 140,
+        origin.y + 260,
+        {
+          title: `改编分镜脚本·${stamp}`,
+          content: [
+            direction
+              ? `按对标结构改编：${direction}。`
+              : "按对标结构改编：人物、台词、场景全部换新，只保留钩子位置、反转节奏和剪辑逻辑。",
+            `结构看 @${structureNode.title}，节奏看 @${editingNode.title}，画面提示词套 @${templateNode.title}。`,
+            "点「立即生成分镜表」拆成分镜；生成前可先改这段梗概。",
+          ].join("\n"),
+          aspect: "9:16",
+        },
+      );
+      addNodes(
+        [benchNode, structureNode, editingNode, templateNode, scriptNode],
+        [
+          { id: uid(), from: benchNode.id, to: structureNode.id },
+          { id: uid(), from: benchNode.id, to: editingNode.id },
+          { id: uid(), from: benchNode.id, to: templateNode.id },
+          { id: uid(), from: structureNode.id, to: scriptNode.id },
+          { id: uid(), from: editingNode.id, to: scriptNode.id },
+          { id: uid(), from: templateNode.id, to: scriptNode.id },
+        ],
+        false,
+      );
+      setSelectedIds([structureNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(benchNode), 80);
+      await withGenerateGate(
+        3,
+        "生成前确认",
+        "将开始对标反推：剧情结构、剪辑逻辑、提示词模板三个文本分析任务（会真实下载对标视频抽帧转写）。确认开始？",
+        async () => {
+          await handleGenerate(structureNode, [benchNode]);
+          await handleGenerate(editingNode, [benchNode]);
+          await handleGenerate(templateNode, [benchNode]);
+        },
+      );
+      showToast("对标反推已开始：三路分析写好会自动填回节点，链尾是改编分镜脚本");
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
+
+  // 热舞导演： reference image (frame 0) + BPM/style/one-liner →
+  // 参考图 → 热舞锚点 → 热舞视频·10s → 抽帧验收. Spec, composition,
+  // anchors and beat axis are locked in the prompt verbatim; the
+  // anchor node analysis reads the real reference image, and the
+  // video generation receives it as the first frame reference.
+  const runHotDance = useCallback(
+    async (file: File, bpm: number, style: string, idea: string) => {
+      const { url, thumbUrl } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const sceneLine = idea
+        ? `一句话场景：${idea}`
+        : "一句话场景：没定，按服装×场景兜底矩阵挑一套与参考图服装最搭的场景（吊带裙×天台黄昏 / 工装裤×地下通道 / 改良旗袍×老街茶馆 / 运动套装×篮球场边 / 皮裙×霓虹小巷 / 碎花裙×海边栈道），在锚点节点写明选了哪套。";
+      const refNode = blankNode("image", origin.x, origin.y, {
+        title: `参考图·热舞${stamp}`,
+        content: "热舞参考图：第0帧，定人物长相、发型、服装、配饰、妆容、鞋子，整条视频不换人换装。",
+        mediaUrl: url,
+        thumbUrl,
+        status: "done",
+        aspect: "9:16",
+        asset: true,
+      });
+      const anchorNode = blankNode("text", origin.x + nodeW(refNode) + 130, origin.y, {
+        title: `热舞锚点·${stamp}`,
+        content: [
+          `真实查看上游 @${refNode.title} 参考图，定八项锚点并逐项写死（生成视频时逐字重复）：`,
+          "人物五锚点：①发型（长度/颜色/造型）②服装（款式/颜色/材质）③配饰（没有写无）④妆容（浓淡/唇色/眼妆）⑤鞋子（款式/颜色/跟高）。",
+          "场景三项：⑥地点 ⑦光线（时段/方向/色温）⑧背景元素。",
+          sceneLine,
+          `规格锁死：10s / 9:16 / 24fps / 参考图第0帧。构图锁死：固定低机位，头顶约28%、鞋尖约90%，微屈膝起势，结尾走近一小步定格。风格：${style}，BPM：${bpm}。节拍轴：0-2s钩子、约5s扭身回眸、9.2s定格封面。`,
+          "输出格式：八项锚点逐行「锚点名：内容」，最后给一句可直接拼进视频提示词的锚点串。",
+        ].join("\n"),
+      });
+      const videoNode = blankNode(
+        "video",
+        origin.x + nodeW(refNode) + 130 + nodeW(anchorNode) + 130,
+        origin.y,
+        {
+          title: `热舞视频·10s ${stamp}`,
+          aspect: "9:16",
+          duration: 10,
+          content: [
+            `${style}热舞，${bpm} BPM，10秒竖屏 9:16 24fps，参考图 @${refNode.title} 为第0帧，单镜头不切镜不变焦。`,
+            sceneLine,
+            "构图锁死：固定低机位轻微仰拍，全身入画，头顶位于画面约28%处、鞋尖约90%处，左右居中；微屈膝起势，结尾向镜头走近一小步定格；不推拉摇移、不裁头裁脚。",
+            `锚点逐字重复（以 @${anchorNode.title} 为准）：发型、服装、配饰、妆容、鞋子、地点、光线、背景元素八项全程不变，不换人换装换场景。`,
+            `节拍轴卡 ${bpm} BPM：0-2s 钩子动作（甩发/扭胯/指向镜头，第一拍就动）；2-5s 主舞段髋部律动+手臂线条；约5s 扭身回眸停顿半拍；5-9.2s 副歌段幅度最大；9.2s 走近一小步定格成封面帧保持到10s。`,
+            "手机直出质感：shot on smartphone, natural skin texture with pores, slight sensor noise, flyaway hairs, imperfect ambient light；禁塑料皮肤、过度磨皮、影棚精修、CGI感。",
+            "限制：无品牌Logo与可读文字、无字幕水印、不多手指不变形、不换脸；音乐匹配 BPM 节奏律动，不加打击音效。",
+          ].join("\n"),
+        },
+      );
+      const checkNode = blankNode(
+        "text",
+        origin.x + nodeW(refNode) + 130 + nodeW(anchorNode) + 130 + nodeW(videoNode) + 130,
+        origin.y,
+        {
+          title: `抽帧验收·${stamp}`,
+          content: [
+            `视频 @${videoNode.title} 生成后抽 0/2/5/9.2 秒四帧逐项验收，按锚点名报偏差：`,
+            "□ 规格 10s/9:16/24fps □ 构图 头顶28%/鞋尖90%/固定低机位 □ 发型 □ 服装 □ 配饰 □ 妆容 □ 鞋子 □ 地点 □ 光线 □ 背景元素",
+            "□ 节拍轴 0-2s钩子 / 约5s扭身回眸 / 9.2s定格封面 □ 质感 手机直出无塑料磨皮 □ 限制 无Logo文字字幕水印",
+            "哪项漂移就点名哪项（如「配饰锚点漂移：耳环消失」），不合格只重做视频节点并改对应提示词项。",
+          ].join("\n"),
+        },
+      );
+      addNodes(
+        [refNode, anchorNode, videoNode, checkNode],
+        [
+          { id: uid(), from: refNode.id, to: anchorNode.id },
+          { id: uid(), from: refNode.id, to: videoNode.id },
+          { id: uid(), from: anchorNode.id, to: videoNode.id },
+          { id: uid(), from: videoNode.id, to: checkNode.id },
+        ],
+        false,
+      );
+      setSelectedIds([videoNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(refNode), 80);
+      await withGenerateGate(
+        2,
+        "生成前确认",
+        `将开始热舞导演：先分析参考图定八项锚点，再生成10秒竖屏热舞（${style}，${bpm} BPM）。确认开始？`,
+        async () => {
+          await handleGenerate(anchorNode, [refNode]);
+          await handleGenerate(videoNode, [refNode, anchorNode]);
+        },
+      );
+      showToast("热舞导演已开始：锚点与10秒视频好了会自动填回，链尾抽帧验收按名核对");
     },
     [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
   );
@@ -8392,7 +8981,12 @@ export function CanvasWorkspace({
         pointerId: e.pointerId,
         ids: memberIds,
         startWorld: world,
-        orig: new Map(s.nodes.filter((n) => memberIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }])),
+        // Locked members stay put while the group moves.
+        orig: new Map(
+          s.nodes
+            .filter((n) => memberIds.includes(n.id) && !n.locked)
+            .map((n) => [n.id, { x: n.x, y: n.y }]),
+        ),
       };
       return;
     }
@@ -8427,7 +9021,12 @@ export function CanvasWorkspace({
         pointerId: e.pointerId,
         ids: dragIds,
         startWorld: world,
-        orig: new Map(s.nodes.filter((n) => dragIds.includes(n.id)).map((n) => [n.id, { x: n.x, y: n.y }])),
+        // Locked nodes can be selected but never dragged.
+        orig: new Map(
+          s.nodes
+            .filter((n) => dragIds.includes(n.id) && !n.locked)
+            .map((n) => [n.id, { x: n.x, y: n.y }]),
+        ),
       };
       return;
     }
@@ -8802,6 +9401,54 @@ export function CanvasWorkspace({
     () => (selectedNode ? upstreamOf(selectedNode.id) : []),
     [selectedNode, upstreamOf, edges, nodes],
   );
+  // 剪辑台时间轴： clips from the selected sequence / compose node /
+  // canvas shots, with real durations probed from the media files.
+  const timeline = useMemo(
+    () => timelineSource(nodes, edges, selectedNode?.id ?? null),
+    [nodes, edges, selectedNode],
+  );
+  const timelineClips = useMemo<TimelineClip[]>(
+    () =>
+      timeline.clips.map((clip) => {
+        const probed = clipDurations[`${clip.id}|${clip.mediaUrl}`];
+        return {
+          id: clip.id,
+          title: clip.title,
+          posterUrl: clip.posterUrl || clip.thumbUrl,
+          mediaUrl: clip.mediaUrl,
+          duration: probed ?? clip.duration,
+          durationProbed: probed !== undefined,
+          locked: clip.locked,
+          ready: Boolean(clip.mediaUrl),
+        };
+      }),
+    [timeline, clipDurations],
+  );
+  useEffect(() => {
+    let cancelled = false;
+    const pending = timeline.clips.filter((clip) => {
+      if (!clip.mediaUrl || clip.mediaUrl.startsWith("blob:")) return false;
+      const key = `${clip.id}|${clip.mediaUrl}`;
+      return !clipDurationTriedRef.current.has(key);
+    });
+    if (!pending.length) return;
+    void (async () => {
+      for (const clip of pending) {
+        if (cancelled) return;
+        const key = `${clip.id}|${clip.mediaUrl}`;
+        clipDurationTriedRef.current.add(key);
+        const duration = await probeClipDuration(clip.mediaUrl);
+        if (cancelled || duration === null) continue;
+        setClipDurations((cur) =>
+          cur[key] === duration ? cur : { ...cur, [key]: duration },
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [timeline]);
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
@@ -9172,6 +9819,46 @@ export function CanvasWorkspace({
           onClick={() => duplicateNodes(multi ? selectedIds : [node.id])}>
           <IconCopy size={15} />
         </button>
+        <button
+          type="button"
+          aria-label={
+            multi
+              ? `锁定选中的 ${selectedIds.length} 个资产`
+              : node.locked
+                ? `解锁资产：${node.title}`
+                : `锁定资产：${node.title}`
+          }
+          aria-pressed={!multi && node.locked}
+          title={
+            !multi && node.locked
+              ? "已锁定：不会被重做/删除/移动/编辑，点这里解锁"
+              : "锁定资产：只改指定资产时其余不动，锁定的不会被重做/删除/移动"
+          }
+          className={`flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition ${
+            !multi && node.locked
+              ? "bg-amber-300 text-[#3a2703] hover:brightness-110"
+              : "bg-amber-400/15 text-amber-200 hover:bg-amber-400/25"
+          }`}
+          onClick={() =>
+            multi
+              ? setNodesLocked(selectedIds, true)
+              : setNodesLocked([node.id], !node.locked)
+          }
+        >
+          {!multi && node.locked ? <IconUnlock size={14} /> : <IconLock size={14} />}
+          {!multi && node.locked ? "解锁" : "锁定"}
+        </button>
+        {!multi && !node.locked && node.type !== "config" && node.type !== "sequence" && (
+          <button
+            type="button"
+            aria-label={`只重做这个资产：${node.title}，其余不动`}
+            title="只重做这一个资产，其余节点一律不动"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/8 px-2.5 text-xs font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
+            onClick={() => void handleGenerate(node)}
+          >
+            <IconTarget size={14} /> 只重做这个
+          </button>
+        )}
         {(node.type === "video" || node.type === "compose") && node.mediaUrl && !multi && (
           <button type="button" aria-label={`放大播放：${node.title}`} title="放大播放" className={btn}
             onClick={() => openVideoModal(node)}>
@@ -10351,7 +11038,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {viewMode === "canvas" && selectedIds.length > 1 && !dragActive && (
-          <div className="glass absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto"
+          <div className={`glass absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto ${timelineOpen ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -10362,6 +11049,25 @@ export function CanvasWorkspace({
               }
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]">
               <IconSparkles size={15} /> 全部生成
+            </button>
+            <button type="button" aria-label={`只重做选中的 ${selectedIds.length} 个节点，其余不动`}
+              title="只重做选中的资产：已锁定的跳过，没选中的一律不动"
+              onClick={() =>
+                void batchGenerate(nodes.filter((n) => selectedIds.includes(n.id)))
+              }
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-300 px-3.5 py-2 text-[13px] font-semibold text-[#3a2703] transition hover:brightness-110 active:scale-[0.98]">
+              <IconTarget size={15} /> 只重做选中
+            </button>
+            <button type="button" aria-label={`锁定选中的 ${selectedIds.length} 个资产`}
+              title="锁定后不会被重做、删除、移动或编辑"
+              onClick={() => setNodesLocked(selectedIds, true)}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-amber-400/15 px-3.5 py-2 text-[13px] font-medium text-amber-200 transition hover:bg-amber-400/25">
+              <IconLock size={15} /> 锁定
+            </button>
+            <button type="button" aria-label={`解锁选中的 ${selectedIds.length} 个资产`}
+              onClick={() => setNodesLocked(selectedIds, false)}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
+              <IconUnlock size={15} /> 解锁
             </button>
             <button type="button" aria-label={`把选中的 ${selectedIds.length} 个节点加入对话`}
               onClick={() => joinChat(selectedIds)}
@@ -10385,9 +11091,10 @@ export function CanvasWorkspace({
 
         {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
         {viewMode === "canvas" && !selectedNode && selectedIds.length <= 1 && !dragActive && (
-          <div className="glass no-scrollbar absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center"
+          <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
             role="toolbar" aria-label="快捷入口">
             {[
+              { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
               { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
               { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
               { label: "首帧图生视频", icon: <IconFilm size={15} />, action: quickFirstFrame },
@@ -10403,7 +11110,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- bottom-right: minimap + zoom ---- */}
-        <div className={`absolute bottom-safe-offset-3 right-3 z-20 flex-col items-end gap-2 max-md:bottom-safe-offset-20 max-md:right-2 ${selectedNode ? "hidden sm:flex" : "flex"}`}>
+        <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-56 max-md:bottom-safe-offset-80" : "bottom-safe-offset-16 max-md:bottom-safe-offset-40"} ${selectedNode ? "hidden sm:flex" : "flex"}`}>
           <div className="hidden sm:block">
           <Minimap
             nodes={nodes}
@@ -10467,6 +11174,7 @@ export function CanvasWorkspace({
             allNodes={nodes}
             upstream={selectedUpstream}
             collapsed={generatorCollapsed}
+            lifted={timelineOpen}
             textareaRef={promptRef}
             onToggleCollapse={() => setGeneratorCollapsed((cur) => !cur)}
             onClose={() => setSelectedIds([])}
@@ -10557,6 +11265,28 @@ export function CanvasWorkspace({
           </div>
         )}
 
+        {/* ---- 剪辑台时间轴 dock: canvas + timeline on one screen,
+            always present, foldable; expanded on the editing desk ---- */}
+        {viewMode === "canvas" && !dragActive && (
+          <TimelineDock
+            mode={deskMode}
+            open={timelineOpen}
+            clips={timelineClips}
+            sourceLabel={timeline.sourceLabel}
+            composeTitle={timeline.compose?.title ?? null}
+            targetSeconds={targetSeconds}
+            onTargetChange={setTargetSeconds}
+            onToggleOpen={() => setTimelineOpen((cur) => !cur)}
+            onSwitchMode={switchDeskMode}
+            onSelectClip={(clipId) => {
+              const clip = nodes.find((n) => n.id === clipId);
+              if (clip) locateNode(clip);
+            }}
+            onFineCut={() => applyFineCut(false)}
+            onCompose={() => applyFineCut(true)}
+          />
+        )}
+
         {/* ---- context menu ---- */}
         {contextMenu && (
           <div className="glass-strong glass-pop-center absolute z-40 max-h-[70dvh] w-60 overflow-y-auto rounded-[28px] p-2"
@@ -10642,6 +11372,22 @@ export function CanvasWorkspace({
                   onClick={() => { setContextMenu(null); findNeighbors(contextNode, "up"); }} />
                 <MenuItem icon={<IconLink size={15} />} label={`找下游（${neighborsOf(contextNode.id, "down").length} 个）`} hint="沿连线定位去向"
                   onClick={() => { setContextMenu(null); findNeighbors(contextNode, "down"); }} />
+                <MenuItem
+                  icon={contextNode.locked ? <IconUnlock size={15} /> : <IconLock size={15} />}
+                  label={contextNode.locked ? "解锁资产" : "锁定资产"}
+                  hint={contextNode.locked ? "解锁后才能改" : "不重做/不删/不动"}
+                  onClick={() => {
+                    setNodesLocked([contextNode.id], !contextNode.locked);
+                    setContextMenu(null);
+                  }}
+                />
+                {!contextNode.locked && contextNode.type !== "config" && contextNode.type !== "sequence" && (
+                  <MenuItem icon={<IconTarget size={15} />} label="只重做这个资产" hint="其余不动"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void handleGenerate(contextNode);
+                    }} />
+                )}
                 <MenuItem icon={<IconCopy size={15} />} label="复制" hint="Ctrl+D"
                   onClick={() => { duplicateNodes([contextNode.id]); setContextMenu(null); }} />
                 <MenuItem icon={<IconPencil size={15} />} label="改名"
@@ -10813,10 +11559,10 @@ export function CanvasWorkspace({
                   </span>
                 )}
               </button>
-              <button type="button" aria-label="打开工具箱：风格复刻、声音复刻、语音转写、本地部署"
+              <button type="button" aria-label="打开工具箱：对标反推、热舞导演、风格复刻、声音复刻、语音转写、本地部署"
                 aria-pressed={powerToolsKind !== null}
-                title="工具箱：参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
-                onClick={() => setPowerToolsKind((cur) => (cur ? null : "style"))}
+                title="工具箱：对标视频反推结构与模板 / 参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
+                onClick={() => setPowerToolsKind((cur) => (cur ? null : "benchmark"))}
                 className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
                   powerToolsKind ? "text-cyan-100" : "text-[var(--text)]"
                 }`}>
@@ -10826,8 +11572,32 @@ export function CanvasWorkspace({
                 工具箱
               </button>
             </div>
-            {/* 四视图 + 灵感库 + 权限分级 */}
-            <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-2">
+            {/* 导演台/剪辑台分工 + 四视图 + 灵感库 + 权限分级 */}
+            <div className="flex max-w-[calc(100vw-72px)] flex-wrap items-center justify-end gap-1.5 sm:max-w-none sm:gap-2">
+              <div className="glass flex items-center gap-0.5 rounded-full p-1" role="group" aria-label="导演台剪辑台切换">
+                {(
+                  [
+                    { value: "director", label: "导演台", hint: "导演台：建节点、生成镜头，时间轴收成底部细条" },
+                    { value: "editor", label: "剪辑台", hint: "剪辑台：画布与时间轴同屏，排片段、按目标时长精剪、合成成片" },
+                  ] as Array<{ value: DeskMode; label: string; hint: string }>
+                ).map((item) => (
+                  <button key={item.value} type="button"
+                    aria-label={`切换到${item.label}`}
+                    aria-pressed={deskMode === item.value}
+                    title={item.hint}
+                    onClick={() => switchDeskMode(item.value)}
+                    className={`flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-xs transition sm:px-3 sm:text-[13px] ${
+                      deskMode === item.value
+                        ? item.value === "editor"
+                          ? "bg-cyan-300 font-semibold text-[#04121d]"
+                          : "bg-rose-300 font-semibold text-[#2b0a12]"
+                        : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+                    }`}>
+                    {item.value === "editor" ? <IconCompose size={13} /> : <IconClapper size={13} />}
+                    {item.label}
+                  </button>
+                ))}
+              </div>
               <div className="glass flex items-center gap-0.5 rounded-full p-1" role="group" aria-label="视图切换">
                 {VIEW_MODES.map((item) => (
                   <button key={item.value} type="button"
@@ -11396,6 +12166,8 @@ export function CanvasWorkspace({
           canvasTitle={title}
           nodeCount={nodes.length}
           mediaCount={nodes.filter((n) => n.mediaUrl && !n.mediaUrl.startsWith("blob:")).length}
+          onBenchmark={runBenchmark}
+          onHotDance={runHotDance}
           onStyleReplica={runStyleReplica}
           onVoiceClone={runVoiceClone}
           onTranscribe={runTranscribe}

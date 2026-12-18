@@ -16,8 +16,21 @@
 //     backup/migration. The canvas itself runs in the Muse space;
 //     this page never pretends it is already running locally.
 //
+//  5. 对标反推 — upload a benchmark video + optional adaptation
+//     direction; builds 对标视频 → 剧情结构反推 / 剪辑逻辑反推 /
+//     提示词模板 → 改编分镜脚本 nodes and enqueues the three text
+//     analyses for real (the generating agent downloads the video,
+//     extracts frames and transcribes audio before writing).
+//
 // 选段合成细化 lives in the compose node's generator panel
 // (App.tsx EditPlanEditor), next to the clips it edits.
+//  6. 热舞导演 — upload a reference image + BPM/style/one-liner;
+//     builds 参考图 → 热舞锚点 → 热舞视频·10s → 抽帧验收 nodes with
+//     the locked spec/composition/anchors/beat-axis prompt and
+//     enqueues anchor analysis + the 10s video for real.
+//
+// 导演台/剪辑台 + 时间轴同屏 + 按目标时长精剪 live in
+// directorDesk.tsx.
 
 import { useEffect, useRef, useState } from "react";
 import {
@@ -28,14 +41,17 @@ import {
   IconImage,
   IconMic,
   IconStop,
+  IconTarget,
   IconUpload,
   IconVolume,
   IconX,
 } from "./icons";
 
-export type PowerToolKind = "style" | "voice" | "transcribe" | "local";
+export type PowerToolKind = "benchmark" | "hotdance" | "style" | "voice" | "transcribe" | "local";
 
 const TABS: Array<{ kind: PowerToolKind; label: string; desc: string }> = [
+  { kind: "benchmark", label: "对标反推", desc: "对标视频 → 剧情结构 / 剪辑逻辑 / 提示词模板" },
+  { kind: "hotdance", label: "热舞导演", desc: "参考图 + 一句话 → 10秒竖屏热舞" },
   { kind: "style", label: "风格复刻", desc: "参考图 → 分析风格 → 同风格生成" },
   { kind: "voice", label: "声音复刻", desc: "声音样本 + 台词 → 配音节点" },
   { kind: "transcribe", label: "语音转写", desc: "录音 / 上传音频 → 文字节点" },
@@ -109,6 +125,8 @@ export function PowerToolsPanel({
   canvasTitle,
   nodeCount,
   mediaCount,
+  onBenchmark,
+  onHotDance,
   onStyleReplica,
   onVoiceClone,
   onTranscribe,
@@ -121,6 +139,8 @@ export function PowerToolsPanel({
   canvasTitle: string;
   nodeCount: number;
   mediaCount: number;
+  onBenchmark: (file: File, direction: string) => Promise<void>;
+  onHotDance: (file: File, bpm: number, style: string, idea: string) => Promise<void>;
   onStyleReplica: (file: File, subject: string, aspect: PowerAspect) => Promise<void>;
   onVoiceClone: (file: File, lines: string, voiceDesc: string) => Promise<void>;
   onTranscribe: (file: File) => Promise<void>;
@@ -130,6 +150,27 @@ export function PowerToolsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
+
+  // 对标反推 form
+  const [benchmarkFile, setBenchmarkFile] = useState<File | null>(null);
+  const [benchmarkDirection, setBenchmarkDirection] = useState("");
+
+  // 热舞导演 form
+  const [hotFile, setHotFile] = useState<File | null>(null);
+  const [hotBpm, setHotBpm] = useState(120);
+  const [hotStyle, setHotStyle] = useState("爵士热舞");
+  const [hotIdea, setHotIdea] = useState("");
+  const [hotPreview, setHotPreview] = useState("");
+
+  useEffect(() => {
+    if (!hotFile) {
+      setHotPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(hotFile);
+    setHotPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [hotFile]);
 
   // 风格复刻 form
   const [styleFile, setStyleFile] = useState<File | null>(null);
@@ -314,6 +355,154 @@ export function PowerToolsPanel({
         </div>
 
         <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          {kind === "benchmark" && (
+            <div className="flex flex-col gap-3.5">
+              <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                上传一条你想对标的视频，写清想改编成什么（可不写）。画布会建好「对标视频 →
+                剧情结构反推 / 剪辑逻辑反推 / 提示词模板 → 改编分镜脚本」节点链并直接开始反推：
+                后台会真实下载视频、抽帧看画面、转写台词，再拆出钩子与反转位置、镜头节奏和可复用提示词模板。
+                只拆结构和方法，人物、台词、场景都换成你自己的，不照抄原片。
+              </p>
+              <FilePick
+                label="对标视频"
+                accept="video/*"
+                file={benchmarkFile}
+                onPick={setBenchmarkFile}
+                hint="视频文件（mp4 等，18MB 内），存进空间后作为反推源真实传给分析"
+              />
+              <div>
+                <label htmlFor="power-benchmark-direction" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  改编方向（可不写）
+                </label>
+                <textarea
+                  id="power-benchmark-direction"
+                  aria-label="改编方向"
+                  value={benchmarkDirection}
+                  onChange={(e) => setBenchmarkDirection(e.target.value)}
+                  rows={3}
+                  placeholder="例如：换成1980年农机厂女厂长创业，保留开场冲突和结尾反转的节奏，人物台词全换新"
+                  className={`${inputCls} resize-none`}
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="开始对标反推：拆剧情结构、剪辑逻辑和提示词模板"
+                disabled={busy}
+                onClick={() => {
+                  if (!benchmarkFile) {
+                    setError("先选一条对标视频，再开始反推。");
+                    return;
+                  }
+                  void run(
+                    () => onBenchmark(benchmarkFile, benchmarkDirection.trim()),
+                    "已建好对标反推节点链并开始分析：剧情结构、剪辑逻辑、提示词模板写好会自动填回节点，改编分镜脚本在链尾等你生成分镜表。",
+                  );
+                }}
+                className={primaryCls}
+              >
+                <IconTarget size={17} />
+                {busy ? "正在上传并建节点链…" : "反推结构、剪辑与模板"}
+              </button>
+            </div>
+          )}
+
+          {kind === "hotdance" && (
+            <div className="flex flex-col gap-3.5">
+              <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                上传一张参考图（定人物和服装，它就是第0帧），填 BPM 和风格，一句话说场景（可不写，没想法按服装×场景兜底）。
+                画布会建好「参考图 → 热舞锚点 → 热舞视频·10s → 抽帧验收」节点链：规格锁死
+                10s/9:16/24fps，固定低机位头顶28%鞋尖90%，人物五锚点+场景三项逐段重复，
+                节拍轴 0-2s钩子、约5s扭身回眸、9.2s定格封面，手机直出质感禁塑料磨皮。
+              </p>
+              <FilePick
+                label="参考图（第0帧）"
+                accept="image/*"
+                file={hotFile}
+                onPick={setHotFile}
+                hint="人物全身图最好，存进空间后真实传给生成作首帧"
+              />
+              {hotPreview && (
+                <img
+                  src={hotPreview}
+                  alt="已选的热舞参考图预览"
+                  className="max-h-44 w-full rounded-2xl object-contain bg-black/40"
+                />
+              )}
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+                  BPM
+                  <input
+                    type="number"
+                    min={60}
+                    max={180}
+                    step={1}
+                    aria-label="热舞 BPM"
+                    value={hotBpm || ""}
+                    onChange={(e) => setHotBpm(Math.max(0, Math.min(180, Number(e.target.value) || 0)))}
+                    className="min-h-11 w-20 rounded-full border border-white/10 bg-black/40 px-3 py-2 text-center text-sm text-[var(--text)] outline-none focus:border-cyan-300/40"
+                  />
+                </label>
+                <div>
+                  <span className="mb-1 block text-xs text-[var(--dim)]">风格</span>
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="热舞风格">
+                    {["爵士热舞", "K-pop", "街舞", "拉丁", "手势舞"].map((style) => (
+                      <button
+                        key={style}
+                        type="button"
+                        aria-label={`热舞风格 ${style}`}
+                        aria-pressed={hotStyle === style}
+                        onClick={() => setHotStyle(style)}
+                        className={`min-h-11 rounded-full px-3.5 py-2 text-sm transition ${
+                          hotStyle === style
+                            ? "bg-rose-300 font-semibold text-[#2b0a12]"
+                            : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        {style}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <label htmlFor="power-hot-idea" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  一句话场景（可不写）
+                </label>
+                <input
+                  id="power-hot-idea"
+                  aria-label="热舞一句话场景"
+                  value={hotIdea}
+                  onChange={(e) => setHotIdea(e.target.value)}
+                  placeholder="例如：天台黄昏，风吹裙摆，结尾走近镜头笑"
+                  className={inputCls}
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="开始热舞导演：建节点链并生成10秒竖屏热舞"
+                disabled={busy}
+                onClick={() => {
+                  if (!hotFile) {
+                    setError("先选一张参考图（第0帧），再开始。");
+                    return;
+                  }
+                  if (!hotBpm || hotBpm < 60) {
+                    setError("BPM 填 60-180 之间，动作要卡这个节拍。");
+                    return;
+                  }
+                  void run(
+                    () => onHotDance(hotFile, hotBpm, hotStyle, hotIdea.trim()),
+                    "已建好热舞节点链并开始生成：锚点分析与10秒热舞视频好了会自动填回，抽帧验收清单在链尾。",
+                  );
+                }}
+                className={primaryCls}
+              >
+                <IconBolt size={17} />
+                {busy ? "正在建节点链并开始生成…" : "生成10秒热舞"}
+              </button>
+            </div>
+          )}
+
           {kind === "style" && (
             <div className="flex flex-col gap-3.5">
               <p className="text-[13px] leading-relaxed text-[var(--dim)]">

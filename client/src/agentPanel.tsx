@@ -117,7 +117,7 @@ const DEFAULT_SETTINGS: Settings = {
   studio: null,
 };
 
-const PILLS = ["舞蹈复刻", "短剧工作室", "整理画布", "视频反解", "剧本资产一站成片", "电影广告全能导演", "角色四视图"];
+const PILLS = ["舞蹈复刻", "热舞导演", "短剧工作室", "整理画布", "视频反解", "剧本资产一站成片", "电影广告全能导演", "角色四视图"];
 
 const MODE_LABEL: Record<Settings["mode"], string> = {
   fullauto: "全自动",

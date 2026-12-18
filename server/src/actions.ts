@@ -127,6 +127,11 @@ const nodeSchema = z.object({
   genStage: z.enum(["none", "sample", "final"]).default("none"),
   // For a final node: the sample node it was confirmed from.
   sampleNodeId: z.string().max(64).default(""),
+  // Asset lock （只改指定资产）: a locked node is never regenerated,
+  // deleted, moved or edited — by the client, by batch/group
+  // generation, or by the Agent — until the user unlocks it. Redoing
+  // one asset therefore leaves every locked asset untouched.
+  locked: z.boolean().default(false),
 });
 
 const edgeSchema = z.object({
@@ -285,6 +290,7 @@ function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "t
     sequenceIds: [],
     genStage: "none",
     sampleNodeId: "",
+    locked: false,
     ...partial,
   };
 }
@@ -609,6 +615,12 @@ async function patchStoredNode(
 /* ------------------------------------------------------------------ */
 
 function referenceRoleOf(node: CanvasNode): string {
+  // 对标反推： the benchmark video the user uploaded for structure /
+  // editing-logic / prompt-template reverse-engineering. Checked
+  // before reference-video so analysis jobs never treat it as a
+  // motion reference to mimic.
+  if (/^对标视频/.test(node.title) && (node.type === "video" || node.type === "compose"))
+    return "benchmark-video";
   if (node.referenceVideo && (node.type === "video" || node.type === "compose"))
     return "reference-video";
   if (node.studioRole === "storyboard-frame" || /分镜图/.test(node.title))
@@ -632,6 +644,7 @@ const REFERENCE_ROLE_LABEL: Record<string, string> = {
   prop: "道具图（锁道具）",
   "storyboard-frame": "分镜图（本镜首帧/主参考）",
   "reference-video": "参考视频（参考其动作/运镜/节奏/风格生成新视频）",
+  "benchmark-video": "对标视频（反推其剧情结构/剪辑逻辑/提示词模板，只拆方法不照抄内容）",
   "style-reference": "风格参考图（复刻其画风/配色/光线/构图，主体按提示词换新）",
   "voice-sample": "声音样本（贴近其音色/语速/语气配音）",
 };
@@ -670,12 +683,15 @@ function mergeReferenceMedia(
             : "",
       content: ref.content || stored?.content.trim().slice(0, 2000) || "",
       // A node the user explicitly marked 参考视频 always travels
-      // with role reference-video, whatever the caller passed.
+      // with role reference-video, whatever the caller passed —
+      // unless it is the 对标视频， whose analysis role wins.
       role:
-        stored?.referenceVideo &&
-        (stored.type === "video" || stored.type === "compose")
-          ? "reference-video"
-          : ref.role || (stored ? referenceRoleOf(stored) : ""),
+        stored && referenceRoleOf(stored) === "benchmark-video"
+          ? "benchmark-video"
+          : stored?.referenceVideo &&
+              (stored.type === "video" || stored.type === "compose")
+            ? "reference-video"
+            : ref.role || (stored ? referenceRoleOf(stored) : ""),
     };
     if (!existing || (!existing.url && next.url)) merged.set(ref.nodeId, next);
   };
@@ -719,9 +735,11 @@ function mergeReferenceMedia(
             ? 3
             : role === "style-reference" || role === "voice-sample"
               ? 4
-              : role === "reference-video"
+              : role === "benchmark-video"
                 ? 5
-                : 6;
+                : role === "reference-video"
+                  ? 6
+                  : 7;
   return [...merged.values()]
     .sort((a, b) => rank(a.role) - rank(b.role))
     .slice(0, 20);
@@ -745,7 +763,8 @@ function generationTaskMessage(job: GenerationJob): string {
       "参考媒体里标了「声音样本」的（声音复刻配音）：必须先把样本下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），用 ffprobe/转写工具确认样本的语言、语速和说话内容，并据此判断音色（性别感、年龄感、音高、气息、口音、情绪强度）；生成配音时把这些音色特征写进音频工具的音色/风格参数，尽量贴近样本的音色、语速和语气念提示词里的台词。样本下载不下来就调用 failGeneration 说明，不要在没听过样本的情况下凭空配音冒充复刻。贴近程度受音频工具能力限制，不要在任何回填里声称与样本一模一样。",
     text:
       "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。" +
-      "参考媒体里有图片的（尤其是标了「风格参考图」的风格分析）：必须先把图片下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L）并真实查看图片内容，再按提示词要求分析；下载/查看不了就调用 failGeneration 说明，不要只看节点标题编造分析。",
+      "参考媒体里有图片的（尤其是标了「风格参考图」的风格分析）：必须先把图片下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L）并真实查看图片内容，再按提示词要求分析；下载/查看不了就调用 failGeneration 说明，不要只看节点标题编造分析。" +
+      "参考媒体里标了「对标视频」的（对标反推）：必须先把对标视频下载成本地文件（./blobs/ 拼 daemon 空间地址，http(s) 直接 curl -L），用 ffprobe 读真实时长/画幅，用 ffmpeg 按 fps=1 抽帧（长视频抽 12-24 帧均匀覆盖全片：ffmpeg -y -i <对标视频> -vf fps=1,scale=480:-2 <临时目录>/bench-%02d.jpg，帧太多就按时长调 fps），逐帧真实查看画面；有音轨就抽音频转写台词（faster-whisper 或可用转写工具），转写不了就在结果里注明台词部分是按画面推断。再按提示词要求拆剧情结构/剪辑逻辑/提示词模板，时间点必须对得上真实时长和抽帧位置。对标视频下载不了就调用 failGeneration 说明，不要只看节点标题编造反推结果。只拆结构与方法，不逐字照抄原台词、不复刻原人物长相。",
     script:
       "把一句话故事拆成分镜表，通过 completeGeneration 的 shots 回填（每行含 id、no、duration、shot、visual、dialogue；visual 是可直接文生图的画面提示词，dialogue 没有就留空）。不要生成媒体文件。",
     compose:
@@ -778,6 +797,9 @@ function generationTaskMessage(job: GenerationJob): string {
   const hasVoiceSample = job.referenceMedia.some(
     (r) => r.role === "voice-sample" && r.url,
   );
+  const hasBenchmark = job.referenceMedia.some(
+    (r) => r.role === "benchmark-video" && r.url,
+  );
   const storyboardLock =
     job.nodeType === "image" && hasThreeView
       ? `分镜图锁定（最高优先级）：这是按角色三视图生成的分镜图。严格保持三视图里同一人物的脸型、五官、发型发色、服装、体型完全一致，只换本镜的动作、表情、机位和场景；场景/道具参考图同理锁定。生成的是单帧电影画面，不是三视图排版、不要把正面/侧面/背面并排画出来。`
@@ -789,7 +811,9 @@ function generationTaskMessage(job: GenerationJob): string {
             ? `风格复刻锁定（最高优先级）：这是参考图复刻风格。先下载参考媒体里标「风格参考图」的图片并作为参考图真实传给 image_gen，复刻它的画风/媒介、配色、光线、构图与质感，但主体、场景和内容严格按提示词换新，不要照抄参考图的原主体。参考图下载不下来就调用 failGeneration 说明，不要凭空生成冒充同风格。`
             : hasVoiceSample && job.nodeType === "audio"
               ? `声音复刻锁定（最高优先级）：这是按声音样本配音。先下载参考媒体里标「声音样本」的音频并确认其音色/语速/语气，再生成配音尽量贴近；样本下载不下来就调用 failGeneration 说明，不要凭空配音冒充复刻。`
-              : "";
+              : hasBenchmark && job.nodeType === "text"
+                ? `对标反推锁定（最高优先级）：这是对标视频反推。先下载参考媒体里标「对标视频」的视频，ffprobe 读时长、ffmpeg 抽帧逐帧看、有音轨转写台词，再按提示词拆结构/剪辑逻辑/模板；下载不下来就调用 failGeneration 说明，不要凭空编造。只拆方法，不照抄原台词与人物。`
+                : "";
   return [
     `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
@@ -1145,6 +1169,8 @@ const SKILL_GUIDES: Record<string, string> = {
     "发布文案生成：为待发布条目按目标平台分别写发布文案（标题/正文/话题标签/活动标签），贴合各平台风格，用 updatePublishItem 回填 copies 并把状态置为 copy-ready。详细规则见下方「待发布规则」一节。",
   舞蹈复刻:
     "舞蹈复刻（dance-video-ref2v）：按参考舞蹈视频的风格/速度/流畅度复刻舞蹈——收集参考视频+角色图→锁风格/节奏/质感→编舞（每动作带 SPEED/FLOW）→角色图锁脸锁服装→参考视频生视频（9:16，音乐匹配节奏、不加打击音效）→续段→验证重试→合成成片。详细流水线见下方「舞蹈复刻技能」一节，严格按它执行。",
+  热舞导演:
+    "热舞导演（热舞短片导演）：一张参考图+一句话→10秒竖屏热舞。规格锁死10s/9:16/24fps/参考图第0帧；构图锁死固定低机位、头顶28%鞋尖90%、微屈膝起势、结尾走近一小步；人物五锚点（发型/服装/配饰/妆容/鞋子）+场景三项逐段逐字重复；节拍轴0-2s钩子、约5s扭身回眸、9.2s定格封面；手机直出质感写真实缺点、禁塑料磨皮；抽帧验收按锚点名报偏差；选题兜底服装×场景矩阵。详细流水线见下方「热舞导演技能」一节，严格按它执行。",
   "dance-video-ref2v":
     "舞蹈复刻（dance-video-ref2v）：按参考舞蹈视频的风格/速度/流畅度复刻舞蹈——收集参考视频+角色图→锁风格/节奏/质感→编舞（每动作带 SPEED/FLOW）→角色图锁脸锁服装→参考视频生视频（9:16，音乐匹配节奏、不加打击音效）→续段→验证重试→合成成片。详细流水线见下方「舞蹈复刻技能」一节，严格按它执行。",
   全自动发布:
@@ -1211,6 +1237,27 @@ const DANCE_GUIDE = [
   `第6步 验证重试：每段生成后真实检查（下载视频抽帧看）：①同一人物同一服装；②全身完整不裁切、低角度与构图一致；③无慢动作无静帧，速度跟锁定节奏、持续运动；④每个关键动作有足够时间可读，没有把多个动作挤进一拍；⑤视频参考模式下动作跟随参考视频（同风格/节奏/能量）。不合格自动重试、最多 2 次：第1次提示词前加「FASTER: previous attempt was too slow, keep ~<BPM> BPM with constant motion — tighten the transitions and keep the beat, but keep each move's full time window so every move stays readable (no cramming).」并加强 PACE LOCK；第2次再加强动作密度措辞（constant motion with no dead air between moves — but still one move at a time, each with its full time window），并在汇报里建议用户提供同节奏音频以便卡点。视频参考模式动作不符时用更明确的动作清单重试（perform the exact moves from the uploaded reference video: <逐项动作>），不要擅自换成新编舞。重试仍达不到参考节奏感就如实汇报并给改进选项，绝不编造结果。`,
   `第7步 段间决策：每段通过验证后，在汇报里明确给用户两个选项：「继续生成下一段（承接编舞、同场景）」或「完成并合成成片」，不要不声不响自动续或自动收尾——但全自动模式下用户已下令跑完整链时，按用户需求里定的总时长/段数直接续完再合成，汇报里说明段数。用户回「继续下一段/完成」就按第5/8步走。`,
   `第8步 合成成片：建 compose 节点「成片-舞蹈 final_dance_video」（aspect=9:16），把各段视频按顺序连入，enqueueGeneration 合成（nodeType=compose，referenceMedia 放各段）。保留各段片内音乐，绝不另加 BGM/配乐音频节点。只有一段时该段即成片，可不合成。诚实边界：续段靠角色图+编舞表承接一致性，帧级无缝剪辑和完全相同的片内音乐无法保证，要完全同曲需用户提供音频；无参考模式是「同风格同速度」再创作，不能逐帧复刻参考编舞。汇报写清：锁了什么风格/节奏/质感、编了几乐句、生成几段（x/y）、验证结果与重试、成片节点定位行。`,
+].join("\n");
+
+// 热舞导演 (hot-dance short director) skill, built in from the
+// user's own muse-hot-dance-director repo inventory: one reference
+// image + one sentence → a locked-spec 10s vertical hot-dance clip.
+// Everything that usually drifts — spec, composition, identity
+// anchors, beat axis, texture — is pinned in writing and repeated
+// verbatim in every prompt; acceptance is frame-grabbed and
+// reported per anchor name.
+const HOT_DANCE_GUIDE = [
+  `【热舞导演技能 — 本次运行按这个执行】`,
+  `目标：一张参考图 + 一句话，做一条 10 秒竖屏热舞短片。参考图定人物与服装并作第0帧；一句话定场景/情绪/风格。舞蹈段视频不走「三视图→分镜图→镜头视频」分镜链：参考图直接作首帧生成，视频节点不要用 studioRole=shot-video。`,
+  `规格锁死（不许擅自改）：时长 10 秒、画幅 9:16 竖屏、24fps、参考图为第0帧（生成时 referenceMedia 必须带参考图真实 url 并在提示词写明 first frame = reference image）。整条单镜头不切镜、不变焦、不转场。`,
+  `构图锁死：固定低机位（镜头约在膝盖到腰部高度、轻微仰拍），人物全身入画，头顶位于画面高度约 28% 处、鞋尖约 90% 处，左右居中留呼吸边。起势微屈膝、重心下沉；结尾向镜头走近一小步并定格。禁止推拉摇移跟、禁止裁头裁脚、禁止人物出画。`,
+  `锚点锁定（逐段逐字重复，一字不改）：先真实查看参考图，定人物五锚点——①发型（长度/颜色/造型）②服装（款式/颜色/材质/露肤度）③配饰（耳环/项链/帽子等，没有就写无）④妆容（浓淡/唇色/眼妆）⑤鞋子（款式/颜色/跟高）；再定场景三项——⑥地点 ⑦光线（时段/方向/色温）⑧背景元素（固定陈设/路人有无）。把八项写进「热舞锚点」文本节点，视频提示词里逐字重复这八项，绝不换装、换人、换发型、换场景。`,
+  `节拍轴（动作卡 BPM，用户给了 BPM/风格就按用户的，没给按风格估并写明）：0-2 秒钩子动作（第一拍就动：甩发/扭胯/指向镜头三选一，抓眼不热身）；2-5 秒主舞段（髋部律动+手臂线条，动作密度跟 BPM）；约 5 秒扭身回眸（身体转过去、回头看镜头，停顿半拍）；5-9.2 秒副歌段（幅度最大、表情最放）；9.2 秒定格封面帧（走近一小步后定格，构图能直接当封面），定格保持到 10 秒。每个动作写清身体部位与拍点，不堆动作、不慢动作、不静帧拖时间（9.2 秒后的定格除外）。`,
+  `手机直出质感（写缺点才真实）：提示词写明 shot on smartphone, natural skin texture with pores, slight sensor noise, flyaway hairs catching light, imperfect ambient light, casual handheld micro-shake within the fixed framing。禁塑料皮肤、过度磨皮、影棚精修、CGI 渲染感、美颜滤镜感。`,
+  `限制清单（写进提示词负面项）：不出现品牌 Logo 与可读文字、不加字幕水印贴纸、不多手指不变形关节、不换脸不换装、不复刻真人（明星/演员/用户本人）长相、不复刻受版权保护的角色/IP/歌曲原词原曲；音乐匹配 BPM 节奏律动，不加打击音效。`,
+  `选题兜底（用户没给场景/服装想法时）：按服装×场景矩阵挑一套并在汇报里说明选了哪套，如：吊带裙×天台黄昏、工装裤+短上衣×地下通道、改良旗袍×老街茶馆、运动套装×篮球场边、皮裙×霓虹小巷、碎花裙×海边栈道。参考图已定服装时只挑场景列，不动服装锚点。`,
+  `节点链：建图片节点「参考图·热舞」（asset=true，用户上传图直接用、没上传就按一句话生成并等它完成）→ 文本节点「热舞锚点」（八项锚点+节拍轴+BPM/风格）→ 视频节点「热舞视频·10s」（aspect=9:16、duration=10，连线 参考图→视频、锚点→视频）→ 文本节点「抽帧验收」（验收清单）。enqueueGeneration 生成视频时 referenceMedia 带参考图（真实 url），prompt 逐字包含规格/构图/八锚点/节拍轴/质感/限制清单。`,
+  `抽帧验收（生成后真实做）：下载视频抽 0/2/5/9.2 秒四帧逐项核对——规格（10s/9:16）、构图（头顶28%/鞋尖90%/低机位）、五锚点逐项、场景三项、节拍轴三节点、质感（无塑料磨皮）。按锚点名报偏差（如「配饰锚点漂移：耳环消失」「构图偏差：鞋尖到 97% 近裁切」），写进「抽帧验收」节点并汇报；不合格只重做这一条视频（改提示词对应项），最多重试 2 次，仍不合格如实汇报偏差清单，不编造通过。`,
 ].join("\n");
 
 // 短剧工作室 six-stage pipeline. Injected into the agent task when
@@ -1286,6 +1333,8 @@ function agentTaskMessage(args: {
     args.skillName === "dance-video-ref2v" ||
     args.content.includes("/舞蹈复刻") ||
     args.content.includes("/dance-video-ref2v");
+  const isHotDance =
+    args.skillName === "热舞导演" || args.content.includes("/热舞导演");
   const isOrganize =
     args.skillName === "整理画布" ||
     /整理(一下)?画布|画布(太乱|整理|排版)|重新排布|排版一下/.test(args.content);
@@ -1333,6 +1382,7 @@ function agentTaskMessage(args: {
       : "",
     isStudio ? studioPipelineGuide(s) : "",
     isDance ? DANCE_GUIDE : "",
+    isHotDance ? HOT_DANCE_GUIDE : "",
     isOrganize ? ORGANIZE_GUIDE : "",
     args.skillTemplate ? `自定义技能提示词模板（按这个模板执行）：\n${args.skillTemplate}` : "",
     ``,
@@ -1354,7 +1404,7 @@ function agentTaskMessage(args: {
     s.mode === "fullauto"
       ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
       : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
-    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。资产锁定（只改指定资产）：locked=true 的节点是用户锁定的资产，绝不修改、移动、删除或对它 enqueueGeneration（服务端也会拒绝）；用户说「只改/只重做某一个资产」时，只动他指定的那个节点，其余节点（尤其锁定的）一律不动，不要顺手重生成整组。标题以「对标视频」开头的视频节点是对标反推源：用户要反推/改编时，下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板建下游文本节点，只拆方法不照抄原台词与人物。`,
     s.mode === "fullauto"
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
@@ -1916,6 +1966,14 @@ export const Actions = {
       // a stage. Compose/timeline jobs keep their clip order as-is.
       const canvasData = await loadCanvas(ctx, args.canvasId);
       const targetNode = canvasData.nodes.find((n) => n.id === args.nodeId);
+      // Asset lock （只改指定资产）: a locked node is never
+      // regenerated — not by a manual click, a batch, or the Agent —
+      // until the user unlocks it on the canvas.
+      if (targetNode?.locked) {
+        throw new Error(
+          `「${targetNode.title}」已锁定，不会重新生成。先在画布上解锁这个节点，再生成。`,
+        );
+      }
       const isComposeJob =
         args.nodeType === "compose" ||
         targetNode?.type === "compose" ||
@@ -3147,6 +3205,7 @@ export const Actions = {
             sequenceIds: z.array(z.string().max(64)).max(120).default([]),
             genStage: z.enum(["none", "sample", "final"]).default("none"),
             sampleNodeId: z.string().max(64).default(""),
+            locked: z.boolean().default(false),
           }),
         )
         .max(60)
@@ -3181,6 +3240,7 @@ export const Actions = {
             sequenceIds: z.array(z.string().max(64)).max(120).optional(),
             genStage: z.enum(["none", "sample", "final"]).optional(),
             sampleNodeId: z.string().max(64).optional(),
+            locked: z.boolean().optional(),
           }),
         )
         .max(60)
@@ -3271,6 +3331,7 @@ export const Actions = {
           sequenceIds: spec.sequenceIds,
           genStage: spec.genStage,
           sampleNodeId: spec.sampleNodeId,
+          locked: spec.locked,
         });
         byId.set(created.id, created);
         addedNodeIds.push(created.id);
@@ -3279,6 +3340,10 @@ export const Actions = {
       for (const update of args.updates) {
         const existing = byId.get(update.id);
         if (!existing) continue;
+        // Asset lock: the Agent may not modify a locked node at all
+        // (content/media/position/status). The only allowed update
+        // is unlocking it, which only the user asks for explicitly.
+        if (existing.locked && update.locked !== false) continue;
         const { id: _id, ...patch } = update;
         byId.set(update.id, {
           ...existing,

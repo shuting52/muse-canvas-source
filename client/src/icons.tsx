@@ -536,3 +536,25 @@ export const IconMic = ({ size }: { size?: number }) =>
     </>,
     size,
   );
+
+// Asset lock （只改指定资产）: locked nodes are never regenerated,
+// deleted or moved until the user unlocks them.
+export const IconLock = ({ size }: { size?: number }) =>
+  base(
+    <>
+      <rect x="5" y="11" width="14" height="9.5" rx="2.5" />
+      <path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3" />
+      <path d="M12 15.2v1.8" />
+    </>,
+    size,
+  );
+
+export const IconUnlock = ({ size }: { size?: number }) =>
+  base(
+    <>
+      <rect x="5" y="11" width="14" height="9.5" rx="2.5" />
+      <path d="M8.5 11V8a3.5 3.5 0 0 1 6.9-.8" />
+      <path d="M12 15.2v1.8" />
+    </>,
+    size,
+  );
