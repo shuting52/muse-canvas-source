@@ -1,5 +1,13 @@
 # Muse画布大王（私有画布原代码）
 
+## 预览
+
+![主页 · 多画布](docs/preview/home.jpg)
+
+![画布 · 三视图资产与连线](docs/preview/canvas.jpg)
+
+![待发布中心](docs/preview/publish-center.jpg)
+
 LibTV 式无限画布 AI 创作工作台的完整原代码：前端 React 客户端 + 服务端 actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，推送于 2026-12-18。
 
 > 本仓库只包含代码，不包含任何用户数据：没有数据库（`app.db`）、没有生成的图片/视频/音频媒体（blobs）、没有账号信息、没有密钥/token/密码。
