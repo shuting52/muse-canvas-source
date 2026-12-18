@@ -56,7 +56,7 @@ const nodeSchema = z.object({
   // wire in, the card summarises the inputs, and 开始生成 enqueues
   // real generation into a downstream target node (created on the
   // spot when none is wired yet).
-  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config"]),
+  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config", "sequence"]),
   title: z.string().max(200),
   content: z.string().max(20000),
   mediaUrl: z.string().max(4000),
@@ -117,6 +117,16 @@ const nodeSchema = z.object({
   // Defaults keep every older document parseable.
   genKind: z.enum(["image", "text", "video", "audio"]).default("image"),
   genModel: z.string().max(60).default(""),
+  // 序列 node only: ordered clip node ids (the bridge from shots to
+  // the timeline — 入时间线 wires them into a compose node in
+  // exactly this order). Defaults keep older documents parseable.
+  sequenceIds: z.array(z.string().max(64)).max(120).default([]),
+  // 样片→正片 two-stage generation: "sample" = low-cost preview
+  // take awaiting confirmation, "final" = confirmed high-quality
+  // take generated from the sample, "none" = ordinary node.
+  genStage: z.enum(["none", "sample", "final"]).default("none"),
+  // For a final node: the sample node it was confirmed from.
+  sampleNodeId: z.string().max(64).default(""),
 });
 
 const edgeSchema = z.object({
@@ -141,7 +151,7 @@ const historySchema = z.object({
   id: z.string().min(1).max(64),
   at: z.string().max(40),
   title: z.string().max(200),
-  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config"]),
+  type: z.enum(["text", "image", "video", "audio", "script", "compose", "config", "sequence"]),
   prompt: z.string().max(2000),
 });
 
@@ -272,6 +282,9 @@ function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "t
     episode: 0,
     genKind: "image",
     genModel: "",
+    sequenceIds: [],
+    genStage: "none",
+    sampleNodeId: "",
     ...partial,
   };
 }
@@ -323,7 +336,7 @@ function stripPresetExample(data: CanvasData): { data: CanvasData; changed: bool
 /* In-canvas generation queue                                          */
 /* ------------------------------------------------------------------ */
 
-const nodeTypeSchema = z.enum(["text", "image", "video", "audio", "script", "compose", "config"]);
+const nodeTypeSchema = z.enum(["text", "image", "video", "audio", "script", "compose", "config", "sequence"]);
 // "cancelled" is generation-job only (user pressed 停止生成); agent
 // runs reuse this schema but never take that value.
 const jobStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
@@ -727,6 +740,8 @@ function generationTaskMessage(job: GenerationJob): string {
       "把一句话故事拆成分镜表，通过 completeGeneration 的 shots 回填（每行含 id、no、duration、shot、visual、dialogue；visual 是可直接文生图的画面提示词，dialogue 没有就留空）。不要生成媒体文件。",
     compose:
       "视频合成节点正常走合成任务（ffmpeg 拼接参考片段）；如果走到这里，说明没有可拼接的片段，调用 failGeneration 说明先把已生成的视频连到合成节点左侧，不要生成无关视频凑数。",
+    sequence:
+      "序列节点本身不直接生成（它把镜头排序后入时间线，由成片节点合成）；如果走到这里，调用 failGeneration 说明请在序列节点上点「入时间线」，不要生成无关内容凑数。",
     config:
       "生成配置节点本身不直接生成（它把上游输入组装后生成到下游目标节点）；如果走到这里，调用 failGeneration 说明请在生成配置节点上点「开始生成」，不要生成无关内容凑数。",
   };
@@ -959,6 +974,13 @@ const agentSettingsSchema = z.object({
   duration: z.number().min(1).max(60).default(10),
   style: z.string().max(40).default(""),
   count: z.number().int().min(1).max(8).default(1),
+  // 权限分级： auto = run straight through; confirm-generate =
+  // build the plan/nodes then stop before any generation for the
+  // user to confirm; confirm-delete = generation may run, but
+  // nothing may be deleted/discarded without user confirmation.
+  permission: z
+    .enum(["auto", "confirm-generate", "confirm-delete"])
+    .default("auto"),
   studio: studioSettingsSchema.nullable().default(null),
 });
 
@@ -1107,6 +1129,21 @@ const SKILL_GUIDES: Record<string, string> = {
   全自动发布:
     "全自动发布：把待发布条目逐平台真实发布到用户已登录的创作者账号（浏览器自动化打开各平台创作者中心），每平台结果用 updatePublishItem 回填。登录失效/验证码/风控必须停下置 needs-login 让用户本人扫码或短信验证，绝不代输密码验证码、绝不编造发布成功、绝不重复发布已成功平台。详细规则见下方「待发布规则」一节。",
 };
+
+
+// 创作流程模板 (selected from mainstream AI-canvas practice,
+// reworded in our own terms): every Agent run walks the same six
+// stages so planning, references, cheap validation and assembly
+// never get skipped or reordered.
+const CREATION_FLOW_GUIDE = [
+  `【创作流程模板 — 本次运行按这六步推进，不要跳步】`,
+  `1. 一句话：先把用户一句话需求复述成明确目标（成片形态、画幅、时长、受众），信息缺失时按最合理默认推进并在汇报里写明假设，不要停下来连环提问。`,
+  `2. 澄清规划：拆出节点计划（脚本/资产/分镜/镜头/配音/序列/成片）与依赖顺序，先 postAgentReply 发计划进度，再建节点；计划里标清哪些要生成、哪些只建结构。`,
+  `3. 引用定版：角色/场景/道具/产品等一致性资产先定版（三视图/设定图，asset=true），后续每个分镜图/镜头都 @引用并连线到定版资产，referenceMedia 真传，不许只写名字冒充引用。`,
+  `4. 样片验证：贵/慢的生成先出低成本样片验证方向——图片样片用 1K、视频样片用 720p 短时长，节点 genStage="sample"、review="pending"、标题带「样片」；样片方向对了再出正片（genStage="final"、sampleNodeId 指向样片节点、高清参数）。全自动模式可样片→正片连跑但必须分开建节点并在进度里分开报；确认模式/生成前确认权限下，样片建好就停，等用户确认再出正片。`,
+  `5. 组接成片：镜头齐了先建 sequence 序列节点（type="sequence"，sequenceIds 按播放顺序填镜头 nodeId，镜头逐个连线到序列），再由序列入时间线：建 compose 成片节点，镜头与配音按 sequenceIds 顺序连入，合成成片并做封面。不要跳过序列直接乱序拼。`,
+  `6. 导出复用：汇报写清成片/封面节点定位行；可复用的角色/场景/风格资产标 asset=true 沉淀进资产库，流程本身说明怎么复用到下一条（换主题/换集数时复用定版资产与节点结构，只重生成变化部分）。`,
+].join("\n");
 
 // 待发布 rules, injected for 发布文案生成 / 全自动发布 runs. Honest
 // boundary: the canvas has no platform publishing API and cannot
@@ -1263,6 +1300,12 @@ function agentTaskMessage(args: {
     `创作设置：类型 ${s.mediaKind === "video" ? "视频" : s.mediaKind === "image" ? "图片" : "3D模型（以 3D 风格渲染图片节点呈现）"}，模型 ${s.model}，比例 ${s.aspect}，清晰度 ${s.resolution}，时长 ${s.duration}s，风格 ${s.style || "（未指定）"}，生成数量 ${s.count}`,
     args.skillName ? `用户选的技能：/${args.skillName}` : `用户没选技能，按普通创作需求处理。`,
     skillGuide ? `技能行为定义：${skillGuide}` : "",
+    CREATION_FLOW_GUIDE,
+    s.permission === "confirm-generate"
+      ? `权限：生成前确认。只做规划和建节点/连线/写提示词（样片节点也只建不生成），不要调用 enqueueGeneration；汇报里列清待生成清单，请用户确认后在画布点「立即生成」或把权限切回自动再继续。`
+      : s.permission === "confirm-delete"
+        ? `权限：删除确认。可以正常建节点和生成，但绝不删除、弃用或覆盖用户已有节点/媒体；觉得该删的在汇报里列出来等用户确认。`
+        : `权限：自动。可以按模式直接建节点并生成；仍不要删除或覆盖用户已有内容。`,
     STORYBOARD_CHAIN_RULE,
     args.skillName === "发布文案生成" || args.skillName === "全自动发布"
       ? PUBLISH_GUIDE
@@ -1290,7 +1333,7 @@ function agentTaskMessage(args: {
     s.mode === "fullauto"
       ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
       : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
-    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config（compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
     s.mode === "fullauto"
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
@@ -1811,6 +1854,11 @@ export const Actions = {
       queueAhead: z.number(),
     }),
     async handler(ctx, args) {
+      // 序列 nodes never generate directly — they order clips into
+      // a compose/timeline node, which is what gets generated.
+      if (args.nodeType === "sequence") {
+        throw new Error("序列节点不直接生成：先入时间线，再对成片节点生成/合成。");
+      }
       const db = ctx.db<typeof schema>();
       // The owning canvas must exist; a deleted canvas gets no new
       // jobs and is never resurrected by generation.
@@ -3075,6 +3123,9 @@ export const Actions = {
             episode: z.number().int().min(0).max(100).default(0),
             genKind: z.enum(["image", "text", "video", "audio"]).default("image"),
             genModel: z.string().max(60).default(""),
+            sequenceIds: z.array(z.string().max(64)).max(120).default([]),
+            genStage: z.enum(["none", "sample", "final"]).default("none"),
+            sampleNodeId: z.string().max(64).default(""),
           }),
         )
         .max(60)
@@ -3106,6 +3157,9 @@ export const Actions = {
             episode: z.number().int().min(0).max(100).optional(),
             genKind: z.enum(["image", "text", "video", "audio"]).optional(),
             genModel: z.string().max(60).optional(),
+            sequenceIds: z.array(z.string().max(64)).max(120).optional(),
+            genStage: z.enum(["none", "sample", "final"]).optional(),
+            sampleNodeId: z.string().max(64).optional(),
           }),
         )
         .max(60)
@@ -3193,6 +3247,9 @@ export const Actions = {
           episode: spec.episode,
           genKind: spec.genKind,
           genModel: spec.genModel,
+          sequenceIds: spec.sequenceIds,
+          genStage: spec.genStage,
+          sampleNodeId: spec.sampleNodeId,
         });
         byId.set(created.id, created);
         addedNodeIds.push(created.id);

@@ -38,6 +38,18 @@ import {
 } from "./publishCenter";
 import { hardReopenCanvas } from "./reopen";
 import {
+  AlternateView,
+  FLOW_STEPS,
+  InspirationLibrary,
+  PERMISSION_META,
+  VIEW_MODES,
+  loadPermission,
+  savePermission,
+  type Inspiration,
+  type PermissionLevel,
+  type ViewMode,
+} from "./creationFlow";
+import {
 IconArrowLeft,
 IconAsset,
 IconBot,
@@ -187,6 +199,15 @@ const TYPE_META: Record<
     media: false,
     model: "Muse Image",
   },
+  sequence: {
+    label: "序列",
+    color: "#f97316",
+    icon: IconFilm,
+    defaultTitle: "序列",
+    placeholder: "序列说明（可不写）：镜头顺序、转场、节奏…把视频镜头连到这个节点左侧排序，点「入时间线」拼成片",
+    media: false,
+    model: "Muse Video",
+  },
 };
 
 // 生成配置 hub: the four generation kinds on its card tabs, each
@@ -266,7 +287,7 @@ function rememberGenModel(kind: string, model: string): void {
   });
 }
 
-const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "compose"];
+const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "sequence", "compose"];
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4"];
 
 const STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
@@ -381,6 +402,7 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function nodeW(node: CanvasNode): number {
+  if (node.type === "sequence") return 360;
   if (node.type === "config") return 340;
   if (node.type === "script") return 420;
   if (node.type === "compose") return 340;
@@ -410,6 +432,8 @@ const COMPOSE_STRIP_H = 56;
 const CONFIG_CARD_H = 384;
 
 function cardH(node: CanvasNode): number {
+  if (node.type === "sequence")
+    return clamp(118 + Math.max(1, node.sequenceIds.length) * 42, 196, 430);
   if (node.type === "config") return CONFIG_CARD_H;
   if (node.type === "compose") {
     const preview =
@@ -436,7 +460,9 @@ function nodeHeight(node: CanvasNode): number {
   const refBar =
     node.studioRole === "storyboard-frame" || node.studioRole === "shot-video" ? 36 : 0;
   const composeBar = node.type === "compose" ? 46 : 0;
-  return TITLE_H + cardH(node) + caption + reviewBar + composeBar + refBar;
+  // 样片/正片 action bar under image/video cards.
+  const stageBar = node.type === "image" || node.type === "video" ? 42 : 0;
+  return TITLE_H + cardH(node) + caption + reviewBar + composeBar + refBar + stageBar;
 }
 
 function portY(node: CanvasNode): number {
@@ -486,6 +512,9 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     genKind: "image",
     // Remembered model for this kind ("" = the kind's Muse model).
     genModel: prefs.modelByKind[type === "config" ? "image" : type] ?? "",
+    sequenceIds: [],
+    genStage: "none",
+    sampleNodeId: "",
     ...patch,
   };
 }
@@ -2253,6 +2282,12 @@ function NodeCard({
   onAddDownstream,
   onConfigGenerate,
   onCancelGenerate,
+  sequenceClips,
+  onSequenceReorder,
+  onSequenceToTimeline,
+  onSequenceAddSelected,
+  onCreateSample,
+  onConfirmSample,
 }: {
   node: CanvasNode;
   selected: boolean;
@@ -2292,6 +2327,14 @@ function NodeCard({
   onAddDownstream: (node: CanvasNode) => void;
   onConfigGenerate: (node: CanvasNode) => void;
   onCancelGenerate: (node: CanvasNode) => void;
+  // 序列 node: ordered clips + reorder / 入时间线 / add-selected.
+  sequenceClips: CanvasNode[];
+  onSequenceReorder: (node: CanvasNode, ids: string[]) => void;
+  onSequenceToTimeline: (node: CanvasNode) => void;
+  onSequenceAddSelected: (node: CanvasNode) => void;
+  // 样片→正片 two-stage actions (image/video cards).
+  onCreateSample: (node: CanvasNode) => void;
+  onConfirmSample: (node: CanvasNode) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
   // Where the + press started: a drag that starts on the + and
@@ -2465,6 +2508,12 @@ function NodeCard({
         )}
         {node.asset && (
           <span className="shrink-0 rounded-full bg-cyan-400/15 px-1.5 py-0.5 text-[10px] text-cyan-300">资产</span>
+        )}
+        {node.genStage === "sample" && (
+          <span className="shrink-0 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">样片·待确认</span>
+        )}
+        {node.genStage === "final" && (
+          <span className="shrink-0 rounded-full bg-emerald-400/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">正片</span>
         )}
         {node.referenceVideo && (node.type === "video" || node.type === "compose") && (
           <span
@@ -2687,6 +2736,94 @@ function NodeCard({
             </div>
           </div>
         )}
+        {node.type === "sequence" && (
+          <div className="flex h-full flex-col" onPointerDown={(e) => e.stopPropagation()}>
+            <div className="flex shrink-0 items-center gap-2 border-b border-white/5 px-3.5 py-2.5">
+              <span className="text-orange-300"><IconFilm size={15} /></span>
+              <span className="min-w-0 flex-1 truncate text-[13px] font-medium">
+                {sequenceClips.length} 个镜头 · 按顺序入时间线
+              </span>
+              <span className="shrink-0 text-[11px] text-[var(--dim)]">
+                总时长约 {sequenceClips.reduce((sum, c) => sum + (c.type === "audio" ? 0 : c.duration), 0)}s
+              </span>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
+              {sequenceClips.length === 0 ? (
+                <p className="px-2 py-3 text-[13px] leading-relaxed text-[var(--dim)]">
+                  还没有镜头：把视频节点拖线连到序列左侧，或框选视频点「编成序列」，也可以先选中镜头再点下面「加入选中镜头」。
+                </p>
+              ) : (
+                sequenceClips.map((clip, i) => (
+                  <div key={clip.id} className="flex items-center gap-2 rounded-xl px-1.5 py-1 hover:bg-white/[0.04]">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-orange-400/15 text-[11px] font-bold text-orange-200">
+                      {i + 1}
+                    </span>
+                    {clip.posterUrl ? (
+                      <img src={clip.posterUrl} alt="" loading="lazy" decoding="async" className="h-8 w-11 shrink-0 rounded-lg object-cover" />
+                    ) : (
+                      <span className="grid h-8 w-11 shrink-0 place-items-center rounded-lg bg-white/5 text-[10px] text-[var(--dim)]">
+                        {clip.type === "audio" ? "音频" : "视频"}
+                      </span>
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px]">{clip.title}</span>
+                      <span className="block text-[11px] text-[var(--dim)]">
+                        {clip.mediaUrl ? "已生成" : "待生成"} · {clip.duration}s
+                      </span>
+                    </span>
+                    <button type="button" aria-label={`上移镜头：${clip.title}`} disabled={i === 0}
+                      onClick={() => {
+                        const ids = sequenceClips.map((c) => c.id);
+                        const prev = ids[i - 1];
+                        if (prev) { ids[i - 1] = clip.id; ids[i] = prev; onSequenceReorder(node, ids); }
+                      }}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[#c9c9d1] hover:bg-white/10 disabled:opacity-30">
+                      <IconChevronUp size={14} />
+                    </button>
+                    <button type="button" aria-label={`下移镜头：${clip.title}`} disabled={i === sequenceClips.length - 1}
+                      onClick={() => {
+                        const ids = sequenceClips.map((c) => c.id);
+                        const next = ids[i + 1];
+                        if (next) { ids[i + 1] = clip.id; ids[i] = next; onSequenceReorder(node, ids); }
+                      }}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[#c9c9d1] hover:bg-white/10 disabled:opacity-30">
+                      <IconChevronDown size={14} />
+                    </button>
+                    <button type="button" aria-label={`从序列移除：${clip.title}`}
+                      onClick={() => onSequenceReorder(node, sequenceClips.filter((c) => c.id !== clip.id).map((c) => c.id))}
+                      className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-rose-500/20 hover:text-rose-200">
+                      <IconX size={13} />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/5 px-2.5 py-2">
+              <button type="button" aria-label={`入时间线：${node.title}`}
+                onClick={() => onSequenceToTimeline(node)}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-orange-400 px-4 py-1.5 text-[13px] font-semibold text-black transition hover:brightness-110 active:scale-[0.98]">
+                <IconCompose size={14} /> 入时间线
+              </button>
+              <button type="button" aria-label={`加入选中镜头到序列：${node.title}`}
+                onClick={() => onSequenceAddSelected(node)}
+                className="min-h-10 rounded-full bg-white/6 px-3 py-1.5 text-[13px] text-[#d8d8de] hover:bg-white/10">
+                加入选中镜头
+              </button>
+              <button type="button" aria-label={`按镜号排序序列：${node.title}`}
+                onClick={() =>
+                  onSequenceReorder(
+                    node,
+                    [...sequenceClips]
+                      .sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }))
+                      .map((c) => c.id),
+                  )
+                }
+                className="min-h-10 rounded-full bg-white/6 px-3 py-1.5 text-[13px] text-[#d8d8de] hover:bg-white/10">
+                按镜号排序
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {meta.media && node.type !== "compose" && node.content.trim() && (
@@ -2742,6 +2879,40 @@ function NodeCard({
               ? ` · ${upstreamClips.filter((c) => c.type === "audio").length} 条音频`
               : ""}
           </span>
+        </div>
+      )}
+
+
+      {/* 样片→正片 action bar (image/video cards) */}
+      {(node.type === "image" || node.type === "video") && (
+        <div className="mt-2 flex items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
+          {node.genStage === "none" && (
+            <button type="button" aria-label={`先出样片验证：${node.title}`}
+              title="建一个低清样片节点先验证方向，确认后再出高清正片，省额度"
+              onClick={() => onCreateSample(node)}
+              className="flex min-h-9 items-center gap-1 rounded-full bg-amber-400/15 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/25 active:scale-[0.98]">
+              <IconSparkles size={13} /> 先出样片
+            </button>
+          )}
+          {node.genStage === "sample" && (
+            <>
+              <span className="rounded-full bg-amber-400/12 px-2.5 py-1.5 text-[11px] text-amber-200">
+                样片{node.mediaUrl ? "已出，方向对了就确认" : "待生成，点立即生成出样片"}
+              </span>
+              <button type="button" aria-label={node.mediaUrl ? `确认样片出正片：${node.title}` : `样片还没生成，先生成样片：${node.title}`}
+                title={node.mediaUrl ? "样片方向确认，出高清正片" : "先生成并看过样片，才能确认出正片"}
+                disabled={generating || !node.mediaUrl}
+                onClick={() => onConfirmSample(node)}
+                className="flex min-h-9 items-center gap-1 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-semibold text-black transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50">
+                <IconCheck size={13} /> 确认出正片
+              </button>
+            </>
+          )}
+          {node.genStage === "final" && (
+            <span className="rounded-full bg-emerald-400/12 px-2.5 py-1.5 text-[11px] text-emerald-200">
+              正片{node.sampleNodeId ? " · 由样片确认生成" : ""}
+            </span>
+          )}
         </div>
       )}
 
@@ -3588,13 +3759,17 @@ function GeneratorPanel({
                       ? "重新生成"
                       : node.type === "script"
                         ? "立即生成分镜表"
-                        : "立即生成"}
+                        : node.type === "sequence"
+                          ? "入时间线"
+                          : "立即生成"}
             </button>
           </div>
           <p className="mt-2 text-[11px] text-[var(--dim)]">
             {node.type === "compose"
               ? "点「合成」把连入的片段按顺序拼成成片（音频轨自动混音），好了自动填回这个节点。"
-              : "点「立即生成」就在画布里直接生成，好了自动填回这个节点，不用复制提示词、不用去聊天（Ctrl+Enter 也可以）。"}
+              : node.type === "sequence"
+                ? "序列是镜头入时间线的桥梁：卡片上排好顺序，点「入时间线」把镜头按顺序连入成片节点再合成。"
+                : "点「立即生成」就在画布里直接生成，好了自动填回这个节点，不用复制提示词、不用去聊天（Ctrl+Enter 也可以）。"}
           </p>
         </div>
       )}
@@ -3947,6 +4122,36 @@ export function CanvasWorkspace({
   const [publishOpen, setPublishOpen] = useState(initialPublishOpen ?? false);
   // Skill 中心 (built-in + custom skills, one-click run to Agent).
   const [skillCenterOpen, setSkillCenterOpen] = useState(false);
+  // 四视图： canvas / list / grid / tree over the same nodes+edges.
+  const [viewMode, setViewMode] = useState<ViewMode>("canvas");
+  // 灵感库 (categorized flow cards, one-click apply).
+  const [inspirationOpen, setInspirationOpen] = useState(false);
+  // 权限分级： auto / 生成前确认 / 删除确认 (persisted per device,
+  // also passed to the Agent on every send).
+  const [permission, setPermission] = useState<PermissionLevel>(() => loadPermission());
+  const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
+  const permissionRef = useRef<PermissionLevel>(permission);
+  permissionRef.current = permission;
+  // One shared confirmation dialog for the permission gates.
+  const [confirmGate, setConfirmGate] = useState<{
+    title: string;
+    desc: string;
+    confirmLabel: string;
+  } | null>(null);
+  const confirmActionRef = useRef<(() => void) | null>(null);
+  // Confirmed generate/delete actions bypass the gate exactly for
+  // the calls they were confirmed for (batch = one confirm).
+  const gateBypassRef = useRef(0);
+  // handleGenerate routes sequence nodes here (defined below).
+  const sequenceToTimelineRef = useRef<((node: CanvasNode) => void) | null>(null);
+  const locateNodeRef = useRef<((node: CanvasNode) => void) | null>(null);
+  const askConfirm = useCallback(
+    (title: string, desc: string, confirmLabel: string, action: () => void) => {
+      confirmActionRef.current = action;
+      setConfirmGate({ title, desc, confirmLabel });
+    },
+    [],
+  );
   const [publishBusyIds, setPublishBusyIds] = useState<string[]>([]);
   // 视频额度可视化： usage stats from generation_jobs (all canvases),
   // refreshed on open and whenever a generation finishes/fails.
@@ -4737,7 +4942,9 @@ export function CanvasWorkspace({
           ? "已添加视频合成节点，把视频 / 音频连到它左侧，点「合成」拼成片"
           : type === "config"
             ? "已添加生成配置节点，把上游文本/参考连到它左侧，点「开始生成」生成到下游"
-            : `已添加${TYPE_META[type].label}节点，底部写提示词点「立即生成」`,
+            : type === "sequence"
+              ? "已添加序列节点，把视频镜头连到它左侧排序，点「入时间线」拼成片"
+              : `已添加${TYPE_META[type].label}节点，底部写提示词点「立即生成」`,
       );
       return node;
     },
@@ -4747,6 +4954,25 @@ export function CanvasWorkspace({
   const deleteNodes = useCallback(
     (ids: string[]) => {
       if (!ids.length) return;
+      // 权限：删除确认 — one dialog per delete action.
+      if (permissionRef.current === "confirm-delete" && gateBypassRef.current <= 0) {
+        const titles = stateRef.current.nodes
+          .filter((n) => ids.includes(n.id))
+          .map((n) => n.title)
+          .slice(0, 4)
+          .join("、");
+        askConfirm(
+          "删除前确认",
+          `将删除 ${ids.length} 个节点${titles ? `（${titles}${ids.length > 4 ? "…" : ""}）` : ""}和相关连线，删除后自动保存。`,
+          "确认删除",
+          () => {
+            gateBypassRef.current += 1;
+            deleteNodes(ids);
+          },
+        );
+        return;
+      }
+      if (gateBypassRef.current > 0) gateBypassRef.current -= 1;
       const idSet = new Set(ids);
       markDirty();
       setNodes((list) => list.filter((n) => !idSet.has(n.id)));
@@ -4754,7 +4980,7 @@ export function CanvasWorkspace({
       setSelectedIds((cur) => cur.filter((id) => !idSet.has(id)));
       showToast(ids.length > 1 ? `已删除 ${ids.length} 个节点` : "节点已删除");
     },
-    [markDirty, showToast],
+    [askConfirm, markDirty, showToast],
   );
 
   const duplicateNodes = useCallback(
@@ -5265,9 +5491,17 @@ export function CanvasWorkspace({
       // concatenates referenceMedia in exactly this order.
       const isTimeline = node.studioRole === "timeline" || node.type === "compose";
       if (isTimeline) {
+        // 序列 order wins over title order when a sequence node
+        // feeds this compose node （入时间线 shape).
+        const seqUpstream = upstream.find((n) => n.type === "sequence");
+        const seqOrder = new Map((seqUpstream?.sequenceIds ?? []).map((id, i) => [id, i]));
         const clips = upstream
           .filter((n) => n.type === "video" || n.type === "compose")
-          .sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+          .sort((a, b) =>
+            seqOrder.has(a.id) || seqOrder.has(b.id)
+              ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
+              : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
+          );
         const dubs = upstream.filter((n) => n.type === "audio");
         lines.push(``, `一键合成：按下面顺序拼接已生成的镜头片段${dubs.length ? "，并混入配音轨" : ""}，拼成整集视频。`);
         clips.forEach((clip, i) => {
@@ -5328,6 +5562,17 @@ export function CanvasWorkspace({
           `分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。`,
         );
         if (refTitles) lines.push(`参考来源：${refTitles}`);
+      }
+      if (node.genStage === "sample") {
+        lines.push(
+          ``,
+          `样片验证：这是低清样片，先验证方向（构图/人物一致性/动作节奏），不用追求最终画质；生成参数已按样片档（图片 1K / 视频 720p 短时长）。`,
+        );
+      } else if (node.genStage === "final") {
+        lines.push(
+          ``,
+          `正片生成：样片已确认，这是高清正片。严格以参考媒体里的样片为基准保持构图、人物、服装、动作一致，只提升画质与细节，不要改方向。`,
+        );
       }
       const refVideoTitles = referenceMedia
         .filter((r) => r.role === "reference-video")
@@ -5536,6 +5781,25 @@ export function CanvasWorkspace({
   const handleGenerate = useCallback(
     async (node: CanvasNode, extraRefs: CanvasNode[] = []): Promise<boolean> => {
       const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      // 序列节点不直接生成：它把排好序的镜头送入时间线。
+      if (current.type === "sequence") {
+        sequenceToTimelineRef.current?.(current);
+        return false;
+      }
+      // 权限：生成前确认 — one dialog per generate action.
+      if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
+        askConfirm(
+          "生成前确认",
+          `将生成「${current.title}」（${TYPE_META[current.type].label}）。样片先低清验证、正片再高清，能省额度。确认开始生成？`,
+          "确认生成",
+          () => {
+            gateBypassRef.current += 1;
+            void handleGenerate(current, extraRefs);
+          },
+        );
+        return false;
+      }
+      if (gateBypassRef.current > 0) gateBypassRef.current -= 1;
       if (current.type === "config") return handleConfigGenerate(current);
       if (current.status === "generating") {
         showToast(`「${current.title}」正在生成中，好了会自动出现`);
@@ -5634,7 +5898,7 @@ export function CanvasWorkspace({
         return false;
       }
     },
-    [buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast, upstreamOf],
+    [askConfirm, buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast, upstreamOf],
   );
 
   const batchGenerate = useCallback(
@@ -5668,7 +5932,7 @@ export function CanvasWorkspace({
         return Boolean(frame?.mediaUrl);
       };
       const sorted = candidates
-        .filter((n) => n.status !== "generating")
+        .filter((n) => n.status !== "generating" && n.type !== "sequence")
         .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
       const targets = sorted.filter(
         (n) => n.studioRole !== "shot-video" || frameReady(n),
@@ -5679,6 +5943,19 @@ export function CanvasWorkspace({
           skippedVideos
             ? "镜头视频缺已生成的分镜图：先按三视图生成分镜图，好了再整组生成视频"
             : "选中的节点都在生成中",
+        );
+        return;
+      }
+      // 权限：生成前确认 — the whole batch confirms once.
+      if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
+        askConfirm(
+          "生成前确认",
+          `将批量生成 ${targets.length} 个节点${skippedVideos ? `（另有 ${skippedVideos} 个镜头视频等分镜图）` : ""}。确认开始？`,
+          "确认批量生成",
+          () => {
+            gateBypassRef.current += targets.length;
+            void batchGenerate(candidates, refsByNodeId);
+          },
         );
         return;
       }
@@ -5697,7 +5974,7 @@ export function CanvasWorkspace({
         );
       }
     },
-    [handleGenerate, showToast],
+    [askConfirm, handleGenerate, showToast],
   );
 
   // 重拍： bump the review version (R01 → R02…), back to 待确认，
@@ -5779,6 +6056,297 @@ export function CanvasWorkspace({
       );
     },
     [markDirty, showToast],
+  );
+
+
+  /* ---------- 序列节点 + 样片→正片 + 灵感套用 ---------- */
+
+  // Ordered clips of a sequence: sequenceIds order first, then any
+  // wired-in clip not yet listed (so connecting a shot is enough).
+  const sequenceClipsOf = useCallback((seq: CanvasNode): CanvasNode[] => {
+    const st = stateRef.current;
+    const byId = new Map(st.nodes.map((n) => [n.id, n]));
+    const listed = seq.sequenceIds
+      .map((id) => byId.get(id))
+      .filter((n): n is CanvasNode => n !== undefined && n.id !== seq.id);
+    const listedIds = new Set(listed.map((n) => n.id));
+    const wired = st.edges
+      .filter((e) => e.to === seq.id && !listedIds.has(e.from))
+      .map((e) => byId.get(e.from))
+      .filter(
+        (n): n is CanvasNode =>
+          n !== undefined && (n.type === "video" || n.type === "compose" || n.type === "audio"),
+      );
+    return [...listed, ...wired];
+  }, []);
+
+  // 入时间线： sequence → compose node with clips wired in sequence
+  // order (reuses the downstream compose node when one exists).
+  const sequenceToTimeline = useCallback(
+    (seqInput: CanvasNode) => {
+      const st = stateRef.current;
+      const seq = st.nodes.find((n) => n.id === seqInput.id) ?? seqInput;
+      const clips = sequenceClipsOf(seq);
+      if (!clips.length) {
+        showToast("序列里还没有镜头：把视频节点连到序列左侧，或框选视频点「编成序列」");
+        return;
+      }
+      const orderText = clips
+        .map((clip, i) => `${i + 1}. ${clip.title}${clip.mediaUrl ? "" : "（待生成）"}`)
+        .join("\n");
+      const content = `按序列「${seq.title}」的顺序拼接：\n${orderText}\n音频轨自动混音，拼成一条成片。`;
+      const existing = st.edges
+        .filter((e) => e.from === seq.id)
+        .map((e) => st.nodes.find((n) => n.id === e.to))
+        .find((n): n is CanvasNode => n !== undefined && n.type === "compose");
+      markDirty();
+      if (existing) {
+        patchNode(existing.id, { content });
+        patchNode(seq.id, { sequenceIds: clips.map((c) => c.id) });
+        const have = new Set(st.edges.map((e) => `${e.from}->${e.to}`));
+        const missing = clips
+          .filter((c) => !have.has(`${c.id}->${existing.id}`))
+          .map((c) => ({ id: uid(), from: c.id, to: existing.id }));
+        if (missing.length) setEdges((list) => [...list, ...missing]);
+        setSelectedIds([existing.id]);
+        showToast(`已按序列顺序更新「${existing.title}」，点「合成」拼成片`);
+        return;
+      }
+      const compose = blankNode("compose", seq.x + nodeW(seq) + 150, seq.y, {
+        title: seq.title.replace(/序列/g, "成片") === seq.title ? `${seq.title}·成片` : seq.title.replace(/序列/g, "成片"),
+        content,
+        aspect: clips.find((c) => c.type === "video")?.aspect ?? seq.aspect,
+      });
+      patchNode(seq.id, { sequenceIds: clips.map((c) => c.id) });
+      addNodes(
+        [compose],
+        [
+          { id: uid(), from: seq.id, to: compose.id },
+          ...clips.map((c) => ({ id: uid(), from: c.id, to: compose.id })),
+        ],
+      );
+      showToast(`已入时间线：${clips.length} 个镜头按序列顺序连入「${compose.title}」，点「合成」拼成片`);
+    },
+    [addNodes, markDirty, patchNode, sequenceClipsOf, showToast],
+  );
+  sequenceToTimelineRef.current = sequenceToTimeline;
+
+  const createSequenceFromSelected = useCallback(() => {
+    const st = stateRef.current;
+    const clips = st.nodes
+      .filter(
+        (n) =>
+          st.selectedIds.includes(n.id) &&
+          (n.type === "video" || n.type === "compose" || n.type === "audio"),
+      )
+      .sort((a, b) => a.title.localeCompare(b.title, "zh-CN", { numeric: true }));
+    if (!clips.length) {
+      showToast("先选中视频镜头节点，再点「编成序列」");
+      return;
+    }
+    const maxX = Math.max(...clips.map((c) => c.x + nodeW(c)));
+    const minY = Math.min(...clips.map((c) => c.y));
+    const seq = blankNode("sequence", maxX + 140, minY, {
+      title: `序列·${clips.length}镜`,
+      content: "镜头已按标题顺序排好，可在卡片上上下调整，再点「入时间线」。",
+      sequenceIds: clips.map((c) => c.id),
+      aspect: clips[0]?.aspect ?? "9:16",
+    });
+    addNodes([seq], clips.map((c) => ({ id: uid(), from: c.id, to: seq.id })));
+    showToast(`已编成序列：${clips.length} 个镜头，卡片上调顺序后点「入时间线」`);
+  }, [addNodes, showToast]);
+
+  const sequenceAddSelected = useCallback(
+    (seq: CanvasNode) => {
+      const st = stateRef.current;
+      const current = sequenceClipsOf(seq).map((c) => c.id);
+      const additions = st.nodes.filter(
+        (n) =>
+          st.selectedIds.includes(n.id) &&
+          n.id !== seq.id &&
+          (n.type === "video" || n.type === "compose" || n.type === "audio") &&
+          !current.includes(n.id),
+      );
+      if (!additions.length) {
+        showToast("先在画布上选中要加入的视频镜头，再点「加入选中镜头」");
+        return;
+      }
+      markDirty();
+      patchNode(seq.id, { sequenceIds: [...current, ...additions.map((n) => n.id)] });
+      const have = new Set(st.edges.map((e) => `${e.from}->${e.to}`));
+      const missing = additions
+        .filter((n) => !have.has(`${n.id}->${seq.id}`))
+        .map((n) => ({ id: uid(), from: n.id, to: seq.id }));
+      if (missing.length) setEdges((list) => [...list, ...missing]);
+      showToast(`已加入 ${additions.length} 个镜头到序列末尾`);
+    },
+    [markDirty, patchNode, sequenceClipsOf, showToast],
+  );
+
+  // 样片→正片第一段： clone as a low-cost sample take (image 1K /
+  // video 720p short) awaiting confirmation before the final.
+  const createSample = useCallback(
+    (nodeInput: CanvasNode) => {
+      const st = stateRef.current;
+      const node = st.nodes.find((n) => n.id === nodeInput.id) ?? nodeInput;
+      if (node.type !== "image" && node.type !== "video") return;
+      const baseTitle = node.title.replace(/·样片$/, "").replace(/·正片$/, "");
+      const sample = blankNode(node.type, node.x + nodeW(node) + 120, node.y, {
+        title: `${baseTitle}·样片`,
+        content: node.content,
+        aspect: node.aspect,
+        duration: node.type === "video" ? Math.min(node.duration, 5) : node.duration,
+        count: 1,
+        resolution: node.type === "image" ? "1K" : "720p",
+        groupId: node.groupId,
+        studioRole: node.studioRole,
+        episode: node.episode,
+        review: "pending",
+        version: "R01",
+        genStage: "sample",
+        genModel: node.genModel,
+      });
+      addNodes([sample], [{ id: uid(), from: node.id, to: sample.id }]);
+      showToast("已建样片节点（低清验证）：点「立即生成」出样片，方向对了点「确认出正片」");
+    },
+    [addNodes, showToast],
+  );
+
+  // 样片→正片第二段： confirmed sample spawns the high-quality
+  // final node wired from the sample and generates it right away
+  // (through the permission gate like any generation).
+  const confirmSampleToFinal = useCallback(
+    (nodeInput: CanvasNode) => {
+      const st = stateRef.current;
+      const sample = st.nodes.find((n) => n.id === nodeInput.id) ?? nodeInput;
+      if (sample.genStage !== "sample") return;
+      // Two-stage means the sample must actually exist and be
+      // reviewed before the expensive final is generated.
+      if (!sample.mediaUrl) {
+        showToast("样片还没生成：先点「立即生成」出低清样片，看过方向对了再确认出正片");
+        return;
+      }
+      const baseTitle = sample.title.replace(/·样片$/, "");
+      const finalNode = blankNode(sample.type, sample.x + nodeW(sample) + 120, sample.y, {
+        title: `${baseTitle}·正片`,
+        content: sample.content,
+        aspect: sample.aspect,
+        duration: sample.type === "video" ? Math.max(sample.duration, 10) : sample.duration,
+        count: 1,
+        resolution: sample.type === "image" ? "2K" : "1080p",
+        groupId: sample.groupId,
+        studioRole: sample.studioRole,
+        episode: sample.episode,
+        review: "pending",
+        version: "R01",
+        genStage: "final",
+        sampleNodeId: sample.id,
+        genModel: sample.genModel,
+      });
+      patchNode(sample.id, { review: "confirmed" });
+      addNodes([finalNode], [{ id: uid(), from: sample.id, to: finalNode.id }]);
+      showToast("样片已确认，正在出高清正片（以样片为参考保持一致）");
+      void handleGenerate(finalNode);
+    },
+    [addNodes, handleGenerate, patchNode, showToast],
+  );
+
+  // 灵感库一键套用： build the flow's node chain left→right in
+  // blank space right of existing content. No generation is
+  // enqueued — the user edits prompts and generates (sample first).
+  const applyInspiration = useCallback(
+    (item: Inspiration) => {
+      const st = stateRef.current;
+      const startX = st.nodes.length
+        ? Math.max(...st.nodes.map((n) => n.x + nodeW(n))) + 180
+        : viewCenterWorld().x - 700;
+      const startY = st.nodes.length
+        ? Math.min(...st.nodes.map((n) => n.y))
+        : viewCenterWorld().y - 220;
+      const created: CanvasNode[] = [];
+      const createdEdges: CanvasEdge[] = [];
+      let cursorX = startX;
+      for (const planNode of item.plan) {
+        const node = blankNode(planNode.type, cursorX, startY, {
+          title: planNode.title,
+          content: planNode.content,
+          aspect: "9:16",
+          resolution:
+            planNode.type === "image"
+              ? planNode.genStage === "sample"
+                ? "1K"
+                : "2K"
+              : planNode.type === "video"
+                ? planNode.genStage === "sample"
+                  ? "720p"
+                  : "1080p"
+                : "2K",
+          duration: planNode.genStage === "sample" ? 5 : 10,
+          review: planNode.genStage === "sample" ? "pending" : "none",
+          version: planNode.genStage ? "R01" : "",
+          genStage: planNode.genStage ?? "none",
+          asset: /定版|角色卡/.test(planNode.title),
+        });
+        created.push(node);
+        cursorX += nodeW(node) + 130;
+      }
+      for (let i = 0; i + 1 < created.length; i++) {
+        const from = created[i];
+        const to = created[i + 1];
+        if (from && to) createdEdges.push({ id: uid(), from: from.id, to: to.id });
+      }
+      // Sequence in the plan collects the plan's video clips;
+      // compose collects sequence + clips (入时间线 shape).
+      const seqNode = created.find((n) => n.type === "sequence");
+      const clipNodes = created.filter((n) => n.type === "video" || n.type === "audio");
+      if (seqNode) {
+        seqNode.sequenceIds = clipNodes.map((n) => n.id);
+        for (const clip of clipNodes) {
+          if (!createdEdges.some((e) => e.from === clip.id && e.to === seqNode.id)) {
+            createdEdges.push({ id: uid(), from: clip.id, to: seqNode.id });
+          }
+        }
+      }
+      const composeNode = created.find((n) => n.type === "compose");
+      if (composeNode) {
+        for (const clip of clipNodes) {
+          if (!createdEdges.some((e) => e.from === clip.id && e.to === composeNode.id)) {
+            createdEdges.push({ id: uid(), from: clip.id, to: composeNode.id });
+          }
+        }
+      }
+      setInspirationOpen(false);
+      setStartCardsOpen(false);
+      setViewMode("canvas");
+      addNodes(created, createdEdges, false);
+      const first = created[0];
+      if (first) {
+        setSelectedIds([first.id]);
+        window.setTimeout(() => locateNodeRef.current?.(first), 60);
+      }
+      showToast(`已套用「${item.title}」：${created.length} 个节点建好，改提示词先出样片验证`);
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  const applyInspirationWithAgent = useCallback(
+    (item: Inspiration) => {
+      setInspirationOpen(false);
+      setStartCardsOpen(false);
+      openAgent({
+        skillRun: {
+          name: "灵感流程",
+          template: [
+            `灵感流程「${item.title}」（${item.category}）：${item.desc}`,
+            `分步流程：${item.steps.map((step, i) => `${i + 1}. ${step}`).join("；")}`,
+            `节点计划：${item.plan.map((n) => `${n.title}（${n.type}${n.genStage === "sample" ? "，样片" : ""}）`).join(" → ")}`,
+            `通用创作流程：${FLOW_STEPS.map((s) => s.label).join(" → ")}。样片先低清验证、确认再正片；镜头先入序列排序再入时间线合成。`,
+          ].join("\n"),
+          prompt: item.brief,
+        },
+      });
+    },
+    [openAgent],
   );
 
   /* ---------- generation polling: merge results into nodes ---------- */
@@ -7354,6 +7922,17 @@ export function CanvasWorkspace({
           const edge: CanvasEdge = { id: uid(), from, to };
           markDirty();
           setEdges((list) => [...list, edge]);
+          // Wiring a clip into a sequence appends it to the order.
+          const targetNode = s.nodes.find((n) => n.id === to);
+          const sourceNode = s.nodes.find((n) => n.id === from);
+          if (
+            targetNode?.type === "sequence" &&
+            sourceNode &&
+            (sourceNode.type === "video" || sourceNode.type === "compose" || sourceNode.type === "audio") &&
+            !targetNode.sequenceIds.includes(from)
+          ) {
+            patchNode(to, { sequenceIds: [...targetNode.sequenceIds, from] });
+          }
           setSelectedEdgeId(edge.id);
           setSelectedIds([]);
           showToast("已连接：上游输出 → 下游输入");
@@ -7668,6 +8247,7 @@ export function CanvasWorkspace({
     },
     [centerOnNode],
   );
+  locateNodeRef.current = locateNode;
 
   // 找上游/找下游： direct neighbours along connection lines.
   const neighborsOf = useCallback((nodeId: string, dir: "up" | "down"): CanvasNode[] => {
@@ -8365,8 +8945,14 @@ export function CanvasWorkspace({
                 }
                 queueAhead={queueAheadByJobId.get(node.generationJobId ?? "") ?? 0}
                 onAddDownstream={openDownstreamMenu}
-                onConfigGenerate={(n) => void handleConfigGenerate(n)}
+                onConfigGenerate={(n) => void handleGenerate(n)}
                 onCancelGenerate={(n) => void handleCancelGenerate(n)}
+                sequenceClips={node.type === "sequence" ? sequenceClipsOf(node) : []}
+                onSequenceReorder={(seq, ids) => patchNode(seq.id, { sequenceIds: ids })}
+                onSequenceToTimeline={sequenceToTimeline}
+                onSequenceAddSelected={sequenceAddSelected}
+                onCreateSample={createSample}
+                onConfirmSample={confirmSampleToFinal}
               />
             ))}
 
@@ -8410,7 +8996,7 @@ export function CanvasWorkspace({
             })()}
           </div>
 
-          {(nodes.length === 0 || startCardsOpen) && (
+          {viewMode === "canvas" && (nodes.length === 0 || startCardsOpen) && (
             <div className={`absolute inset-0 z-20 grid place-items-center overflow-y-auto py-20 pl-[68px] pr-3 sm:px-4 sm:py-16 ${nodes.length > 0 ? "bg-black/45 backdrop-blur-[2px]" : ""}`}
               onClick={(e) => {
                 // Backdrop tap closes the start cards (only when the
@@ -8466,12 +9052,12 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "从灵感开始",
-                      desc: "和 AI 聊聊，找点创作灵感",
+                      desc: "灵感库分类流程卡，一键套用",
                       icon: <IconBulb size={26} />,
                       color: "#22d3ee",
                       action: () => {
                         setStartCardsOpen(false);
-                        openAgent({ focus: true });
+                        setInspirationOpen(true);
                       },
                     },
                     {
@@ -8529,6 +9115,24 @@ export function CanvasWorkspace({
             </div>
           )}
         </div>
+
+        {/* ---- 四视图： list / grid / tree over the same data ---- */}
+        {viewMode !== "canvas" && (
+          <AlternateView
+            mode={viewMode}
+            nodes={nodes}
+            edges={edges}
+            groups={groups}
+            selectedIds={selectedIds}
+            onLocate={(node) => {
+              setViewMode("canvas");
+              const real = nodes.find((n) => n.id === node.id);
+              if (real) window.setTimeout(() => locateNode(real), 40);
+            }}
+            onSelect={setSelectedIds}
+            onJoinChat={joinChat}
+          />
+        )}
 
         {/* ---- top-left: back home + project name/menu ---- */}
         <div className="absolute left-2 top-safe-offset-3 z-30 flex items-start gap-2 sm:left-3">
@@ -8636,9 +9240,11 @@ export function CanvasWorkspace({
           {railBtn("添加脚本节点", <IconScript size={18} />, () => addNode("script"))}
           {railBtn("添加视频合成节点", <IconCompose size={18} />, () => addNode("compose"))}
           {railBtn("添加生成配置节点", <IconSliders size={18} />, () => addNode("config"))}
+          {railBtn("添加序列节点", <IconFilm size={18} />, () => addNode("sequence"))}
           <span className="mx-2 my-1 h-px bg-white/8" />
           {railBtn("从角色开始", <IconCharacter size={18} />, startFromCharacter)}
           {railBtn("Skill中心", <IconWand size={18} />, () => setSkillCenterOpen(true), skillCenterOpen)}
+          {railBtn("灵感库", <IconBulb size={18} />, () => setInspirationOpen(true), inspirationOpen)}
           {railPanelBtn("library", "节点库", <IconListManage size={18} />)}
           {railPanelBtn("assets", "资产库", <IconAsset size={18} />)}
           {railPanelBtn("workflow", "工作流", <IconWorkflow size={18} />)}
@@ -9072,7 +9678,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
-        {selectedIds.length > 1 && !dragActive && (
+        {viewMode === "canvas" && selectedIds.length > 1 && !dragActive && (
           <div className="glass absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto"
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
@@ -9090,6 +9696,10 @@ export function CanvasWorkspace({
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-cyan-400/15 px-3.5 py-2 text-[13px] font-medium text-cyan-200 transition hover:bg-cyan-400/25">
               <IconChat size={15} /> 加入对话
             </button>
+            <button type="button" aria-label="把选中的镜头编成序列" onClick={createSequenceFromSelected}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-400/15 px-3 py-2 text-[13px] font-medium text-orange-200 transition hover:bg-orange-400/25">
+              <IconFilm size={15} /> 编成序列
+            </button>
             <button type="button" aria-label="把选中的节点打组" onClick={groupSelected}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
               <IconGroup size={15} /> 打组
@@ -9102,7 +9712,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
-        {!selectedNode && selectedIds.length <= 1 && !dragActive && (
+        {viewMode === "canvas" && !selectedNode && selectedIds.length <= 1 && !dragActive && (
           <div className="glass no-scrollbar absolute bottom-safe-offset-3 left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center"
             role="toolbar" aria-label="快捷入口">
             {[
@@ -9179,7 +9789,7 @@ export function CanvasWorkspace({
             Hidden for the whole node/connect drag and while the
             添加下游节点 menu is open; it pops up only after the
             drag ends (pointerup) with a node still selected. */}
-        {selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
+        {viewMode === "canvas" && selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
           <GeneratorPanel
             node={selectedNode}
             allNodes={nodes}
@@ -9211,6 +9821,7 @@ export function CanvasWorkspace({
               { label: "音频", desc: "配音 / BGM", type: "audio" as NodeType, icon: <IconAudio size={16} /> },
               { label: "视频合成", desc: "连入片段拼成片", type: "compose" as NodeType, icon: <IconCompose size={16} /> },
               { label: "生成配置", desc: "上游输入汇总，开始生成到下游", type: "config" as NodeType, icon: <IconSliders size={16} /> },
+              { label: "序列", desc: "镜头排序，入时间线成片", type: "sequence" as NodeType, icon: <IconFilm size={16} /> },
             ].map((item) => (
               <button key={item.label} type="button" role="menuitem" aria-label={`新建${item.label}`}
                 onClick={() => {
@@ -9256,6 +9867,7 @@ export function CanvasWorkspace({
                 { type: "script" as NodeType, icon: <IconScript size={20} /> },
                 { type: "config" as NodeType, icon: <IconSliders size={20} /> },
                 { type: "compose" as NodeType, icon: <IconCompose size={20} /> },
+                { type: "sequence" as NodeType, icon: <IconFilm size={20} /> },
               ]
             ).map((item) => (
               <button
@@ -9326,6 +9938,18 @@ export function CanvasWorkspace({
                     void handleGenerate(contextNode);
                   }}
                 />
+                {(contextNode.type === "image" || contextNode.type === "video") && contextNode.genStage === "none" && (
+                  <MenuItem icon={<IconSparkles size={15} />} label="先出样片" hint="低清验证再正片"
+                    onClick={() => { setContextMenu(null); createSample(contextNode); }} />
+                )}
+                {contextNode.genStage === "sample" && (
+                  <MenuItem icon={<IconCheck size={15} />} label="确认样片出正片" hint="高清生成"
+                    onClick={() => { setContextMenu(null); confirmSampleToFinal(contextNode); }} />
+                )}
+                {contextNode.type === "sequence" && (
+                  <MenuItem icon={<IconCompose size={15} />} label="入时间线" hint="按序列顺序成片"
+                    onClick={() => { setContextMenu(null); sequenceToTimeline(contextNode); }} />
+                )}
                 <MenuItem
                   icon={<IconChat size={15} />}
                   label={
@@ -9517,6 +10141,81 @@ export function CanvasWorkspace({
                   </span>
                 )}
               </button>
+            </div>
+            {/* 四视图 + 灵感库 + 权限分级 */}
+            <div className="flex flex-nowrap items-center justify-end gap-1.5 sm:gap-2">
+              <div className="glass flex items-center gap-0.5 rounded-full p-1" role="group" aria-label="视图切换">
+                {VIEW_MODES.map((item) => (
+                  <button key={item.value} type="button"
+                    aria-label={`切换到${item.label}视图`}
+                    aria-pressed={viewMode === item.value}
+                    title={
+                      item.value === "canvas"
+                        ? "画布视图：空间排布、拖拽连线"
+                        : item.value === "list"
+                          ? "列表视图：同一批节点逐行看状态"
+                          : item.value === "grid"
+                            ? "宫格视图：缩略图墙快速挑图"
+                            : "导航树：按连线看上下游结构"
+                    }
+                    onClick={() => setViewMode(item.value)}
+                    className={`min-h-9 whitespace-nowrap rounded-full px-2 py-1.5 text-xs transition sm:px-3 sm:text-[13px] ${
+                      viewMode === item.value
+                        ? "bg-white font-semibold text-black"
+                        : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+                    }`}>
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" aria-label="打开灵感库" title="灵感库：分类流程卡，一键套用到画布或交给 Agent"
+                onClick={() => setInspirationOpen(true)}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-2.5 pr-3 text-[13px] font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5 sm:text-sm">
+                <span className="text-amber-300"><IconBulb size={16} /></span>
+                灵感库
+              </button>
+              <div className="relative">
+                <button type="button" aria-label={`权限分级：当前${PERMISSION_META[permission].label}，点击切换`}
+                  aria-expanded={permissionMenuOpen}
+                  title={`权限：${PERMISSION_META[permission].desc}`}
+                  onClick={() => setPermissionMenuOpen((cur) => !cur)}
+                  className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-2.5 pr-3 text-[13px] font-medium text-[var(--text)] transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5 sm:text-sm">
+                  <span className="text-cyan-300"><IconSliders size={16} /></span>
+                  权限<span className="max-md:hidden">·{PERMISSION_META[permission].label}</span>
+                </button>
+                {permissionMenuOpen && (
+                  <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-[24px] p-2"
+                    role="menu" aria-label="权限分级">
+                    <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
+                      权限分级（画布生成/删除和 Agent 都按这个执行）
+                    </p>
+                    {(Object.keys(PERMISSION_META) as PermissionLevel[]).map((level) => (
+                      <button key={level} type="button" role="menuitemradio"
+                        aria-label={`权限设为${PERMISSION_META[level].label}`}
+                        aria-checked={permission === level}
+                        onClick={() => {
+                          setPermission(level);
+                          savePermission(level);
+                          setPermissionMenuOpen(false);
+                          showToast(`权限已设为「${PERMISSION_META[level].label}」：${PERMISSION_META[level].desc}`);
+                        }}
+                        className={`flex w-full items-start gap-2 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 ${
+                          permission === level ? "bg-cyan-400/10" : ""
+                        }`}>
+                        <span className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full ${
+                          permission === level ? "bg-cyan-300 text-[#04121d]" : "bg-white/8 text-[var(--dim)]"
+                        }`}>
+                          {permission === level ? <IconCheck size={12} /> : null}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium">{PERMISSION_META[level].label}</span>
+                          <span className="block text-xs leading-relaxed text-[var(--dim)]">{PERMISSION_META[level].desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             {nodes.some((n) => n.review !== "none") && (
               <div className="glass flex items-center gap-0.5 rounded-full p-1"
@@ -9937,6 +10636,7 @@ export function CanvasWorkspace({
       <AgentPanel
         canvasId={canvasId}
         open={agentOpen}
+        permission={permission}
         signal={agentSignal}
         nodes={nodes}
         onClose={() => setAgentOpen(false)}
@@ -9963,6 +10663,46 @@ export function CanvasWorkspace({
         onStarted={(sessionId) => openAgent({ sessionId })}
         showToast={showToast}
       />
+
+      <InspirationLibrary
+        open={inspirationOpen}
+        onClose={() => setInspirationOpen(false)}
+        onApply={applyInspiration}
+        onApplyWithAgent={applyInspirationWithAgent}
+      />
+
+      {/* 权限确认弹窗（生成前确认 / 删除确认） */}
+      {confirmGate && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/65 p-4 backdrop-blur-sm"
+          onClick={() => { setConfirmGate(null); confirmActionRef.current = null; }}>
+          <div className="glass-strong sheet-up w-full max-w-sm space-y-3 rounded-[28px] p-5"
+            role="dialog" aria-label={confirmGate.title}
+            onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-base font-semibold">{confirmGate.title}</h2>
+            <p className="text-sm leading-relaxed text-[var(--dim)]">{confirmGate.desc}</p>
+            <p className="text-xs text-[var(--dim)]">
+              当前权限：{PERMISSION_META[permission].label}（顶部「权限」可切换）
+            </p>
+            <div className="flex gap-2 pt-1">
+              <button type="button" aria-label="取消"
+                onClick={() => { setConfirmGate(null); confirmActionRef.current = null; }}
+                className="min-h-11 flex-1 rounded-full border border-white/10 px-4 py-2.5 text-sm hover:bg-white/5">
+                取消
+              </button>
+              <button type="button" aria-label={confirmGate.confirmLabel}
+                onClick={() => {
+                  const action = confirmActionRef.current;
+                  confirmActionRef.current = null;
+                  setConfirmGate(null);
+                  action?.();
+                }}
+                className="min-h-11 flex-1 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-black hover:brightness-90">
+                {confirmGate.confirmLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <SkillCenter
         open={skillCenterOpen}

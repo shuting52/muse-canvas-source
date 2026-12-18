@@ -47,7 +47,7 @@ export const generationJobs = sqliteTable("generation_jobs", {
   canvasId: text("canvas_id").notNull().default("legacy-main"),
   nodeId: text("node_id").notNull(),
   nodeType: text("node_type", {
-    enum: ["text", "image", "video", "audio", "script", "compose", "config"],
+    enum: ["text", "image", "video", "audio", "script", "compose", "config", "sequence"],
   }).notNull(),
   title: text("title").notNull(),
   prompt: text("prompt").notNull(),

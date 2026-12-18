@@ -41,6 +41,11 @@ IconWand,
 IconX,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
+import {
+  AgentTaskCard,
+  PERMISSION_META,
+  type PermissionLevel,
+} from "./creationFlow";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -76,6 +81,7 @@ const NODE_TYPE_LABEL: Record<CanvasNode["type"], string> = {
   script: "脚本",
   compose: "视频合成",
   config: "生成配置",
+  sequence: "序列",
 };
 export type StudioSettings = {
   sourceKind: "idea" | "script" | "upload" | "ecommerce";
@@ -87,6 +93,7 @@ export type StudioSettings = {
 
 type Settings = {
   mode: "fullauto" | "auto" | "confirm";
+  permission: PermissionLevel;
   mediaKind: "video" | "image" | "3d";
   model: string;
   aspect: "智能" | "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16" | "3:2" | "2:3" | "4:5";
@@ -99,6 +106,7 @@ type Settings = {
 
 const DEFAULT_SETTINGS: Settings = {
   mode: "fullauto",
+  permission: "auto",
   mediaKind: "video",
   model: "智能模型",
   aspect: "智能",
@@ -181,6 +189,7 @@ export type AgentSignal = {
 export function AgentPanel({
   canvasId,
   open,
+  permission,
   signal,
   nodes,
   onClose,
@@ -192,6 +201,9 @@ export function AgentPanel({
 }: {
   canvasId: string;
   open: boolean;
+  // 权限分级 from the canvas toolbar; sent with every message so
+  // the Agent honors 生成前确认 / 删除确认 server-side too.
+  permission: PermissionLevel;
   signal: AgentSignal;
   nodes: CanvasNode[];
   onClose: () => void;
@@ -493,7 +505,7 @@ export function AgentPanel({
           content: payload.content,
           skillName: payload.skillName,
           skillTemplate: payload.skillTemplate,
-          settings: payload.settings,
+          settings: { ...payload.settings, permission },
           attachments: payload.attachments,
           references: payload.references,
         });
@@ -513,7 +525,7 @@ export function AgentPanel({
         setSending(false);
       }
     },
-    [canvasId, fetchData, showToast],
+    [canvasId, fetchData, permission, showToast],
   );
 
   const handleSend = useCallback(async (contentOverride?: string) => {
@@ -1321,6 +1333,8 @@ export function AgentPanel({
                     {message.settings && (
                       <p className="mt-2 text-[11px] text-[var(--dim)]">
                         {MODE_LABEL[message.settings.mode]}
+                        {" · 权限 "}
+                        {PERMISSION_META[message.settings.permission ?? "auto"].label}
                         {" · "}
                         {message.settings.model}
                         {" · 比例 "}
@@ -1334,6 +1348,57 @@ export function AgentPanel({
                       </p>
                     )}
                   </div>
+                  {run && (
+                    <AgentTaskCard
+                      planLabel={`${MODE_LABEL[run.mode]} · 按六步流程推进（权限：${PERMISSION_META[permission].label}）`}
+                      pendingLabel={
+                        permission === "confirm-generate"
+                          ? "生成前确认：建好节点后停下等你确认再生成"
+                          : nodes.filter((n) => n.review === "pending").length > 0
+                            ? `${nodes.filter((n) => n.review === "pending").length} 个节点待确认（节点卡上确认/弃用/重拍）`
+                            : "无待确认项"
+                      }
+                      progressLabel={
+                        run.status === "queued"
+                          ? queueIdx === 0
+                            ? "排队中，马上开始"
+                            : `排队中 · 前面还有 ${queueIdx} 条`
+                          : run.status === "running"
+                            ? run.progress || "执行中"
+                            : run.status === "done"
+                              ? "已完成"
+                              : run.status === "cancelled"
+                                ? "已停止，已生成的结果保留"
+                                : `已暂停：${run.error || "运行失败，可重试"}`
+                      }
+                      resultLabel={
+                        nodes.length
+                          ? `画布共 ${nodes.length} 个节点，最新「${nodes[nodes.length - 1]?.title ?? ""}」`
+                          : "结果将落到画布新节点"
+                      }
+                      flowIndex={
+                        run.status === "done"
+                          ? 5
+                          : run.status === "queued"
+                            ? 0
+                            : /合成|封面|成片/.test(run.progress)
+                              ? 4
+                              : /生成|样片/.test(run.progress)
+                                ? 3
+                                : /建节点|节点/.test(run.progress)
+                                  ? 2
+                                  : 1
+                      }
+                      onLocateResult={
+                        nodes.length
+                          ? () => {
+                              const last = nodes[nodes.length - 1];
+                              if (last) onLocateNode(last.id);
+                            }
+                          : undefined
+                      }
+                    />
+                  )}
                   {run && run.mode === "fullauto" && renderFullAutoStages(run)}
                   {run && (run.status === "queued" || run.status === "running") && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 pr-1 text-[13px] text-cyan-200" role="status">
