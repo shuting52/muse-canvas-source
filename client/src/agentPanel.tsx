@@ -101,8 +101,8 @@ const DEFAULT_SETTINGS: Settings = {
   mediaKind: "video",
   model: "智能模型",
   aspect: "智能",
-  resolution: "智能",
-  duration: 5,
+  resolution: "720P",
+  duration: 10,
   style: "",
   count: 1,
   studio: null,
@@ -191,6 +191,8 @@ export type AgentSignal = {
   sessionId?: string;
   // 节点加入对话： bring these canvas nodes in as reference chips.
   referenceNodeIds?: string[];
+  // 按 a 键唤出： switch the panel to 全自动 mode on open.
+  fullAuto?: boolean;
 } | null;
 
 export function AgentPanel({
@@ -360,6 +362,9 @@ export function AgentPanel({
       setSkillName(name);
       setSkillTemplate("");
       setInput((cur) => (cur.includes(`/${name}`) ? cur : `/${name} ${cur}`));
+    }
+    if (signal.fullAuto) {
+      setSettings((cur) => ({ ...cur, mode: "fullauto" }));
     }
     if (signal.openSkills) {
       setMenu("skills");

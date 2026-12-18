@@ -78,7 +78,7 @@ const nodeSchema = z.object({
   y: z.number().finite(),
   // v2 additions; defaults keep v1 documents parseable.
   aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
-  duration: z.number().min(1).max(60).default(5),
+  duration: z.number().min(1).max(60).default(10),
   count: z.number().int().min(1).max(8).default(1),
   resolution: z.string().max(20).default("2K"),
   groupId: z.string().max(64).nullable().default(null),
@@ -88,6 +88,12 @@ const nodeSchema = z.object({
   // instead of silently pretending the media was saved.
   localOnly: z.boolean().default(false),
   asset: z.boolean().default(false),
+  // 参考视频生视频： user marked this video/compose node as a
+  // reference video. When wired into a 生成配置 / video node it
+  // counts in the 参考视频 slot and generation receives it in
+  // referenceMedia with role "reference-video" (real media URL),
+  // so the generating agent mimics its motion/camera/rhythm.
+  referenceVideo: z.boolean().default(false),
   // In-canvas generation state, mirrored from generation_jobs so a
   // refresh restores 生成中/失败+重试 exactly where it left off.
   generationError: z.string().max(1000).default(""),
@@ -249,13 +255,14 @@ function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "t
     thumbUrl: "",
     status: "draft",
     aspect: "16:9",
-    duration: 5,
+    duration: 10,
     count: 1,
     resolution: "2K",
     groupId: null,
     shots: [],
     localOnly: false,
     asset: false,
+    referenceVideo: false,
     generationError: "",
     generationJobId: null,
     generationStartedAt: null,
@@ -388,7 +395,7 @@ function toJob(row: JobRow): GenerationJob {
       model: "",
       aspect: "16:9" as const,
       resolution: "2K",
-      duration: 5,
+      duration: 10,
       count: 1,
     }),
     referenceMedia: parseJson(row.referenceMediaJson, []),
@@ -589,6 +596,8 @@ async function patchStoredNode(
 /* ------------------------------------------------------------------ */
 
 function referenceRoleOf(node: CanvasNode): string {
+  if (node.referenceVideo && (node.type === "video" || node.type === "compose"))
+    return "reference-video";
   if (node.studioRole === "storyboard-frame" || /分镜图/.test(node.title))
     return "storyboard-frame";
   if (
@@ -606,6 +615,7 @@ const REFERENCE_ROLE_LABEL: Record<string, string> = {
   scene: "场景图（锁场景）",
   prop: "道具图（锁道具）",
   "storyboard-frame": "分镜图（本镜首帧/主参考）",
+  "reference-video": "参考视频（参考其动作/运镜/节奏/风格生成新视频）",
 };
 
 function isCharacterAsset(node: CanvasNode): boolean {
@@ -641,7 +651,13 @@ function mergeReferenceMedia(
             ? stored.mediaUrl
             : "",
       content: ref.content || stored?.content.trim().slice(0, 2000) || "",
-      role: ref.role || (stored ? referenceRoleOf(stored) : ""),
+      // A node the user explicitly marked 参考视频 always travels
+      // with role reference-video, whatever the caller passed.
+      role:
+        stored?.referenceVideo &&
+        (stored.type === "video" || stored.type === "compose")
+          ? "reference-video"
+          : ref.role || (stored ? referenceRoleOf(stored) : ""),
     };
     if (!existing || (!existing.url && next.url)) merged.set(ref.nodeId, next);
   };
@@ -683,7 +699,9 @@ function mergeReferenceMedia(
           ? 2
           : role === "prop"
             ? 3
-            : 4;
+            : role === "reference-video"
+              ? 4
+              : 5;
   return [...merged.values()]
     .sort((a, b) => rank(a.role) - rank(b.role))
     .slice(0, 20);
@@ -700,7 +718,8 @@ function generationTaskMessage(job: GenerationJob): string {
       "参考媒体里只要有图片（尤其是标了角色三视图/场景图/道具图的），必须先把它们下载成本地文件、作为参考图真实传给 image_gen 的 images 输入做参考生成，绝不能只看提示词里的 @节点名就凭空画。下载方法：url 以 ./blobs/ 开头的是本空间 blob 相对路径，拼到本机 daemon 的空间地址后下载，即 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<./blobs/ 之后的部分>；http(s) 完整链接直接 curl -L。标了角色三视图的参考图下载不下来就调用 failGeneration 说明，不要在没有三视图参考的情况下生成分镜图凑数。",
     video:
       `用 media.generate_video 生成视频，本 job 最多生成 1 条。画幅 ${p.aspect}，时长约 ${p.duration} 秒，分辨率 ${p.resolution}。` +
-      "参考媒体里标了「分镜图（本镜首帧/主参考）」的，必须先下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），作为首帧图真实传给 generate_video 的 image 输入，让视频严格从这张分镜图动起来；标了角色三视图的同样下载后作为身份参考一并传入（工具只收一张图时优先传分镜图，并在提示词里写死三视图的长相/发型/服装/体型）。分镜图参考下载不下来就调用 failGeneration 说明，不要跳过分镜图凭空生成视频。生成失败不要反复重试，最多再试 1 次。",
+      "参考媒体里标了「分镜图（本镜首帧/主参考）」的，必须先下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），作为首帧图真实传给 generate_video 的 image 输入，让视频严格从这张分镜图动起来；标了角色三视图的同样下载后作为身份参考一并传入（工具只收一张图时优先传分镜图，并在提示词里写死三视图的长相/发型/服装/体型）。分镜图参考下载不下来就调用 failGeneration 说明，不要跳过分镜图凭空生成视频。生成失败不要反复重试，最多再试 1 次。" +
+      "参考媒体里标了「参考视频」的（参考视频生视频）：必须先把参考视频下载成本地文件（./blobs/ 拼 daemon 空间地址，http(s) 直接 curl -L），用 ffmpeg 按 fps=1 抽 4-8 帧关键帧（ffmpeg -y -i <参考视频> -vf fps=1,scale=480:-2 <临时目录>/ref-%02d.jpg），把关键帧真实传给 generate_video 的 image 输入（工具只收一张时传最能代表动作/构图的那帧，其余帧的动作过程写进提示词），新视频参考它的动作、运镜、节奏和风格生成，但主体/场景按提示词来，不要逐帧复制原视频。参考视频下载不下来就调用 failGeneration 说明，不要假装参考过。",
     audio:
       `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因，不要拿无关文件凑数。`,
     text: "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。",
@@ -725,12 +744,17 @@ function generationTaskMessage(job: GenerationJob): string {
   const hasFrame = job.referenceMedia.some(
     (r) => r.role === "storyboard-frame" && r.url,
   );
+  const hasRefVideo = job.referenceMedia.some(
+    (r) => r.role === "reference-video" && r.url,
+  );
   const storyboardLock =
     job.nodeType === "image" && hasThreeView
       ? `分镜图锁定（最高优先级）：这是按角色三视图生成的分镜图。严格保持三视图里同一人物的脸型、五官、发型发色、服装、体型完全一致，只换本镜的动作、表情、机位和场景；场景/道具参考图同理锁定。生成的是单帧电影画面，不是三视图排版、不要把正面/侧面/背面并排画出来。`
       : job.nodeType === "video" && hasFrame
         ? `分镜锁定（最高优先级）：以分镜图为首帧和构图基准生成本镜视频，人物长相/发型/服装/体型严格对齐角色三视图参考，只让画面按提示词动起来，不要换脸、不要换装、不要偏离分镜图构图。`
-        : "";
+        : hasRefVideo
+          ? `参考视频锁定（最高优先级）：这是参考视频生视频。先下载参考媒体里标「参考视频」的视频并抽关键帧真实传入生成工具，参考它的动作、运镜、节奏与风格生成新视频；主体与场景按提示词，不要逐帧复制原视频，也不要只看提示词里的节点名就凭空生成。`
+          : "";
   return [
     `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
@@ -746,7 +770,7 @@ function generationTaskMessage(job: GenerationJob): string {
     `完整提示词（已拼好 @引用 与上游上下文）：`,
     job.prompt,
     ``,
-    `参考媒体（上游/@引用节点，已按 分镜图→三视图→场景→道具 排序，生成时必须真实传入）：`,
+    `参考媒体（上游/@引用节点，已按 分镜图→三视图→场景→道具→参考视频 排序，生成时必须真实传入）：`,
     refs,
     storyboardLock,
     ``,
@@ -931,8 +955,8 @@ const agentSettingsSchema = z.object({
   aspect: z
     .enum(["智能", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16", "3:2", "2:3", "4:5"])
     .default("智能"),
-  resolution: z.enum(["智能", "480P", "720P", "1080P"]).default("智能"),
-  duration: z.number().min(1).max(60).default(5),
+  resolution: z.enum(["智能", "480P", "720P", "1080P"]).default("720P"),
+  duration: z.number().min(1).max(60).default(10),
   style: z.string().max(40).default(""),
   count: z.number().int().min(1).max(8).default(1),
   studio: studioSettingsSchema.nullable().default(null),
@@ -1233,12 +1257,12 @@ function agentTaskMessage(args: {
     s.mode === "fullauto"
       ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
       : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
-    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,review?,version?,studioRole?,episode?}],"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config（compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config（compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。`,
     s.mode === "fullauto"
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
           `5.1 列生成清单：把本次要生成的全部媒体节点（图片/视频/音频，含合成与封面）按依赖排序（资产三视图/场景/道具→分镜图→镜头视频→配音→合成成片→封面），总数记为 y，分镜图单独记为「分镜图 x/y」。只要任务里有镜头视频，就必须先有对应分镜图节点并排在视频之前生成，绝不跳过分镜图。纯整理画布、纯文本/脚本任务跳过生成、合成与封面，排完/写完直接汇报。`,
-          `5.2 分批生成：逐批调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia/agentRunId，canvasId 必须传 "${args.canvasId}"，agentRunId 必须传 "${args.runId}"，「停止全自动」靠它取消未开始的生成）。每批并发上限：图片≤4、视频≤2、音频≤1。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}，url 用真实 mediaUrl：分镜图必须带出场三视图（role=character-three-view）+场景（role=scene）+道具（role=prop），镜头视频必须带对应分镜图（role=storyboard-frame，首帧）+三视图（role=character-three-view，锁脸），且等上一阶段 done（有 mediaUrl）后才 enqueue 下一阶段。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio。分辨率：图片用 2K，视频用 1080p（清晰度 480P/720P 用 720p）。不要对 config 节点本身调 enqueueGeneration，要生成就对它的下游目标节点调。`,
+          `5.2 分批生成：逐批调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia/agentRunId，canvasId 必须传 "${args.canvasId}"，agentRunId 必须传 "${args.runId}"，「停止全自动」靠它取消未开始的生成）。每批并发上限：图片≤4、视频≤2、音频≤1。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}，url 用真实 mediaUrl：分镜图必须带出场三视图（role=character-three-view）+场景（role=scene）+道具（role=prop），镜头视频必须带对应分镜图（role=storyboard-frame，首帧）+三视图（role=character-three-view，锁脸），且等上一阶段 done（有 mediaUrl）后才 enqueue 下一阶段。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio。分辨率：图片用 2K，视频默认 720p（清晰度 1080P 才用 1080p，480P/720P 用 720p）；时长默认 10 秒（5/10/15 三档，用户设置优先）。参考图最多 10 张：一个节点的 referenceMedia 里图片超过 10 张服务端会拒绝生成，只挑最关键的 ≤10 张。标了 referenceVideo 的视频节点是用户设的参考视频：连到生成配置/视频节点时计入参考视频槽位，生成时 referenceMedia 必须带上它（role=reference-video，真实 mediaUrl），参考其动作/运镜/节奏生成新视频。不要对 config 节点本身调 enqueueGeneration，要生成就对它的下游目标节点调。`,
           `5.3 等批完成再续下一批：一批排完后轮询 generationStatus（参数 {"canvasId":"${args.canvasId}"}，返回本画布最近 job 的 status/error/resultMediaUrl），exec sleep 20-30 秒查一次，直到这一批全部 done/failed（单批最多等约 25 分钟）；每完成一批发进度「【全自动·生成 x/y】已完成 x 个（分镜图 a/b），正在生成<下一批节点标题>」（x=累计已完成数，a/b=分镜图已完成/总数，没有分镜图就省略括号）。全部批次跑完才进入合成/封面，不要因为超过 4 图/2 视频就停下让用户发「继续」。`,
           `5.4 失败自动重试：某 job failed 先看 error。普通失败（工具抖动、内容被拒）对同一 nodeId 自动重试 1 次（内容被拒就微调 prompt 避开被拒元素再重试）；额度不足/限流/排队等待类：exec sleep 90 秒后重试，最多 3 轮等待续跑。仍不行才暂停：发进度「【全自动·暂停】卡在<节点标题>：<原因>，已完成 x/y，还剩<节点标题+nodeId 清单>」，然后按第 7 步 status=failed 汇报，用户点「继续全自动」会复用已完成节点续跑。`,
           `5.5 合成成片：任务含 ≥2 条视频片段、或用户要成片/整集/拼起来时，建 compose 节点「成片-<主题>」（已有 timeline/合成节点就用它），把片段视频与配音音频连入（applyCanvasOps edges），发进度「【全自动·合成】…」，enqueueGeneration 合成（nodeType=compose，referenceMedia 放片段+配音，带 agentRunId）并轮询等 done；合成失败按 5.4 重试。单条视频任务跳过合成，该视频即成片。`,
@@ -1247,7 +1271,7 @@ function agentTaskMessage(args: {
           `5.8 继续/复用：用户需求以「继续全自动」开头时，先 getCanvas 盘点已有节点：status=done 且有 mediaUrl 的直接复用、绝不重复生成，只补生成 draft/failed/缺失的节点和未完成的合成/封面；汇报写清复用了几个、新生成几个。`,
         ].join("\n")
       : s.mode === "auto"
-        ? `5. 自动模式生成：对新建的媒体节点逐个调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia，canvasId 必须传 "${args.canvasId}"）。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}（分镜图带三视图+场景、镜头视频带分镜图+三视图，url 用真实 mediaUrl；上一阶段没生成好就不要 enqueue 下一阶段，在汇报里说明续跑方式）。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio、脚本 Muse 脚本、文本 Muse 文本。分辨率：图片用 2K（清晰度 1080P 也用 2K），视频用 1080p（清晰度 480P/720P 就用 720p）。单次运行上限：图片最多生成 6 张（资产三视图/场景优先，其次分镜图）、视频最多 2 条（且对应分镜图已生成）、音频最多 1 条；超出的节点只建不生成，在汇报里说明用户可点节点上的「立即生成」，或切「全自动」模式一句话跑完整链。脚本/文本节点内容你已经写好就不用再生成。生成前先 postAgentReply 进度「正在生成：…」。注意 enqueueGeneration 只是排队，后台会自动生成并回填节点，你不用等它完成。不要对 config（生成配置）节点本身调 enqueueGeneration，要生成就对它的下游目标节点调（没有下游就先建一个对应类型节点连在它右侧）。`
+        ? `5. 自动模式生成：对新建的媒体节点逐个调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia，canvasId 必须传 "${args.canvasId}"）。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}（分镜图带三视图+场景、镜头视频带分镜图+三视图，url 用真实 mediaUrl；上一阶段没生成好就不要 enqueue 下一阶段，在汇报里说明续跑方式）。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio、脚本 Muse 脚本、文本 Muse 文本。分辨率：图片用 2K（清晰度 1080P 也用 2K），视频默认 720p（清晰度 1080P 才用 1080p）；时长默认 10 秒（5/10/15 三档）。参考图最多 10 张，超过服务端会拒绝生成。标了 referenceVideo 的视频节点是参考视频，referenceMedia 带上它（role=reference-video）参考动作/运镜/节奏生成。单次运行上限：图片最多生成 6 张（资产三视图/场景优先，其次分镜图）、视频最多 2 条（且对应分镜图已生成）、音频最多 1 条；超出的节点只建不生成，在汇报里说明用户可点节点上的「立即生成」，或切「全自动」模式一句话跑完整链。脚本/文本节点内容你已经写好就不用再生成。生成前先 postAgentReply 进度「正在生成：…」。注意 enqueueGeneration 只是排队，后台会自动生成并回填节点，你不用等它完成。不要对 config（生成配置）节点本身调 enqueueGeneration，要生成就对它的下游目标节点调（没有下游就先建一个对应类型节点连在它右侧）。`
         : `5. 确认模式：不要调用 enqueueGeneration，只建节点和提示词，在汇报里告诉用户检查后点节点「立即生成」。`,
     s.mode === "fullauto"
       ? `6. 全部完成后先发进度「【全自动·完成】生成 x/y，成片与封面已就绪」，再用 postAgentReply 汇报：{"runId":"${args.runId}","kind":"reply","status":"done","content":"<汇报>"}。汇报必须包含可点击定位行（格式严格，每行一个，nodeId 用真实节点 id）：成片节点：<nodeId>「<标题>」；封面节点：<nodeId>「<标题>」（没有成片/封面就省略对应行）。再列建了哪些节点、生成 x/y、分镜图 a/b（有分镜图就必须单列）、失败重试过什么。汇报简洁具体，用中文。`
@@ -1797,6 +1821,17 @@ export const Actions = {
       const referenceMedia = isComposeJob
         ? args.referenceMedia
         : mergeReferenceMedia(canvasData, targetNode, args.content, args.referenceMedia);
+      // 参考图上限 10: the canvas shows x/10 and blocks in the UI;
+      // the server enforces the same cap for every caller (manual,
+      // 生成配置 hub, full-auto Agent) so no path can feed more.
+      if (!isComposeJob) {
+        const refImages = referenceMedia.filter((r) => r.type === "image").length;
+        if (refImages > 10) {
+          throw new Error(
+            `参考图超过上限：已连入 ${refImages} 张，最多 10 张。删掉多余的参考图连线（或 @引用）再生成。`,
+          );
+        }
+      }
       let prompt = args.prompt;
       if (!isComposeJob && targetNode?.studioRole === "storyboard-frame") {
         const threeViews = referenceMedia.filter(
@@ -2992,12 +3027,13 @@ export const Actions = {
             x: z.number().finite(),
             y: z.number().finite(),
             aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
-            duration: z.number().min(1).max(60).default(5),
+            duration: z.number().min(1).max(60).default(10),
             count: z.number().int().min(1).max(8).default(1),
             resolution: z.string().max(20).default("2K"),
             shots: z.array(shotSchema).max(60).default([]),
             groupId: z.string().max(64).nullable().default(null),
             asset: z.boolean().default(false),
+            referenceVideo: z.boolean().default(false),
             review: z.enum(["none", "pending", "confirmed", "discarded"]).default("none"),
             version: z.string().max(10).default(""),
             studioRole: z
@@ -3028,6 +3064,7 @@ export const Actions = {
             shots: z.array(shotSchema).max(60).optional(),
             groupId: z.string().max(64).nullable().optional(),
             asset: z.boolean().optional(),
+            referenceVideo: z.boolean().optional(),
             review: z.enum(["none", "pending", "confirmed", "discarded"]).optional(),
             version: z.string().max(10).optional(),
             studioRole: z
@@ -3106,10 +3143,17 @@ export const Actions = {
           aspect: spec.aspect,
           duration: spec.duration,
           count: spec.count,
-          resolution: spec.resolution,
+          // Video nodes default to 720p (1080p only when asked).
+          resolution:
+            (spec.type === "video" || spec.type === "compose") &&
+            spec.resolution !== "720p" &&
+            spec.resolution !== "1080p"
+              ? "720p"
+              : spec.resolution,
           shots: spec.shots,
           groupId: spec.groupId,
           asset: spec.asset,
+          referenceVideo: spec.referenceVideo,
           review: spec.review,
           version: spec.version,
           studioRole: spec.studioRole,

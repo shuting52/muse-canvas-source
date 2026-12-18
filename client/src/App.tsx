@@ -204,6 +204,72 @@ const GEN_KIND_META: Record<GenKind, { label: string; model: string }> = {
 };
 const GEN_KINDS: GenKind[] = ["image", "text", "video", "audio"];
 
+// 参考图上限： a generation may feed at most 10 reference images.
+// The generator panel and 生成配置 card show x/10, warn in red and
+// block 生成 past the cap; the server enforces the same on enqueue.
+const REF_IMAGE_LIMIT = 10;
+
+// Remembered generation defaults （模型/分辨率/时长记住默认）:
+// whatever the user last picked in the generator panel or on a
+// 生成配置 card becomes the default for new nodes on this device.
+// Video defaults: 720P, 10s (5/10/15s tiers).
+type GenPrefs = {
+  modelByKind: Record<string, string>;
+  videoResolution: "720p" | "1080p";
+  videoDuration: number;
+  imageResolution: string;
+  audioDuration: number;
+};
+const GEN_PREFS_KEY = "muse-canvas-gen-prefs-v1";
+function loadGenPrefs(): GenPrefs {
+  const fallback: GenPrefs = {
+    modelByKind: {},
+    videoResolution: "720p",
+    videoDuration: 10,
+    imageResolution: "2K",
+    audioDuration: 10,
+  };
+  try {
+    const raw = localStorage.getItem(GEN_PREFS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<GenPrefs>;
+    return {
+      modelByKind:
+        parsed.modelByKind && typeof parsed.modelByKind === "object"
+          ? parsed.modelByKind
+          : {},
+      videoResolution: parsed.videoResolution === "1080p" ? "1080p" : "720p",
+      videoDuration: [5, 10, 15].includes(parsed.videoDuration ?? 0)
+        ? (parsed.videoDuration as number)
+        : 10,
+      imageResolution: ["1K", "2K", "4K"].includes(parsed.imageResolution ?? "")
+        ? (parsed.imageResolution as string)
+        : "2K",
+      audioDuration: [5, 10, 15].includes(parsed.audioDuration ?? 0)
+        ? (parsed.audioDuration as number)
+        : 10,
+    };
+  } catch {
+    return fallback;
+  }
+}
+function rememberGenPrefs(patch: Partial<GenPrefs>): void {
+  try {
+    localStorage.setItem(
+      GEN_PREFS_KEY,
+      JSON.stringify({ ...loadGenPrefs(), ...patch }),
+    );
+  } catch {
+    /* storage unavailable: defaults just stay at 720P/10s */
+  }
+}
+function rememberGenModel(kind: string, model: string): void {
+  const prefs = loadGenPrefs();
+  rememberGenPrefs({
+    modelByKind: { ...prefs.modelByKind, [kind]: model },
+  });
+}
+
 const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "compose"];
 const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4"];
 
@@ -240,6 +306,10 @@ const STUDIO_ROLE_LABEL: Record<string, string> = {
 // generation reference. Mirrors the server's referenceRoleOf so the
 // job record, node chips and warnings all agree.
 function referenceRoleOf(node: CanvasNode): string {
+  // 参考视频生视频： explicitly marked video nodes travel as
+  // reference-video references (mirrors the server).
+  if (node.referenceVideo && (node.type === "video" || node.type === "compose"))
+    return "reference-video";
   if (node.studioRole === "storyboard-frame" || /分镜图/.test(node.title))
     return "storyboard-frame";
   if (node.studioRole === "character" || /三视图|四视图|角色卡/.test(node.title))
@@ -258,7 +328,9 @@ function referenceRoleRank(role: string): number {
         ? 2
         : role === "prop"
           ? 3
-          : 4;
+          : role === "reference-video"
+            ? 4
+            : 5;
 }
 
 // 角色卡-林晚 → 林晚；场景-林家老屋 → 林家老屋 (for matching a shot's
@@ -382,6 +454,7 @@ function edgePath(x1: number, y1: number, x2: number, y2: number): string {
 
 
 function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasNode>): CanvasNode {
+  const prefs = loadGenPrefs();
   return {
     id: uid(),
     type,
@@ -394,13 +467,19 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     x,
     y,
     aspect: "16:9",
-    duration: 5,
+    // Remembered defaults: video 10s (5/10/15 tiers), audio ditto.
+    duration: type === "audio" ? prefs.audioDuration : prefs.videoDuration,
     count: 1,
-    resolution: "2K",
+    // Video/compose default 720P; image/config remembered clarity.
+    resolution:
+      type === "video" || type === "compose"
+        ? prefs.videoResolution
+        : prefs.imageResolution,
     groupId: null,
     shots: type === "script" ? [{ id: uid(), no: "1", duration: "4s", shot: "全景", visual: "", dialogue: "" }] : [],
     localOnly: false,
     asset: false,
+    referenceVideo: false,
     generationError: "",
     generationJobId: null,
     generationStartedAt: null,
@@ -409,7 +488,8 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     studioRole: "",
     episode: 0,
     genKind: "image",
-    genModel: "",
+    // Remembered model for this kind ("" = the kind's Muse model).
+    genModel: prefs.modelByKind[type === "config" ? "image" : type] ?? "",
     ...patch,
   };
 }
@@ -491,7 +571,13 @@ function assembleConfigPrompt(
     lines.push("", "【参考素材】");
     for (const parent of mediaParents) {
       const kindLabel =
-        parent.type === "image" ? "参考图" : parent.type === "audio" ? "参考音频" : "参考视频";
+        parent.type === "image"
+          ? "参考图"
+          : parent.type === "audio"
+            ? "参考音频"
+            : parent.referenceVideo
+              ? "参考视频（已设为参考，参考其动作/运镜/节奏生成）"
+              : "参考视频";
       lines.push(
         `- ${kindLabel}「${parent.title}」${parent.mediaUrl && !parent.mediaUrl.startsWith("blob:") ? `（媒体：${parent.mediaUrl}）` : "（还没生成/上传）"}${parent.content.trim() ? `，说明：${parent.content.trim().slice(0, 300)}` : ""}`,
       );
@@ -1833,13 +1919,16 @@ function ConfigCard({
   const modelOptions = ["智能模型", kindMeta.model];
   const modelValue = modelOptions.includes(node.genModel) ? node.genModel : kindMeta.model;
   const imageRes = ["1K", "2K", "4K"].includes(node.resolution) ? node.resolution : "2K";
-  const videoRes = node.resolution === "720p" ? "720p" : "1080p";
+  // Video clarity defaults to 720P; 1080P only when picked.
+  const videoRes = node.resolution === "1080p" ? "1080p" : "720p";
+  const refImagesOver = counts.images > REF_IMAGE_LIMIT;
+  const markedRefVideos = parents.filter((n) => n.referenceVideo).length;
   const resLabel = imageRes === "4K" ? "最高" : imageRes === "2K" ? "高清" : "标准";
   const paramSummary =
     kind === "image"
       ? `${resLabel} · ${node.aspect} · ${node.count}张`
       : kind === "video"
-        ? `${videoRes} · ${node.aspect} · ${node.duration}s`
+        ? `${videoRes.toUpperCase()} · ${node.aspect} · ${node.duration}s`
         : kind === "audio"
           ? `约 ${node.duration}s`
           : "文本生成";
@@ -1847,33 +1936,68 @@ function ConfigCard({
   const cancelled = !generating && genJob?.status === "cancelled";
 
   const switchKind = (next: GenKind) => {
+    // Switching kind applies the remembered defaults for that kind
+    // （模型记住默认、视频 720P/10s 起步） unless this card already
+    // carries a valid value for it.
+    const prefs = loadGenPrefs();
     onPatch(node.id, {
       genKind: next,
-      genModel: "",
+      genModel: prefs.modelByKind[next] ?? "",
       resolution:
         next === "image"
           ? ["1K", "2K", "4K"].includes(node.resolution)
             ? node.resolution
-            : "2K"
+            : prefs.imageResolution
           : next === "video"
-            ? node.resolution === "720p"
-              ? "720p"
-              : "1080p"
+            ? node.resolution === "720p" || node.resolution === "1080p"
+              ? node.resolution
+              : prefs.videoResolution
             : node.resolution,
+      duration:
+        next === "video"
+          ? [5, 10, 15].includes(node.duration)
+            ? node.duration
+            : prefs.videoDuration
+          : next === "audio"
+            ? [5, 10, 15].includes(node.duration)
+              ? node.duration
+              : prefs.audioDuration
+            : node.duration,
     });
   };
 
-  const countChip = (label: string, value: number, icon: ReactNode) => (
-    <div className="rounded-2xl bg-black/35 px-2 py-2 text-center">
-      <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--dim)]">
-        {icon}
-        {label}
+  // 四槽位计数： 提示词 / 参考图 x/10 / 参考视频 / 参考音频.
+  const countChip = (
+    label: string,
+    value: number,
+    icon: ReactNode,
+    opts?: { limit?: number; marked?: number },
+  ) => {
+    const over = opts?.limit !== undefined && value > opts.limit;
+    return (
+      <div
+        className={`rounded-2xl px-2 py-2 text-center ${over ? "bg-rose-500/20 ring-1 ring-rose-400/60" : "bg-black/35"}`}
+        aria-label={opts?.limit ? `${label} ${value}/${opts.limit}` : `${label} ${value}`}
+      >
+        <div className="flex items-center justify-center gap-1 text-[11px] text-[var(--dim)]">
+          {icon}
+          {label}
+        </div>
+        <div
+          className={`mt-0.5 text-base font-semibold ${
+            over ? "text-rose-300" : value > 0 ? "text-fuchsia-200" : "text-[#55555f]"
+          }`}
+        >
+          {opts?.limit ? `${value}/${opts.limit}` : value}
+          {opts?.marked ? (
+            <span className="ml-1 align-middle text-[10px] font-medium text-rose-300">
+              已设参考 {opts.marked}
+            </span>
+          ) : null}
+        </div>
       </div>
-      <div className={`mt-0.5 text-base font-semibold ${value > 0 ? "text-fuchsia-200" : "text-[#55555f]"}`}>
-        {value}
-      </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="flex h-full flex-col px-3.5 pb-3.5 pt-3">
@@ -1900,12 +2024,21 @@ function ConfigCard({
       <div className="min-h-0 flex-1 pt-2.5">
         {view === "main" && (
           <div className="flex h-full flex-col">
-            <div className="grid grid-cols-4 gap-1.5" aria-label="输入汇总">
+            <div className="grid grid-cols-4 gap-1.5" aria-label="输入汇总（四槽位）">
               {countChip("提示词", counts.prompts, <IconText size={12} />)}
-              {countChip("参考图", counts.images, <IconImage size={12} />)}
-              {countChip("参考视频", counts.videos, <IconVideo size={12} />)}
+              {countChip("参考图", counts.images, <IconImage size={12} />, {
+                limit: REF_IMAGE_LIMIT,
+              })}
+              {countChip("参考视频", counts.videos, <IconVideo size={12} />, {
+                marked: markedRefVideos,
+              })}
               {countChip("参考音频", counts.audios, <IconAudio size={12} />)}
             </div>
+            {refImagesOver && (
+              <p role="alert" className="mt-1.5 text-[11px] font-medium leading-snug text-rose-300">
+                参考图 {counts.images}/{REF_IMAGE_LIMIT} 超过上限，删掉多余的参考图连线再开始生成。
+              </p>
+            )}
             <p className="mt-1.5 truncate text-[11px] text-[var(--dim)]" title={parents.map((n) => n.title).join("、")}>
               {parents.length
                 ? `上游：${parents.map((n) => n.title).join("、")}`
@@ -1995,7 +2128,7 @@ function ConfigCard({
             {kind === "video" && (
               <>
                 <Seg label="清晰度" value={videoRes}
-                  options={[{ value: "720p", label: "720p" }, { value: "1080p", label: "1080p" }]}
+                  options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
                   onChange={(v) => onPatch(node.id, { resolution: v })} />
                 <Seg label="时长" value={node.duration}
                   options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
@@ -2074,11 +2207,21 @@ function ConfigCard({
       ) : (
         <button
           type="button"
-          aria-label={`开始生成：${node.title}`}
+          aria-label={
+            refImagesOver
+              ? `参考图超限 ${counts.images}/${REF_IMAGE_LIMIT}，不能开始生成`
+              : `开始生成：${node.title}`
+          }
+          disabled={refImagesOver}
           onClick={() => onGenerate(node)}
-          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-fuchsia-300 text-[15px] font-semibold text-[#2b0a2e] shadow-[0_10px_28px_rgba(232,121,249,0.35)] transition hover:brightness-110 active:scale-[0.98]"
+          className="mt-2 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-fuchsia-300 text-[15px] font-semibold text-[#2b0a2e] shadow-[0_10px_28px_rgba(232,121,249,0.35)] transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-rose-500/30 disabled:text-rose-200 disabled:shadow-none"
         >
-          <IconSparkles size={16} /> {node.status === "failed" ? "重新开始生成" : "开始生成"}
+          <IconSparkles size={16} />{" "}
+          {refImagesOver
+            ? `参考图超限 ${counts.images}/${REF_IMAGE_LIMIT}`
+            : node.status === "failed"
+              ? "重新开始生成"
+              : "开始生成"}
         </button>
       )}
     </div>
@@ -2304,6 +2447,14 @@ function NodeCard({
         )}
         {node.asset && (
           <span className="shrink-0 rounded-full bg-cyan-400/15 px-1.5 py-0.5 text-[10px] text-cyan-300">资产</span>
+        )}
+        {node.referenceVideo && (node.type === "video" || node.type === "compose") && (
+          <span
+            className="shrink-0 rounded-full bg-rose-400/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-200"
+            title="已设为参考视频：连到生成配置/视频节点计入参考视频槽位，生成时参考其动作/运镜/节奏"
+          >
+            参考视频
+          </span>
         )}
         {node.status !== "draft" && (
           <span
@@ -3150,6 +3301,18 @@ function GeneratorPanel({
   const slashCandidates = SLASH_TEMPLATES.filter(
     (t) => !menu?.query || t.name.includes(menu.query) || t.desc.includes(menu.query),
   );
+  // Reference slots feeding this generation: upstream chain + @refs.
+  const refPool = [...upstream, ...allNodes.filter((n) => n.id !== node.id && node.content.includes(`@${n.title}`))]
+    .filter((n, i, arr) => arr.findIndex((m) => m.id === n.id) === i);
+  const refImageCount = refPool.filter((n) => n.type === "image").length;
+  const refVideoCount = refPool.filter(
+    (n) => n.type === "video" || n.type === "compose",
+  ).length;
+  const markedRefVideoCount = refPool.filter((n) => n.referenceVideo).length;
+  const refAudioCount = refPool.filter((n) => n.type === "audio").length;
+  const refImagesOver = node.type !== "compose" && refImageCount > REF_IMAGE_LIMIT;
+  const modelOptions = ["智能模型", meta.model];
+  const modelValue = modelOptions.includes(node.genModel) ? node.genModel : meta.model;
 
   return (
     <section
@@ -3298,13 +3461,47 @@ function GeneratorPanel({
             </div>
           )}
 
+          {(node.type === "image" || node.type === "video" || node.type === "audio") && (
+            <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="参考槽位">
+              <span
+                className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                  refImagesOver
+                    ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60"
+                    : "bg-white/6 text-[#c9c9d1]"
+                }`}
+                aria-label={`参考图 ${refImageCount}/${REF_IMAGE_LIMIT}`}
+              >
+                参考图 {refImageCount}/{REF_IMAGE_LIMIT}
+              </span>
+              <span
+                className="rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]"
+                aria-label={`参考视频 ${refVideoCount} 个${markedRefVideoCount ? `，其中已设为参考 ${markedRefVideoCount} 个` : ""}`}
+              >
+                参考视频 {refVideoCount}
+                {markedRefVideoCount > 0 && (
+                  <span className="ml-1 text-rose-300">已设参考 {markedRefVideoCount}</span>
+                )}
+              </span>
+              <span className="rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]">
+                参考音频 {refAudioCount}
+              </span>
+              {refImagesOver && (
+                <span role="alert" className="text-[11px] font-medium text-rose-300">
+                  参考图超过上限 {REF_IMAGE_LIMIT} 张，删掉多余连线/@引用再生成
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
             <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
               模型
-              <select aria-label="生成模型" value={meta.model}
-                onChange={() => undefined}
+              <select aria-label="生成模型" value={modelValue}
+                onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
                 className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] font-medium text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
-                <option value={meta.model}>{meta.model}</option>
+                {modelOptions.map((model) => (
+                  <option key={model} value={model}>{model}</option>
+                ))}
               </select>
             </label>
             {(node.type === "image" || node.type === "video" || node.type === "compose") && (
@@ -3318,8 +3515,8 @@ function GeneratorPanel({
             )}
             {node.type === "video" && (
               <>
-                <Seg label="分辨率" value={node.resolution === "720p" ? "720p" : "1080p"}
-                  options={[{ value: "720p", label: "720p" }, { value: "1080p", label: "1080p" }]}
+                <Seg label="分辨率" value={node.resolution === "1080p" ? "1080p" : "720p"}
+                  options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
                   onChange={(v) => onPatch(node.id, { resolution: v })} />
                 <Seg label="时长" value={node.duration}
                   options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
@@ -3347,15 +3544,19 @@ function GeneratorPanel({
               </select>
             </label>
             <span className="flex-1" />
-            <button type="button" aria-label={`立即生成：${node.title}`} onClick={() => onGenerate(node)}
-              disabled={node.status === "generating"}
+            <button type="button"
+              aria-label={refImagesOver ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}，不能生成` : `立即生成：${node.title}`}
+              onClick={() => onGenerate(node)}
+              disabled={node.status === "generating" || refImagesOver}
               className="flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-base font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60 sm:min-h-11 sm:flex-none sm:text-[15px]">
               {node.status === "generating" ? (
                 <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
               ) : (
                 <IconSparkles size={17} />
               )}
-              {node.status === "generating"
+              {refImagesOver
+                ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}`
+                : node.status === "generating"
                 ? node.studioRole === "timeline" || node.type === "compose"
                   ? "合成中…"
                   : "生成中…"
@@ -3546,7 +3747,7 @@ function sanitizeImport(raw: unknown): {
       x: typeof n.x === "number" && Number.isFinite(n.x) ? n.x : 0,
       y: typeof n.y === "number" && Number.isFinite(n.y) ? n.y : 0,
       aspect: ASPECTS.includes(n.aspect as Aspect) ? (n.aspect as Aspect) : "16:9",
-      duration: typeof n.duration === "number" ? clamp(n.duration, 1, 60) : 5,
+      duration: typeof n.duration === "number" ? clamp(n.duration, 1, 60) : 10,
       count: typeof n.count === "number" ? clamp(Math.round(n.count), 1, 8) : 1,
       resolution: typeof n.resolution === "string" ? n.resolution.slice(0, 20) : "2K",
       groupId: typeof n.groupId === "string" ? n.groupId.slice(0, 64) : null,
@@ -3562,6 +3763,7 @@ function sanitizeImport(raw: unknown): {
         : base.shots,
       localOnly: n.localOnly === true,
       asset: n.asset === true,
+      referenceVideo: n.referenceVideo === true,
       generationError:
         n.status === "pending" || n.status === "generating"
           ? "导入的节点生成状态已重置，点「重试」重新生成。"
@@ -3691,6 +3893,9 @@ function CanvasWorkspace({
   const [libraryType, setLibraryType] = useState<"all" | NodeType>("all");
   const [libraryChecked, setLibraryChecked] = useState<string[]>([]);
   const [libraryLimit, setLibraryLimit] = useState(60);
+  // 资产库 (top entry + left rail): search + media-type filter.
+  const [assetQuery, setAssetQuery] = useState("");
+  const [assetType, setAssetType] = useState<"all" | "image" | "video" | "audio">("all");
   const [generatorCollapsed, setGeneratorCollapsed] = useState(false);
   const [genJobs, setGenJobs] = useState<GenJob[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -3853,6 +4058,26 @@ function CanvasWorkspace({
       );
     },
     [openAgent, showToast],
+  );
+
+  // 设为参考视频 toggle (toolbar button + right-click menu): the
+  // badge shows on the node, wired-in slots count it as 参考视频，
+  // and generation receives it as role=reference-video.
+  const toggleReferenceVideo = useCallback(
+    (node: CanvasNode) => {
+      const next = !node.referenceVideo;
+      dirtyRef.current = true;
+      setSaveState((prev) => (prev === "saving" ? prev : "dirty"));
+      setNodes((list) =>
+        list.map((n) => (n.id === node.id ? { ...n, referenceVideo: next } : n)),
+      );
+      showToast(
+        next
+          ? `「${node.title}」已设为参考视频，连到生成配置/视频节点就会按参考视频生成`
+          : `「${node.title}」已取消参考视频标记`,
+      );
+    },
+    [showToast],
   );
 
   const markDirty = useCallback(() => {
@@ -4384,6 +4609,29 @@ function CanvasWorkspace({
 
   const patchNode = useCallback(
     (id: string, patch: Partial<CanvasNode>) => {
+      // 模型/分辨率/时长记住默认： any param pick in the generator
+      // panel or on a 生成配置 card becomes the new-node default.
+      const node = stateRef.current.nodes.find((n) => n.id === id);
+      if (node) {
+        const kind = node.type === "config" ? (patch.genKind ?? node.genKind) : node.type;
+        if (patch.genModel) rememberGenModel(kind, patch.genModel);
+        if (patch.resolution === "720p" || patch.resolution === "1080p") {
+          if (kind === "video" || node.type === "compose")
+            rememberGenPrefs({ videoResolution: patch.resolution });
+        } else if (
+          patch.resolution &&
+          ["1K", "2K", "4K"].includes(patch.resolution) &&
+          kind === "image"
+        ) {
+          rememberGenPrefs({ imageResolution: patch.resolution });
+        }
+        if (patch.duration && [5, 10, 15].includes(patch.duration)) {
+          if (kind === "video" || node.type === "compose")
+            rememberGenPrefs({ videoDuration: patch.duration });
+          else if (kind === "audio")
+            rememberGenPrefs({ audioDuration: patch.duration });
+        }
+      }
       markDirty();
       setNodes((list) => list.map((n) => (n.id === id ? { ...n, ...patch } : n)));
     },
@@ -4487,6 +4735,37 @@ function CanvasWorkspace({
       showToast("已复制节点");
     },
     [addNodes, showToast],
+  );
+
+  // 资产库「加入画布」: drop a copy of the asset at the viewport
+  // center (same media, reference-video mark kept) so it can be
+  // wired into a 生成配置 / video node right away.
+  const insertAssetToCanvas = useCallback(
+    (source: CanvasNode) => {
+      const center = viewCenterWorld();
+      const cascade = (stateRef.current.nodes.length % 5) * 28;
+      const copy: CanvasNode = {
+        ...source,
+        id: uid(),
+        title: source.title.endsWith("副本") ? source.title : `${source.title} 副本`,
+        x: center.x - nodeW(source) / 2 + cascade,
+        y: center.y - nodeHeight(source) / 2 + cascade,
+        groupId: null,
+        status: source.mediaUrl ? "done" : "draft",
+        generationError: "",
+        generationJobId: null,
+        generationStartedAt: null,
+        shots: source.shots.map((shot) => ({ ...shot, id: uid() })),
+      };
+      addNodes([copy], []);
+      if (stateRef.current.size.w <= 768) setRailPanel(null);
+      showToast(
+        copy.referenceVideo
+          ? `已把参考视频「${source.title}」加入画布，连到生成配置/视频节点即可参考生成`
+          : `已把「${source.title}」加入画布`,
+      );
+    },
+    [addNodes, showToast, viewCenterWorld],
   );
 
   /* ---------- 一键整理画布 (workstation layout, instant local) ---------- */
@@ -4872,18 +5151,21 @@ function CanvasWorkspace({
       );
       const resolution =
         node.type === "video" || node.type === "compose"
-          ? node.resolution === "720p"
-            ? "720p"
-            : "1080p"
+          ? node.resolution === "1080p"
+            ? "1080p"
+            : "720p"
           : node.resolution;
+      const model = ["智能模型", meta.model].includes(node.genModel)
+        ? node.genModel
+        : meta.model;
       const params = {
-        model: meta.model,
+        model,
         aspect: node.aspect,
         resolution,
         duration: node.duration,
         count: node.count,
       };
-      const paramLine: string[] = [`模型：${meta.model}`];
+      const paramLine: string[] = [`模型：${model}`];
       if (node.type === "image" || node.type === "video" || node.type === "compose")
         paramLine.push(`画幅：${node.aspect}`, `数量：${node.count}`);
       if (node.type === "image") paramLine.push(`分辨率：${resolution}`);
@@ -4995,6 +5277,16 @@ function CanvasWorkspace({
         );
         if (refTitles) lines.push(`参考来源：${refTitles}`);
       }
+      const refVideoTitles = referenceMedia
+        .filter((r) => r.role === "reference-video")
+        .map((r) => r.title)
+        .join("、");
+      if (refVideoTitles) {
+        lines.push(
+          ``,
+          `参考视频锁定：参考媒体里的「${refVideoTitles}」是用户设定的参考视频（role=reference-video，带真实媒体链接）。生成时必须下载它并抽关键帧真实传入，参考其动作、运镜、节奏与风格生成新视频；主体与场景按提示词，不要逐帧复制原视频。`,
+        );
+      }
       return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
     },
     [upstreamOf],
@@ -5023,6 +5315,13 @@ function CanvasWorkspace({
         .map((e) => byId.get(e.to))
         .filter((n): n is CanvasNode => Boolean(n));
       const { prompt: assembled, referenceNodes } = assembleConfigPrompt(config, parents, s.nodes);
+      const refImageCount = referenceNodes.filter((n) => n.type === "image").length;
+      if (refImageCount > REF_IMAGE_LIMIT) {
+        showToast(
+          `参考图 ${refImageCount}/${REF_IMAGE_LIMIT} 超过上限，删掉多余的参考图连线/@引用再开始生成`,
+        );
+        return false;
+      }
       if (!assembled) {
         showToast("先把上游文本/参考节点连进来，或写一句补充提示词，再开始生成");
         return false;
@@ -5041,9 +5340,9 @@ function CanvasWorkspace({
             ? config.resolution
             : "2K"
           : kind === "video"
-            ? config.resolution === "720p"
-              ? "720p"
-              : "1080p"
+            ? config.resolution === "1080p"
+              ? "1080p"
+              : "720p"
             : config.resolution;
       const model = ["智能模型", kindMeta.model].includes(config.genModel)
         ? config.genModel
@@ -5202,6 +5501,19 @@ function CanvasWorkspace({
           .map((e) => byId.get(e.from))
           .filter((n): n is CanvasNode => Boolean(n));
         const pool = [...extraRefs, ...parents, ...s.nodes.filter((n) => current.content.includes(`@${n.title}`))];
+        if (current.type !== "compose" && current.studioRole !== "timeline") {
+          // Count the same pool generation will feed: whole upstream
+          // chain + @refs + extras (panel shows this as x/10).
+          const refImageCount = [...extraRefs, ...upstreamOf(current.id), ...s.nodes.filter((n) => current.content.includes(`@${n.title}`))]
+            .filter((n, i, arr) => arr.findIndex((m) => m.id === n.id) === i)
+            .filter((n) => n.type === "image").length;
+          if (refImageCount > REF_IMAGE_LIMIT) {
+            showToast(
+              `参考图 ${refImageCount}/${REF_IMAGE_LIMIT} 超过上限，删掉多余的参考图连线/@引用再生成`,
+            );
+            return false;
+          }
+        }
         if (current.studioRole === "shot-video") {
           const frame = pool.find((n) => referenceRoleOf(n) === "storyboard-frame");
           if (!frame) {
@@ -5270,7 +5582,7 @@ function CanvasWorkspace({
         return false;
       }
     },
-    [buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast],
+    [buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast, upstreamOf],
   );
 
   const batchGenerate = useCallback(
@@ -7006,6 +7318,14 @@ function CanvasWorkspace({
         return;
       }
       if (editing) return;
+      // 按 a 键唤出 Agent 全自动 (input/textarea/select focus above
+      // already returned, so typing "a" in a prompt never triggers).
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        openAgent({ focus: true, fullAuto: true });
+        showToast("Agent 全自动已打开，说一句话开始创作");
+        return;
+      }
       const s = stateRef.current;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -7041,7 +7361,7 @@ function CanvasWorkspace({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [closeMenus, deleteNodes, duplicateNodes, groupSelected, markDirty, showToast, ungroup]);
+  }, [closeMenus, deleteNodes, duplicateNodes, groupSelected, markDirty, openAgent, showToast, ungroup]);
 
   /* ---------- derived ---------- */
 
@@ -7056,7 +7376,27 @@ function CanvasWorkspace({
     if (!q) return [];
     return nodes.filter((n) => n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q)).slice(0, 8);
   }, [nodes, searchQuery]);
-  const assetNodes = useMemo(() => nodes.filter((n) => n.asset || (n.mediaUrl && !n.mediaUrl.startsWith("blob:"))), [nodes]);
+  // 资产库 collects every image/video/audio node with real media
+  // (plus anything explicitly marked 资产）, searchable/filterable.
+  const assetNodes = useMemo(
+    () =>
+      nodes.filter(
+        (n) =>
+          (n.type === "image" || n.type === "video" || n.type === "compose" || n.type === "audio") &&
+          (n.asset || (n.mediaUrl && !n.mediaUrl.startsWith("blob:"))),
+      ),
+    [nodes],
+  );
+  const filteredAssets = useMemo(() => {
+    const q = assetQuery.trim().toLowerCase();
+    return assetNodes.filter((n) => {
+      const kind = n.type === "compose" ? "video" : n.type;
+      return (
+        (assetType === "all" || kind === assetType) &&
+        (!q || n.title.toLowerCase().includes(q) || n.content.toLowerCase().includes(q))
+      );
+    });
+  }, [assetNodes, assetQuery, assetType]);
 
   const libraryNodes = useMemo(() => {
     const q = libraryQuery.trim().toLowerCase();
@@ -7409,6 +7749,22 @@ function CanvasWorkspace({
             onClick={() => addToPublish(node.id)}
           >
             <IconFilm size={14} /> 加入待发布
+          </button>
+        )}
+        {(node.type === "video" || node.type === "compose") && !multi && (
+          <button
+            type="button"
+            aria-label={node.referenceVideo ? `取消参考视频：${node.title}` : `设为参考视频：${node.title}`}
+            aria-pressed={node.referenceVideo}
+            title="设为参考视频：连到生成配置/视频节点计入参考视频槽位，生成时参考其动作/运镜/节奏"
+            className={`flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition ${
+              node.referenceVideo
+                ? "bg-rose-400 text-black hover:brightness-110"
+                : "bg-rose-400/15 text-rose-200 hover:bg-rose-400/25"
+            }`}
+            onClick={() => toggleReferenceVideo(node)}
+          >
+            <IconVideo size={14} /> {node.referenceVideo ? "参考视频✓" : "设为参考视频"}
           </button>
         )}
         {node.mediaUrl && !multi && (
@@ -8038,7 +8394,7 @@ function CanvasWorkspace({
                 {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
               </button>
               <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-                双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单 · 拖文件进画布建节点 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
+                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 顶部资产库收集图片/视频/音频 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
               </p>
             </div>
           )}
@@ -8059,7 +8415,7 @@ function CanvasWorkspace({
           {railBtn("从角色开始", <IconCharacter size={18} />, startFromCharacter)}
           {railBtn("技能", <IconWand size={18} />, () => openAgent({ openSkills: true }), agentOpen)}
           {railPanelBtn("library", "节点库", <IconListManage size={18} />)}
-          {railPanelBtn("assets", "资产", <IconAsset size={18} />)}
+          {railPanelBtn("assets", "资产库", <IconAsset size={18} />)}
           {railPanelBtn("workflow", "工作流", <IconWorkflow size={18} />)}
           <span className="mx-2 my-1 h-px bg-white/8" />
           {railPanelBtn("files", "文件夹", <IconFolder size={18} />)}
@@ -8072,9 +8428,11 @@ function CanvasWorkspace({
 
         {/* ---- rail flyout panel ---- */}
         {railPanel && (
-          <aside aria-label={railPanel === "library" ? "节点库面板" : `${railPanel} 面板`}
+          <aside aria-label={railPanel === "library" ? "节点库面板" : railPanel === "assets" ? "资产库面板" : `${railPanel} 面板`}
             className={`glass-strong glass-pop absolute left-[62px] top-1/2 z-30 max-h-[82dvh] -translate-y-1/2 overflow-y-auto rounded-[28px] p-2 sm:left-[70px] ${
-              railPanel === "library" ? "w-[min(348px,calc(100vw-76px))]" : "w-60 max-w-[calc(100vw-76px)]"
+              railPanel === "library" || railPanel === "assets"
+                ? "w-[min(348px,calc(100vw-76px))]"
+                : "w-60 max-w-[calc(100vw-76px)]"
             }`}>
             {railPanel === "library" && (
               <>
@@ -8325,31 +8683,133 @@ function CanvasWorkspace({
             )}
             {railPanel === "assets" && (
               <>
-                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">资产（有媒体的节点与标记资产）</p>
+                <div className="flex items-center gap-2 px-2.5 pb-1 pt-1.5">
+                  <p className="flex-1 text-sm font-semibold">
+                    资产库 {assetNodes.length}
+                    <span className="ml-2 text-[11px] font-normal text-[var(--dim)]">
+                      图片/视频/音频 · 点卡片定位
+                    </span>
+                  </p>
+                  <button type="button" aria-label="关闭资产库" onClick={() => setRailPanel(null)}
+                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
+                    <IconX size={15} />
+                  </button>
+                </div>
+                <div className="relative px-1.5 pb-2">
+                  <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-[calc(50%+4px)] text-[var(--dim)]">
+                    <IconSearch size={14} />
+                  </span>
+                  <input
+                    aria-label="搜索资产"
+                    value={assetQuery}
+                    placeholder="搜索资产（按名称 / 提示词）"
+                    onChange={(e) => setAssetQuery(e.target.value)}
+                    className="w-full rounded-full border border-white/10 bg-black/40 py-2 pl-8 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1 px-1.5 pb-2" role="group" aria-label="资产类型筛选">
+                  {(
+                    [
+                      { value: "all", label: "全部" },
+                      { value: "image", label: "图片" },
+                      { value: "video", label: "视频" },
+                      { value: "audio", label: "音频" },
+                    ] as Array<{ value: "all" | "image" | "video" | "audio"; label: string }>
+                  ).map((item) => {
+                    const count =
+                      item.value === "all"
+                        ? assetNodes.length
+                        : assetNodes.filter(
+                            (n) => (n.type === "compose" ? "video" : n.type) === item.value,
+                          ).length;
+                    const active = assetType === item.value;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        aria-label={`筛选${item.label}资产`}
+                        aria-pressed={active}
+                        onClick={() => setAssetType(item.value)}
+                        className={`rounded-full px-2.5 py-1.5 text-xs transition ${
+                          active ? "bg-white font-semibold text-black" : "bg-white/5 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        {item.label} {count}
+                      </button>
+                    );
+                  })}
+                </div>
                 {assetNodes.length === 0 ? (
-                  <p className="px-2.5 py-2 text-sm leading-relaxed text-[var(--dim)]">还没有资产。生成或上传媒体后会出现在这里；右键节点可「创建资产」。</p>
+                  <p className="px-2.5 py-3 text-sm leading-relaxed text-[var(--dim)]">
+                    还没有资产。生成或上传图片/视频/音频后会自动收集到这里；右键节点也可「创建资产」。
+                  </p>
+                ) : filteredAssets.length === 0 ? (
+                  <p className="px-2.5 py-3 text-sm leading-relaxed text-[var(--dim)]">
+                    没有匹配的资产，换个关键词或类型看看。
+                  </p>
                 ) : (
-                  assetNodes.map((node) => (
-                    <button key={node.id} type="button" aria-label={`定位资产 ${node.title}`}
-                      onClick={() => {
-                        locateNode(node);
-                        setRailPanel(null);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
-                      {node.type === "image" && node.mediaUrl ? (
-                        <img src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
-                      ) : (
-                        <span className="grid h-9 w-12 shrink-0 place-items-center rounded-md bg-white/5" style={{ color: TYPE_META[node.type].color }}>
-                          {(() => {
-                            const Icon = TYPE_META[node.type].icon;
-                            return <Icon size={16} />;
-                          })()}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{node.title}</span>
-                      <span className="shrink-0 text-[11px] text-[var(--dim)]">{TYPE_META[node.type].label}</span>
-                    </button>
-                  ))
+                  <div className="grid grid-cols-2 gap-2 px-1.5 pb-1.5">
+                    {filteredAssets.slice(0, 80).map((node) => {
+                      const meta = TYPE_META[node.type];
+                      const Icon = meta.icon;
+                      const thumb =
+                        node.type === "image"
+                          ? node.thumbUrl || node.mediaUrl
+                          : node.type === "video" || node.type === "compose"
+                            ? node.posterUrl
+                            : "";
+                      return (
+                        <div key={node.id} className="overflow-hidden rounded-2xl border border-white/8 bg-black/30">
+                          <button
+                            type="button"
+                            aria-label={`定位资产 ${node.title}`}
+                            onClick={() => {
+                              locateNode(node);
+                              if (size.w <= 768) setRailPanel(null);
+                            }}
+                            className="block w-full text-left"
+                          >
+                            <span className="relative block aspect-[4/3] w-full overflow-hidden bg-white/4">
+                              {thumb && !thumb.startsWith("blob:") ? (
+                                <img src={thumb} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" />
+                              ) : (
+                                <span className="flex h-full items-center justify-center" style={{ color: meta.color }}>
+                                  <Icon size={26} />
+                                </span>
+                              )}
+                              <span
+                                className="absolute left-1.5 top-1.5 rounded-full px-1.5 py-px text-[10px] font-medium text-black"
+                                style={{ background: meta.color }}
+                              >
+                                {meta.label}
+                              </span>
+                              {node.referenceVideo && (
+                                <span className="absolute bottom-1.5 left-1.5 rounded-full bg-rose-400 px-1.5 py-px text-[10px] font-semibold text-black">
+                                  参考视频
+                                </span>
+                              )}
+                            </span>
+                            <span className="block truncate px-2 py-1.5 text-xs">{node.title}</span>
+                          </button>
+                          <div className="px-2 pb-2">
+                            <button
+                              type="button"
+                              aria-label={`把资产 ${node.title} 加入画布`}
+                              onClick={() => insertAssetToCanvas(node)}
+                              className="flex w-full items-center justify-center gap-1 rounded-full bg-cyan-300 px-3 py-1.5 text-xs font-semibold text-[#04121d] transition hover:brightness-110 active:scale-[0.98]"
+                            >
+                              <IconPlus size={13} /> 加入画布
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {filteredAssets.length > 80 && (
+                  <p className="px-2.5 pb-2 text-[11px] text-[var(--dim)]">
+                    只显示前 80 个，用搜索缩小范围（共 {filteredAssets.length} 个）。
+                  </p>
                 )}
               </>
             )}
@@ -8666,8 +9126,19 @@ function CanvasWorkspace({
                   onClick={() => {
                     patchNode(contextNode.id, { asset: !contextNode.asset });
                     setContextMenu(null);
-                    showToast(contextNode.asset ? "已取消资产标记" : "已加入资产，在左侧资产栏查看");
+                    showToast(contextNode.asset ? "已取消资产标记" : "已加入资产库，在顶部资产库查看");
                   }} />
+                {(contextNode.type === "video" || contextNode.type === "compose") && (
+                  <MenuItem
+                    icon={<IconVideo size={15} />}
+                    label={contextNode.referenceVideo ? "取消参考视频" : "设为参考视频"}
+                    hint="连下游计参考槽位"
+                    onClick={() => {
+                      toggleReferenceVideo(contextNode);
+                      setContextMenu(null);
+                    }}
+                  />
+                )}
                 {contextNode.mediaUrl && (
                   <a role="menuitem" aria-label="下载媒体" href={contextNode.mediaUrl} download target="_blank" rel="noreferrer"
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-white/5"
@@ -8742,6 +9213,25 @@ function CanvasWorkspace({
               </button>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2" role="toolbar" aria-label="画布工具">
+              <button type="button"
+                aria-label={`打开资产库（${assetNodes.length} 个资产）`}
+                aria-pressed={railPanel === "assets"}
+                title="资产库：画布上的图片/视频/音频都在这，搜索、定位、加入画布"
+                onClick={() => {
+                  setRailPanel((cur) => (cur === "assets" ? null : "assets"));
+                  setProjectMenu(false);
+                }}
+                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
+                  railPanel === "assets" ? "text-cyan-100" : "text-[var(--text)]"
+                }`}>
+                <span className="text-cyan-300">
+                  <IconAsset size={16} />
+                </span>
+                资产库
+                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-cyan-100">
+                  {assetNodes.length}
+                </span>
+              </button>
               <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布（只动位置，可撤销）"
                 onClick={autoLayout}
                 className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 py-2 pl-3 pr-3.5 text-sm font-semibold text-[#04121d] shadow-[0_10px_28px_rgba(34,211,238,0.35)] transition hover:brightness-110 active:scale-[0.98]">
