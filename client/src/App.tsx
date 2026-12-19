@@ -4672,6 +4672,9 @@ export function CanvasWorkspace({
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
   // 顶栏整理：次要功能收进「更多」菜单，主栏只留一行。
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  // 顶栏中间「工具」收纳下拉：电商工坊等 6 个快捷入口统一收在这里，
+  // 不再单独一排占画布（2026-12-19 用户指红框位置）。
+  const [quickToolsOpen, setQuickToolsOpen] = useState(false);
   const permissionRef = useRef<PermissionLevel>(permission);
   permissionRef.current = permission;
   // One shared confirmation dialog for the permission gates.
@@ -10681,22 +10684,24 @@ export function CanvasWorkspace({
             type="button"
             aria-label="返回主页"
             title="保存当前画布并返回主页"
-            onClick={() => void handleBackHome()}
-            className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full py-2 pl-2.5 pr-2.5 text-sm font-semibold text-cyan-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5"
+            onClick={() => { setQuickToolsOpen(false); void handleBackHome(); }}
+            className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full py-2 pl-2.5 pr-2.5 text-sm font-semibold text-cyan-100 transition hover:brightness-125 active:scale-[0.98] lg:pl-3 lg:pr-3.5"
           >
             <IconArrowLeft size={17} />
-            <span className="max-md:hidden">返回主页</span>
+            <span className="max-lg:hidden">返回主页</span>
           </button>
           <div className="relative">
           <button type="button" aria-label="项目菜单" aria-expanded={projectMenu}
             onClick={() => {
               setProjectMenu((cur) => !cur);
               setRailPanel(null);
+              setQuickToolsOpen(false);
+              setMoreMenuOpen(false);
             }}
-            className="glass flex max-w-[15vw] items-center gap-1 rounded-full py-2 pl-2 pr-1.5 transition hover:brightness-125 max-md:min-h-11 sm:max-w-[24vw] sm:pl-3.5 sm:pr-2.5">
+            className="glass flex max-w-[15vw] items-center gap-1 rounded-full py-2 pl-2 pr-1.5 transition hover:brightness-125 max-lg:min-h-11 sm:max-w-[20vw] lg:max-w-[24vw] lg:pl-3.5 lg:pr-2.5">
             <span className="truncate text-xs font-semibold sm:text-sm">{title}</span>
-            <span className="h-2 w-2 shrink-0 rounded-full max-md:hidden" style={{ background: saveDot }} title={saveLabel} />
-            <span className="shrink-0 text-[var(--dim)] max-md:hidden">
+            <span className="h-2 w-2 shrink-0 rounded-full max-lg:hidden" style={{ background: saveDot }} title={saveLabel} />
+            <span className="shrink-0 text-[var(--dim)] max-lg:hidden">
               <IconMenu size={15} />
             </span>
           </button>
@@ -11610,34 +11615,54 @@ export function CanvasWorkspace({
           </div>
         )}
 
-        {/* ---- top-center quick entries: moved from the bottom
-            (2026-12-19 user asked to see them on top). Centered
-            in the blank area directly under the one-row top bar:
-            squeezing all six into the top row itself would overlap
-            the right-hand buttons / force tiny abbreviated labels
-            at 1280-1440px (probe-verified), so the top bar stays
-            one row and this pill sits centered beneath it, all six
-            fully visible on desktop. Below lg it spans the width
-            clear of the left rail and scrolls horizontally on
-            phones. The bottom no longer carries these tools. ---- */}
+        {/* ---- top-center 「工具」收纳下拉 (2026-12-19): the six
+            quick entries （电商工坊/对标反推/故事脚本生成/角色三视图/
+            首帧图生视频/批量生成视频） live in one dropdown button in
+            the middle of the top bar, unified management, instead of
+            a separate pill row eating canvas. Top bar stays one row:
+            below lg the side groups compact (icon/short labels) so
+            the center button never overlaps or overflows; under
+            620px there is physically no room for a center button
+            beside the side groups (probe-verified overlap at
+            390px), so the same six entries fold into the 「更多」
+            menu's 快捷工具 section instead. ---- */}
         {!agentOpen && !studioOpen && !dragActive && (
-          <div className="glass no-scrollbar absolute left-[68px] right-2 top-safe-offset-16 z-20 flex flex-nowrap items-center justify-start gap-0.5 overflow-x-auto rounded-full p-1 lg:left-1/2 lg:right-auto lg:w-auto lg:max-w-[calc(100vw-160px)] lg:-translate-x-1/2 lg:justify-center"
-            role="toolbar" aria-label="快捷入口">
-            {[
-              { label: "电商工坊", icon: <IconCart size={15} />, action: () => setPowerToolsKind("commerce") },
-              { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
-              { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
-              { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
-              { label: "首帧图生视频", icon: <IconFilm size={15} />, action: quickFirstFrame },
-              { label: "批量生成视频", icon: <IconVideo size={15} />, action: batchVideos },
-            ].map((item) => (
-              <button key={item.label} type="button" aria-label={item.label} title={item.label} onClick={item.action}
-                className="flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
-                <span className="text-cyan-300">{item.icon}</span>
-                {item.label}
+          <>
+            {quickToolsOpen && (
+              <button type="button" aria-label="关闭工具菜单" onClick={() => setQuickToolsOpen(false)}
+                className="fixed inset-0 z-20 cursor-default bg-transparent" />
+            )}
+            <div className="absolute left-1/2 top-safe-offset-3 z-30 -translate-x-1/2 max-[619px]:hidden">
+              <button type="button" aria-label="打开工具菜单" aria-expanded={quickToolsOpen} aria-haspopup="menu"
+                title="工具：电商工坊 / 对标反推 / 故事脚本生成 / 角色三视图 / 首帧图生视频 / 批量生成视频"
+                onClick={() => { setQuickToolsOpen((cur) => !cur); setMoreMenuOpen(false); setProjectMenu(false); }}
+                className={`glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-2.5 pr-2 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] lg:gap-1.5 lg:pl-3.5 lg:pr-3 lg:text-sm ${quickToolsOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
+                <span className="text-amber-300 max-lg:hidden"><IconBolt size={16} /></span>
+                工具
+                <span className="text-[var(--dim)]">{quickToolsOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}</span>
               </button>
-            ))}
-          </div>
+              {quickToolsOpen && (
+                <div className="glass-strong glass-pop absolute left-1/2 top-full z-40 mt-2 grid w-[min(360px,calc(100vw-1rem))] -translate-x-1/2 grid-cols-2 gap-1 rounded-[24px] p-2"
+                  role="menu" aria-label="工具菜单">
+                  {[
+                    { label: "电商工坊", icon: <IconCart size={16} />, action: () => setPowerToolsKind("commerce") },
+                    { label: "对标反推", icon: <IconTarget size={16} />, action: () => setPowerToolsKind("benchmark") },
+                    { label: "故事脚本生成", icon: <IconClapper size={16} />, action: quickStory },
+                    { label: "角色三视图", icon: <IconCharacter size={16} />, action: quickCharacter },
+                    { label: "首帧图生视频", icon: <IconFilm size={16} />, action: quickFirstFrame },
+                    { label: "批量生成视频", icon: <IconVideo size={16} />, action: batchVideos },
+                  ].map((item) => (
+                    <button key={item.label} type="button" role="menuitem" aria-label={item.label} title={item.label}
+                      onClick={() => { setQuickToolsOpen(false); item.action(); }}
+                      className="flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl px-3 py-2 text-left text-sm text-[#d8d8de] transition hover:bg-white/8 hover:text-white">
+                      <span className="shrink-0 text-cyan-300">{item.icon}</span>
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
         )}
 
         {/* ---- top bar: one row only. 主栏 = 短剧/Agent/Skill/待发布/更多；
@@ -11650,34 +11675,34 @@ export function CanvasWorkspace({
             )}
             <div className="absolute right-2 top-safe-offset-3 z-30 flex max-w-[calc(100vw-16px)] items-center justify-end gap-1.5 sm:right-3 sm:gap-2">
               <button type="button" aria-label="打开短剧工作室" title="短剧工作室：剧本→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线"
-                onClick={() => { setMoreMenuOpen(false); openStudio(); }}
-                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
-                <span className="text-rose-300 max-md:hidden"><IconClapper size={17} /></span>
+                onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); openStudio(); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] lg:gap-2 lg:pl-3 lg:pr-3.5 lg:text-sm">
+                <span className="text-rose-300 max-lg:hidden"><IconClapper size={17} /></span>
                 短剧<span className="max-lg:hidden">工作室</span>
               </button>
               <button type="button" aria-label="打开 Agent 创作面板" title="和 Agent 一起创作：技能、@主体、自动建节点生成"
-                onClick={() => { setMoreMenuOpen(false); openAgent({ focus: true }); }}
-                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-cyan-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
-                <span className="relative text-cyan-300 max-md:hidden">
+                onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); openAgent({ focus: true }); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-cyan-100 transition hover:brightness-125 active:scale-[0.98] lg:gap-2 lg:pl-3 lg:pr-3.5 lg:text-sm">
+                <span className="relative text-cyan-300 max-lg:hidden">
                   <IconBot size={17} />
                   {agentActive && <span className="status-blink absolute -right-1 -top-1 h-2 w-2 rounded-full bg-cyan-300" />}
                 </span>
                 Agent
-                {agentActive && <span className="text-xs text-cyan-300 max-md:hidden">运行中…</span>}
+                {agentActive && <span className="text-xs text-cyan-300 max-lg:hidden">运行中…</span>}
               </button>
               <button type="button" aria-label="打开 Skill 中心" title="Skill 中心：内置技能（含舞蹈复刻）+ 自定义技能，查看步骤、一键运行、导入 Skill"
-                onClick={() => { setMoreMenuOpen(false); setSkillCenterOpen(true); }}
-                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-violet-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
-                <span className="text-violet-300 max-md:hidden"><IconWand size={17} /></span>
+                onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setSkillCenterOpen(true); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-violet-100 transition hover:brightness-125 active:scale-[0.98] lg:gap-2 lg:pl-3 lg:pr-3.5 lg:text-sm">
+                <span className="text-violet-300 max-lg:hidden"><IconWand size={17} /></span>
                 Skill
               </button>
               <button type="button"
                 aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
                 title="待发布：选平台、生成文案、全自动发布到抖音/快手/小红书/视频号/微博"
-                onClick={() => { setMoreMenuOpen(false); setPublishOpen(true); }}
-                className="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-400 py-2 pl-1.5 pr-1.5 text-xs font-semibold text-black shadow-[0_10px_28px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98] sm:gap-1.5 sm:pl-3 sm:pr-3.5 sm:text-sm">
-                <span className="max-md:hidden"><IconFilm size={16} /></span>
-                待发布
+                onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setPublishOpen(true); }}
+                className="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-400 py-2 pl-1.5 pr-1.5 text-xs font-semibold text-black shadow-[0_10px_28px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98] lg:gap-1.5 lg:pl-3 lg:pr-3.5 lg:text-sm">
+                <span><IconFilm size={16} /></span>
+                <span className="max-lg:hidden">待发布</span>
                 <span className="rounded-full bg-black px-1.5 py-0.5 text-[11px] font-bold leading-none text-rose-200">
                   {publishQueue.filter((it) => it.status !== "published").length}
                 </span>
@@ -11685,14 +11710,35 @@ export function CanvasWorkspace({
               <div className="relative shrink-0">
                 <button type="button" aria-label="更多功能菜单" aria-expanded={moreMenuOpen}
                   title="更多：工具 / 模式"
-                  onClick={() => setMoreMenuOpen((cur) => !cur)}
-                  className={`glass flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] sm:gap-1.5 sm:pl-3 sm:pr-3.5 sm:text-sm ${moreMenuOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
+                  onClick={() => { setMoreMenuOpen((cur) => !cur); setQuickToolsOpen(false); setProjectMenu(false); }}
+                  className={`glass flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] lg:gap-1.5 lg:pl-3 lg:pr-3.5 lg:text-sm ${moreMenuOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
                   <span className="text-cyan-300"><IconMore size={17} /></span>
-                  <span className="max-md:hidden">更多</span>
+                  <span className="max-lg:hidden">更多</span>
                 </button>
                 {moreMenuOpen && (
                   <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 max-h-[78dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[24px] p-2.5"
                     role="menu" aria-label="更多功能">
+                    {/* 快捷工具：窄屏顶栏中间放不下「工具」按钮时，6 个入口收在这里 */}
+                    <div className="min-[620px]:hidden">
+                      <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">快捷工具</p>
+                      <div className="grid grid-cols-2 gap-1">
+                        {[
+                          { label: "电商工坊", icon: <IconCart size={16} />, action: () => setPowerToolsKind("commerce") },
+                          { label: "对标反推", icon: <IconTarget size={16} />, action: () => setPowerToolsKind("benchmark") },
+                          { label: "故事脚本生成", icon: <IconClapper size={16} />, action: quickStory },
+                          { label: "角色三视图", icon: <IconCharacter size={16} />, action: quickCharacter },
+                          { label: "首帧图生视频", icon: <IconFilm size={16} />, action: quickFirstFrame },
+                          { label: "批量生成视频", icon: <IconVideo size={16} />, action: batchVideos },
+                        ].map((item) => (
+                          <button key={item.label} type="button" role="menuitem" aria-label={item.label} title={item.label}
+                            onClick={() => { setMoreMenuOpen(false); item.action(); }}
+                            className="flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl px-3 py-2 text-left text-sm text-[#d8d8de] transition hover:bg-white/8 hover:text-white">
+                            <span className="shrink-0 text-cyan-300">{item.icon}</span>
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     {/* 工具 */}
                     <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">工具</p>
                     <button type="button" aria-label={`打开资产库（${assetNodes.length} 个资产）`} aria-pressed={railPanel === "assets"}
