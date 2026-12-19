@@ -45,6 +45,8 @@ IconAudio,
 IconBolt,
 IconCart,
 IconCheck,
+IconChevronLeft,
+IconChevronRight,
 IconDownload,
 IconImage,
 IconMic,
@@ -168,6 +170,200 @@ function FilePick({
           </span>
         )}
       </button>
+    </div>
+  );
+}
+
+// 工具箱页签条左右滑动 (2026-12-19, user screenshot of the tab
+// strip cut off at 语音…:「这个是不是加个左右滑动的功能呢」):
+// touch swipes natively (overflow-x), mouse/pen drags to scroll
+// (a real drag suppresses the tab click it ends on), vertical
+// mouse wheel converts to horizontal, edge fades + ‹ › arrows
+// appear only on the side that still has tabs hidden, and the
+// selected tab auto-scrolls into view when it would be clipped.
+function PowerToolTabStrip({
+  kind,
+  onSwitch,
+}: {
+  kind: PowerToolKind;
+  onSwitch: (kind: PowerToolKind) => void;
+}) {
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ startX: number; startLeft: number; moved: boolean } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+  const [dragging, setDragging] = useState(false);
+
+  const syncEdges = () => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+
+  // Wheel: vertical wheel over the strip scrolls it sideways.
+  // Non-passive listener so the page behind doesn't scroll too.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+      const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
+      if (!delta) return;
+      e.preventDefault();
+      el.scrollLeft += delta;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncEdges) : null;
+    ro?.observe(el);
+    syncEdges();
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      ro?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Selected tab clipped (e.g. opened straight on 本地部署, or
+  // picked while half-hidden) → scroll it fully into view,
+  // clear of the arrow/fade zone.
+  useEffect(() => {
+    const el = scrollerRef.current;
+    const tab = el?.querySelector<HTMLElement>(`[data-power-tab="${kind}"]`);
+    if (!el || !tab) return;
+    const raf = requestAnimationFrame(() => {
+      const box = el.getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      if (rect.left < box.left + 40 || rect.right > box.right - 40) {
+        el.scrollTo({
+          left: el.scrollLeft + (rect.left - box.left) - (box.width - rect.width) / 2,
+          behavior: "smooth",
+        });
+      }
+      syncEdges();
+    });
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind]);
+
+  const nudge = (dir: 1 | -1) => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(180, el.clientWidth * 0.6), behavior: "smooth" });
+  };
+
+  const arrowCls =
+    "absolute top-[26px] z-20 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-[#141b2c]/90 text-white shadow-lg backdrop-blur transition hover:bg-[#1e2942] active:scale-95";
+
+  return (
+    <div className="relative">
+      <div
+        ref={scrollerRef}
+        role="tablist"
+        aria-label="工具箱功能（可左右滑动）"
+        onScroll={syncEdges}
+        onPointerDown={(e) => {
+          // Touch keeps native swipe scrolling; only mouse/pen drag.
+          if (e.pointerType === "touch" || e.button !== 0) return;
+          const el = scrollerRef.current;
+          if (!el || el.scrollWidth <= el.clientWidth) return;
+          dragRef.current = { startX: e.clientX, startLeft: el.scrollLeft, moved: false };
+        }}
+        onPointerMove={(e) => {
+          const drag = dragRef.current;
+          const el = scrollerRef.current;
+          if (!drag || !el) return;
+          const dx = e.clientX - drag.startX;
+          if (Math.abs(dx) > 4 && !drag.moved) {
+            drag.moved = true;
+            setDragging(true);
+            // Capture only once it is really a drag: capturing on
+            // pointerdown would steal the plain tab click.
+            try {
+              el.setPointerCapture(e.pointerId);
+            } catch {
+              /* pointer already gone */
+            }
+          }
+          if (drag.moved) el.scrollLeft = drag.startLeft - dx;
+        }}
+        onPointerUp={() => {
+          if (dragRef.current?.moved) {
+            suppressClickRef.current = true;
+            window.setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 0);
+          }
+          dragRef.current = null;
+          setDragging(false);
+        }}
+        onPointerCancel={() => {
+          dragRef.current = null;
+          setDragging(false);
+        }}
+        onClickCapture={(e) => {
+          if (suppressClickRef.current) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        className={`no-scrollbar flex gap-1.5 overflow-x-auto px-5 pb-3 pt-1 select-none [overscroll-behavior-x:contain] [touch-action:pan-x_pan-y] ${
+          dragging ? "cursor-grabbing" : "cursor-grab"
+        }`}
+      >
+        {TABS.map((tab) => (
+          <button
+            key={tab.kind}
+            type="button"
+            role="tab"
+            data-power-tab={tab.kind}
+            aria-selected={kind === tab.kind}
+            aria-label={`工具箱：${tab.label}`}
+            onClick={() => onSwitch(tab.kind)}
+            className={`min-h-11 shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm transition active:scale-[0.98] ${
+              kind === tab.kind
+                ? "bg-white font-semibold text-black"
+                : "bg-white/6 text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+      {canLeft && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-0 z-10 w-14 bg-gradient-to-r from-[#0c111d]/95 via-[#0c111d]/60 to-transparent"
+          />
+          <button
+            type="button"
+            aria-label="工具箱页签向左滑动"
+            onClick={() => nudge(-1)}
+            className={`${arrowCls} left-1.5`}
+          >
+            <IconChevronLeft size={17} />
+          </button>
+        </>
+      )}
+      {canRight && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 z-10 w-14 bg-gradient-to-l from-[#0c111d]/95 via-[#0c111d]/60 to-transparent"
+          />
+          <button
+            type="button"
+            aria-label="工具箱页签向右滑动"
+            onClick={() => nudge(1)}
+            className={`${arrowCls} right-1.5`}
+          >
+            <IconChevronRight size={17} />
+          </button>
+        </>
+      )}
     </div>
   );
 }
@@ -419,29 +615,7 @@ export function PowerToolsPanel({
           </button>
         </header>
 
-        <div
-          className="flex gap-1.5 overflow-x-auto px-5 pb-3 pt-1 no-scrollbar"
-          role="tablist"
-          aria-label="工具箱功能"
-        >
-          {TABS.map((tab) => (
-            <button
-              key={tab.kind}
-              type="button"
-              role="tab"
-              aria-selected={kind === tab.kind}
-              aria-label={`工具箱：${tab.label}`}
-              onClick={() => switchKind(tab.kind)}
-              className={`min-h-11 shrink-0 whitespace-nowrap rounded-full px-4 py-2 text-sm transition active:scale-[0.98] ${
-                kind === tab.kind
-                  ? "bg-white font-semibold text-black"
-                  : "bg-white/6 text-[#c9c9d1] hover:bg-white/10 hover:text-white"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <PowerToolTabStrip kind={kind} onSwitch={switchKind} />
 
         <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-5">
           {kind === "commerce" && (

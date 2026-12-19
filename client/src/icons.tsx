@@ -241,6 +241,12 @@ export const IconChevronDown = ({ size }: { size?: number }) =>
 export const IconChevronUp = ({ size }: { size?: number }) =>
   base(<path d="m6 15 6-6 6 6" />, size);
 
+export const IconChevronLeft = ({ size }: { size?: number }) =>
+  base(<path d="m15 6-6 6 6 6" />, size);
+
+export const IconChevronRight = ({ size }: { size?: number }) =>
+  base(<path d="m9 6 6 6-6 6" />, size);
+
 export const IconGroup = ({ size }: { size?: number }) =>
   base(
     <>
