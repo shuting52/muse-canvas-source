@@ -95,6 +95,7 @@ IconTarget,
 IconUnlock,
 IconExpand,
 IconMenu,
+IconMore,
 IconMinus,
 IconPause,
 IconPlay,
@@ -4671,6 +4672,8 @@ export function CanvasWorkspace({
   // also passed to the Agent on every send).
   const [permission, setPermission] = useState<PermissionLevel>(() => loadPermission());
   const [permissionMenuOpen, setPermissionMenuOpen] = useState(false);
+  // 顶栏整理：次要功能收进「更多」菜单，主栏只留一行。
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const permissionRef = useRef<PermissionLevel>(permission);
   permissionRef.current = permission;
   // One shared confirmation dialog for the permission gates.
@@ -10500,10 +10503,10 @@ export function CanvasWorkspace({
             aria-label="返回主页"
             title="保存当前画布并返回主页"
             onClick={() => void handleBackHome()}
-            className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-semibold text-cyan-100 transition hover:brightness-125 active:scale-[0.98]"
+            className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full py-2 pl-2.5 pr-2.5 text-sm font-semibold text-cyan-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5"
           >
             <IconArrowLeft size={17} />
-            返回主页
+            <span className="max-md:hidden">返回主页</span>
           </button>
           <div className="relative">
           <button type="button" aria-label="项目菜单" aria-expanded={projectMenu}
@@ -10511,10 +10514,10 @@ export function CanvasWorkspace({
               setProjectMenu((cur) => !cur);
               setRailPanel(null);
             }}
-            className="glass flex max-w-[54vw] items-center gap-2 rounded-full py-2 pl-3.5 pr-2.5 transition hover:brightness-125 max-md:min-h-11 sm:max-w-[40vw]">
-            <span className="truncate text-sm font-semibold">{title}</span>
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: saveDot }} title={saveLabel} />
-            <span className="shrink-0 text-[var(--dim)]">
+            className="glass flex max-w-[15vw] items-center gap-1 rounded-full py-2 pl-2 pr-1.5 transition hover:brightness-125 max-md:min-h-11 sm:max-w-[24vw] sm:pl-3.5 sm:pr-2.5">
+            <span className="truncate text-xs font-semibold sm:text-sm">{title}</span>
+            <span className="h-2 w-2 shrink-0 rounded-full max-md:hidden" style={{ background: saveDot }} title={saveLabel} />
+            <span className="shrink-0 text-[var(--dim)] max-md:hidden">
               <IconMenu size={15} />
             </span>
           </button>
@@ -10582,7 +10585,7 @@ export function CanvasWorkspace({
                 {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
               </button>
               <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 顶部资产库收集图片/视频/音频 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
+                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 「更多」菜单里有资产库/视图/工具/模式 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
               </p>
             </div>
           )}
@@ -11448,279 +11451,195 @@ export function CanvasWorkspace({
           </div>
         )}
 
-        {/* ---- top-right: 短剧工作室 + Agent entries, review filter ---- */}
+        {/* ---- top bar: one row only. 主栏 = 短剧/Agent/Skill/待发布/更多；
+            视图/工具/模式收进「更多」分组菜单，功能一个不少 ---- */}
         {!agentOpen && !studioOpen && (
-          <div className="absolute right-2 top-safe-offset-16 z-30 flex max-w-[calc(100vw-16px)] flex-col items-end gap-2 sm:right-3 sm:top-safe-offset-3">
-            <div className="flex flex-wrap items-center justify-end gap-2">
+          <>
+            {moreMenuOpen && (
+              <button type="button" aria-label="关闭更多菜单" onClick={() => setMoreMenuOpen(false)}
+                className="fixed inset-0 z-20 cursor-default bg-transparent" />
+            )}
+            <div className="absolute right-2 top-safe-offset-3 z-30 flex max-w-[calc(100vw-16px)] items-center justify-end gap-1.5 sm:right-3 sm:gap-2">
               <button type="button" aria-label="打开短剧工作室" title="短剧工作室：剧本→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线"
-                onClick={openStudio}
-                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
-                <span className="text-rose-300">
-                  <IconClapper size={17} />
-                </span>
-                短剧<span className="max-md:hidden">工作室</span>
+                onClick={() => { setMoreMenuOpen(false); openStudio(); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
+                <span className="text-rose-300 max-md:hidden"><IconClapper size={17} /></span>
+                短剧<span className="max-lg:hidden">工作室</span>
               </button>
               <button type="button" aria-label="打开 Agent 创作面板" title="和 Agent 一起创作：技能、@主体、自动建节点生成"
-                onClick={() => openAgent({ focus: true })}
-                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-cyan-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
-                <span className="relative text-cyan-300">
+                onClick={() => { setMoreMenuOpen(false); openAgent({ focus: true }); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-cyan-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
+                <span className="relative text-cyan-300 max-md:hidden">
                   <IconBot size={17} />
                   {agentActive && <span className="status-blink absolute -right-1 -top-1 h-2 w-2 rounded-full bg-cyan-300" />}
                 </span>
                 Agent
-                {agentActive && <span className="text-xs text-cyan-300">运行中…</span>}
+                {agentActive && <span className="text-xs text-cyan-300 max-md:hidden">运行中…</span>}
               </button>
               <button type="button" aria-label="打开 Skill 中心" title="Skill 中心：内置技能（含舞蹈复刻）+ 自定义技能，查看步骤、一键运行、导入 Skill"
-                onClick={() => setSkillCenterOpen(true)}
-                className="glass flex items-center gap-2 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-violet-100 transition hover:brightness-125 active:scale-[0.98] max-md:min-h-11 max-md:pl-2.5 max-md:pr-3">
-                <span className="text-violet-300">
-                  <IconWand size={17} />
-                </span>
+                onClick={() => { setMoreMenuOpen(false); setSkillCenterOpen(true); }}
+                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium text-violet-100 transition hover:brightness-125 active:scale-[0.98] sm:gap-2 sm:pl-3 sm:pr-3.5 sm:text-sm">
+                <span className="text-violet-300 max-md:hidden"><IconWand size={17} /></span>
                 Skill
               </button>
               <button type="button"
                 aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
                 title="待发布：选平台、生成文案、全自动发布到抖音/快手/小红书/视频号/微博"
-                onClick={() => setPublishOpen(true)}
-                className="flex min-h-11 items-center gap-1.5 rounded-full bg-rose-400 py-2 pl-3 pr-3.5 text-sm font-semibold text-black shadow-[0_10px_28px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98]">
-                <IconFilm size={16} />
+                onClick={() => { setMoreMenuOpen(false); setPublishOpen(true); }}
+                className="flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-400 py-2 pl-1.5 pr-1.5 text-xs font-semibold text-black shadow-[0_10px_28px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98] sm:gap-1.5 sm:pl-3 sm:pr-3.5 sm:text-sm">
+                <span className="max-md:hidden"><IconFilm size={16} /></span>
                 待发布
                 <span className="rounded-full bg-black px-1.5 py-0.5 text-[11px] font-bold leading-none text-rose-200">
                   {publishQueue.filter((it) => it.status !== "published").length}
                 </span>
               </button>
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-2" role="toolbar" aria-label="画布工具">
-              <button type="button"
-                aria-label={`打开资产库（${assetNodes.length} 个资产）`}
-                aria-pressed={railPanel === "assets"}
-                title="资产库：画布上的图片/视频/音频都在这，搜索、定位、加入画布"
-                onClick={() => {
-                  setRailPanel((cur) => (cur === "assets" ? null : "assets"));
-                  setProjectMenu(false);
-                }}
-                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
-                  railPanel === "assets" ? "text-cyan-100" : "text-[var(--text)]"
-                }`}>
-                <span className="text-cyan-300">
-                  <IconAsset size={16} />
-                </span>
-                资产库
-                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-cyan-100">
-                  {assetNodes.length}
-                </span>
-              </button>
-              <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布（只动位置，可撤销）"
-                onClick={autoLayout}
-                className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 py-2 pl-3 pr-3.5 text-sm font-semibold text-[#04121d] shadow-[0_10px_28px_rgba(34,211,238,0.35)] transition hover:brightness-110 active:scale-[0.98]">
-                <IconLayout size={16} />
-                一键整理
-              </button>
-              <button type="button" aria-label={edgesVisible ? "淡化连接线" : "高亮显示连接线"}
-                aria-pressed={edgesVisible}
-                title={edgesVisible ? "连接线高亮中，点一下淡化" : "连接线已淡化，点一下高亮显示"}
-                onClick={() => setEdgesVisible((cur) => !cur)}
-                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
-                  edgesVisible ? "text-cyan-100" : "text-[var(--dim)]"
-                }`}>
-                <span className={edgesVisible ? "text-cyan-300" : ""}>
-                  <IconLink size={16} />
-                </span>
-                连线{edges.length > 0 ? ` ${edges.length}` : ""}
-                <span className={`text-[11px] ${edgesVisible ? "text-cyan-300" : "text-[var(--dim)]"}`}>
-                  {edgesVisible ? "开" : "关"}
-                </span>
-              </button>
-              <button type="button" aria-label="查看视频额度使用情况" title="视频额度使用可视化（按画布真实生成记录统计）"
-                onClick={() => {
-                  setUsageOpen(true);
-                  void fetchUsage();
-                }}
-                className="glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium text-[var(--text)] transition hover:brightness-125 active:scale-[0.98]">
-                <span
-                  className={`h-2.5 w-2.5 shrink-0 rounded-full ${usage?.status === "blocked" ? "status-blink" : ""}`}
-                  style={{
-                    background:
-                      usage?.status === "blocked"
-                        ? "#fb7185"
-                        : usage?.status === "warn"
-                          ? "#fbbf24"
-                          : usage
-                            ? "#34d399"
-                            : "#9aa7bd",
-                  }}
-                  aria-hidden="true"
-                />
-                <IconGauge size={16} />
-                额度
-                {usage && (
-                  <span className="text-xs text-[var(--dim)] max-[430px]:hidden">
-                    7天 {usage.video.success7d} 条
-                  </span>
-                )}
-              </button>
-              <button type="button" aria-label="打开工具箱：对标反推、热舞导演、风格复刻、声音复刻、语音转写、本地部署"
-                aria-pressed={powerToolsKind !== null}
-                title="工具箱：对标视频反推结构与模板 / 参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
-                onClick={() => setPowerToolsKind((cur) => (cur ? null : "benchmark"))}
-                className={`glass flex min-h-11 items-center gap-1.5 rounded-full py-2 pl-3 pr-3.5 text-sm font-medium transition hover:brightness-125 active:scale-[0.98] ${
-                  powerToolsKind ? "text-cyan-100" : "text-[var(--text)]"
-                }`}>
-                <span className="text-amber-300">
-                  <IconBolt size={16} />
-                </span>
-                工具箱
-              </button>
-            </div>
-            {/* 导演台/剪辑台分工 + 四视图 + 灵感库 + 权限分级 */}
-            <div className="flex max-w-[calc(100vw-72px)] flex-wrap items-center justify-end gap-1.5 sm:max-w-none sm:gap-2">
-              <div className="glass flex items-center gap-0.5 rounded-full p-1" role="group" aria-label="导演台剪辑台切换">
-                {(
-                  [
-                    { value: "director", label: "导演台", hint: "导演台：建节点、生成镜头，时间轴收成底部细条" },
-                    { value: "editor", label: "剪辑台", hint: "剪辑台：画布与时间轴同屏，排片段、按目标时长精剪、合成成片" },
-                  ] as Array<{ value: DeskMode; label: string; hint: string }>
-                ).map((item) => (
-                  <button key={item.value} type="button"
-                    aria-label={`切换到${item.label}`}
-                    aria-pressed={deskMode === item.value}
-                    title={item.hint}
-                    onClick={() => switchDeskMode(item.value)}
-                    className={`flex min-h-9 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 text-xs transition sm:px-3 sm:text-[13px] ${
-                      deskMode === item.value
-                        ? item.value === "editor"
-                          ? "bg-cyan-300 font-semibold text-[#04121d]"
-                          : "bg-rose-300 font-semibold text-[#2b0a12]"
-                        : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
-                    }`}>
-                    {item.value === "editor" ? <IconCompose size={13} /> : <IconClapper size={13} />}
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              <div className="glass flex items-center gap-0.5 rounded-full p-1" role="group" aria-label="视图切换">
-                {VIEW_MODES.map((item) => (
-                  <button key={item.value} type="button"
-                    aria-label={`切换到${item.label}视图`}
-                    aria-pressed={viewMode === item.value}
-                    title={
-                      item.value === "canvas"
-                        ? "画布视图：空间排布、拖拽连线"
-                        : item.value === "list"
-                          ? "列表视图：同一批节点逐行看状态"
-                          : item.value === "grid"
-                            ? "宫格视图：缩略图墙快速挑图"
-                            : "导航树：按连线看上下游结构"
-                    }
-                    onClick={() => setViewMode(item.value)}
-                    className={`min-h-9 whitespace-nowrap rounded-full px-2 py-1.5 text-xs transition sm:px-3 sm:text-[13px] ${
-                      viewMode === item.value
-                        ? "bg-white font-semibold text-black"
-                        : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
-                    }`}>
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-              <button type="button" aria-label="打开灵感库" title="灵感库：分类流程卡，一键套用到画布或交给 Agent"
-                onClick={() => setInspirationOpen(true)}
-                className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-2.5 pr-3 text-[13px] font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5 sm:text-sm">
-                <span className="text-amber-300"><IconBulb size={16} /></span>
-                灵感库
-              </button>
-              <div className="relative">
-                <button type="button" aria-label={`权限分级：当前${PERMISSION_META[permission].label}，点击切换`}
-                  aria-expanded={permissionMenuOpen}
-                  title={`权限：${PERMISSION_META[permission].desc}`}
-                  onClick={() => setPermissionMenuOpen((cur) => !cur)}
-                  className="glass flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-2.5 pr-3 text-[13px] font-medium text-[var(--text)] transition hover:brightness-125 active:scale-[0.98] sm:pl-3 sm:pr-3.5 sm:text-sm">
-                  <span className="text-cyan-300"><IconSliders size={16} /></span>
-                  权限<span className="max-md:hidden">·{PERMISSION_META[permission].label}</span>
+              <div className="relative shrink-0">
+                <button type="button" aria-label="更多功能菜单" aria-expanded={moreMenuOpen}
+                  title="更多：视图 / 工具 / 模式"
+                  onClick={() => setMoreMenuOpen((cur) => !cur)}
+                  className={`glass flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] sm:gap-1.5 sm:pl-3 sm:pr-3.5 sm:text-sm ${moreMenuOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
+                  <span className="text-cyan-300"><IconMore size={17} /></span>
+                  <span className="max-md:hidden">更多</span>
                 </button>
-                {permissionMenuOpen && (
-                  <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-1rem)] rounded-[24px] p-2"
-                    role="menu" aria-label="权限分级">
-                    <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
-                      权限分级（画布生成/删除和 Agent 都按这个执行）
-                    </p>
-                    {(Object.keys(PERMISSION_META) as PermissionLevel[]).map((level) => (
-                      <button key={level} type="button" role="menuitemradio"
-                        aria-label={`权限设为${PERMISSION_META[level].label}`}
-                        aria-checked={permission === level}
-                        onClick={() => {
-                          setPermission(level);
-                          savePermission(level);
-                          setPermissionMenuOpen(false);
-                          showToast(`权限已设为「${PERMISSION_META[level].label}」：${PERMISSION_META[level].desc}`);
-                        }}
-                        className={`flex w-full items-start gap-2 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 ${
-                          permission === level ? "bg-cyan-400/10" : ""
-                        }`}>
-                        <span className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full ${
-                          permission === level ? "bg-cyan-300 text-[#04121d]" : "bg-white/8 text-[var(--dim)]"
-                        }`}>
-                          {permission === level ? <IconCheck size={12} /> : null}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block text-sm font-medium">{PERMISSION_META[level].label}</span>
-                          <span className="block text-xs leading-relaxed text-[var(--dim)]">{PERMISSION_META[level].desc}</span>
-                        </span>
-                      </button>
-                    ))}
+                {moreMenuOpen && (
+                  <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 max-h-[78dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[24px] p-2.5"
+                    role="menu" aria-label="更多功能">
+                    {/* 视图 */}
+                    <p className="px-2 pb-1.5 pt-1 text-[11px] font-semibold tracking-wide text-[var(--dim)]">视图</p>
+                    <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="视图切换">
+                      {VIEW_MODES.map((item) => (
+                        <button key={item.value} type="button"
+                          aria-label={`切换到${item.label}视图`}
+                          aria-pressed={viewMode === item.value}
+                          title={item.value === "canvas" ? "画布视图：空间排布、拖拽连线" : item.value === "list" ? "列表视图：同一批节点逐行看状态" : item.value === "grid" ? "宫格视图：缩略图墙快速挑图" : "导航树：按连线看上下游结构"}
+                          onClick={() => { setViewMode(item.value); setMoreMenuOpen(false); }}
+                          className={`min-h-10 whitespace-nowrap rounded-xl px-1 py-2 text-[13px] transition ${viewMode === item.value ? "bg-white font-semibold text-black" : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"}`}>
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    {/* 工具 */}
+                    <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">工具</p>
+                    <button type="button" aria-label={`打开资产库（${assetNodes.length} 个资产）`} aria-pressed={railPanel === "assets"}
+                      title="资产库：画布上的图片/视频/音频都在这，搜索、定位、加入画布"
+                      onClick={() => { setRailPanel((cur) => (cur === "assets" ? null : "assets")); setProjectMenu(false); setMoreMenuOpen(false); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-cyan-300"><IconAsset size={16} /></span>
+                      <span className="flex-1">资产库</span>
+                      <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-cyan-100">{assetNodes.length}</span>
+                    </button>
+                    <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布（只动位置，可撤销）"
+                      onClick={() => { setMoreMenuOpen(false); autoLayout(); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-cyan-300"><IconLayout size={16} /></span>
+                      <span className="flex-1">一键整理</span>
+                      <span className="text-xs text-[var(--dim)]">工位排版 · 可撤销</span>
+                    </button>
+                    <button type="button" aria-label={edgesVisible ? "淡化连接线" : "高亮显示连接线"} aria-pressed={edgesVisible}
+                      title={edgesVisible ? "连接线高亮中，点一下淡化" : "连接线已淡化，点一下高亮显示"}
+                      onClick={() => setEdgesVisible((cur) => !cur)}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className={edgesVisible ? "text-cyan-300" : "text-[var(--dim)]"}><IconLink size={16} /></span>
+                      <span className="flex-1">连线{edges.length > 0 ? ` ${edges.length}` : ""}</span>
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${edgesVisible ? "bg-cyan-400/15 text-cyan-200" : "bg-white/8 text-[var(--dim)]"}`}>{edgesVisible ? "开" : "关"}</span>
+                    </button>
+                    <button type="button" aria-label="查看视频额度使用情况" title="视频额度使用可视化（按画布真实生成记录统计）"
+                      onClick={() => { setMoreMenuOpen(false); setUsageOpen(true); void fetchUsage(); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${usage?.status === "blocked" ? "status-blink" : ""}`}
+                        style={{ background: usage?.status === "blocked" ? "#fb7185" : usage?.status === "warn" ? "#fbbf24" : usage ? "#34d399" : "#9aa7bd" }} aria-hidden="true" />
+                      <span className="text-[var(--dim)]"><IconGauge size={16} /></span>
+                      <span className="flex-1">额度</span>
+                      {usage && <span className="text-xs text-[var(--dim)]">7天 {usage.video.success7d} 条</span>}
+                    </button>
+                    <button type="button" aria-label="打开工具箱：对标反推、热舞导演、风格复刻、声音复刻、语音转写、本地部署" aria-pressed={powerToolsKind !== null}
+                      title="工具箱：对标视频反推结构与模板 / 参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
+                      onClick={() => { setMoreMenuOpen(false); setPowerToolsKind((cur) => (cur ? null : "benchmark")); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-amber-300"><IconBolt size={16} /></span>
+                      <span className="flex-1">工具箱</span>
+                      <span className="text-xs text-[var(--dim)]">对标/复刻/转写</span>
+                    </button>
+                    <button type="button" aria-label="打开灵感库" title="灵感库：分类流程卡，一键套用到画布或交给 Agent"
+                      onClick={() => { setMoreMenuOpen(false); setInspirationOpen(true); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-amber-300"><IconBulb size={16} /></span>
+                      <span className="flex-1">灵感库</span>
+                      <span className="text-xs text-[var(--dim)]">流程卡一键套用</span>
+                    </button>
+                    {/* 模式 */}
+                    <p className="px-2 pb-1.5 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
+                    <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="导演台剪辑台切换">
+                      {([
+                        { value: "director", label: "导演台", hint: "导演台：建节点、生成镜头，时间轴收成底部细条" },
+                        { value: "editor", label: "剪辑台", hint: "剪辑台：画布与时间轴同屏，排片段、按目标时长精剪、合成成片" },
+                      ] as Array<{ value: DeskMode; label: string; hint: string }>).map((item) => (
+                        <button key={item.value} type="button"
+                          aria-label={`切换到${item.label}`} aria-pressed={deskMode === item.value} title={item.hint}
+                          onClick={() => { switchDeskMode(item.value); setMoreMenuOpen(false); }}
+                          className={`flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2 py-2 text-[13px] transition ${deskMode === item.value ? (item.value === "editor" ? "bg-cyan-300 font-semibold text-[#04121d]" : "bg-rose-300 font-semibold text-[#2b0a12]") : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"}`}>
+                          {item.value === "editor" ? <IconCompose size={13} /> : <IconClapper size={13} />}
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button type="button" aria-label={`权限分级：当前${PERMISSION_META[permission].label}，点击切换`}
+                      aria-expanded={permissionMenuOpen} title={`权限：${PERMISSION_META[permission].desc}`}
+                      onClick={() => setPermissionMenuOpen((cur) => !cur)}
+                      className="mt-1 flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-cyan-300"><IconSliders size={16} /></span>
+                      <span className="flex-1">权限</span>
+                      <span className="text-xs text-[var(--dim)]">{PERMISSION_META[permission].label}</span>
+                      <span className="text-[var(--dim)]">{permissionMenuOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}</span>
+                    </button>
+                    {permissionMenuOpen && (
+                      <div role="group" aria-label="权限分级" className="pb-1">
+                        <p className="px-2.5 pb-1 text-[11px] text-[var(--dim)]">权限分级（画布生成/删除和 Agent 都按这个执行）</p>
+                        {(Object.keys(PERMISSION_META) as PermissionLevel[]).map((level) => (
+                          <button key={level} type="button" role="menuitemradio"
+                            aria-label={`权限设为${PERMISSION_META[level].label}`} aria-checked={permission === level}
+                            onClick={() => { setPermission(level); savePermission(level); setPermissionMenuOpen(false); setMoreMenuOpen(false); showToast(`权限已设为「${PERMISSION_META[level].label}」：${PERMISSION_META[level].desc}`); }}
+                            className={`flex w-full items-start gap-2 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 ${permission === level ? "bg-cyan-400/10" : ""}`}>
+                            <span className={`mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full ${permission === level ? "bg-cyan-300 text-[#04121d]" : "bg-white/8 text-[var(--dim)]"}`}>
+                              {permission === level ? <IconCheck size={12} /> : null}
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block text-sm font-medium">{PERMISSION_META[level].label}</span>
+                              <span className="block text-xs leading-relaxed text-[var(--dim)]">{PERMISSION_META[level].desc}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {nodes.some((n) => n.review !== "none") && (
+                      <>
+                        <p className="px-2 pb-1.5 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">节点状态</p>
+                        <div className="grid grid-cols-3 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="节点状态筛选">
+                          {([
+                            { value: "all", label: "全部" },
+                            { value: "pending", label: "待确认" },
+                            { value: "confirmed", label: "已确认" },
+                          ] as Array<{ value: "all" | "pending" | "confirmed"; label: string }>).map((item) => (
+                            <button key={item.value} type="button"
+                              aria-label={item.value === "all" ? "显示全部节点（取消选中，恢复画布亮度）" : `打开${item.label}清单（${nodes.filter((n) => n.review === item.value).length} 个）`}
+                              aria-pressed={item.value === "all" ? reviewListOpen === null : reviewListOpen === item.value}
+                              onClick={() => {
+                                setMoreMenuOpen(false);
+                                if (item.value === "all") { setReviewListOpen(null); setSelectedIds([]); setSelectedEdgeId(null); setSelectedGroupId(null); }
+                                else setReviewListOpen(item.value);
+                              }}
+                              className={`min-h-10 whitespace-nowrap rounded-xl px-1 py-2 text-[13px] transition ${(item.value === "all" ? reviewListOpen === null : reviewListOpen === item.value) ? "bg-white font-semibold text-black" : "text-[#c9c9d1] hover:bg-white/10"}`}>
+                              {item.label}{item.value !== "all" && ` ${nodes.filter((n) => n.review === item.value).length}`}
+                            </button>
+                          ))}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
             </div>
-            {nodes.some((n) => n.review !== "none") && (
-              <div className="glass flex items-center gap-0.5 rounded-full p-1"
-                role="group" aria-label="节点状态筛选">
-                {(
-                  [
-                    { value: "all", label: "全部" },
-                    { value: "pending", label: "待确认" },
-                    { value: "confirmed", label: "已确认" },
-                  ] as Array<{ value: "all" | "pending" | "confirmed"; label: string }>
-                ).map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    aria-label={
-                      item.value === "all"
-                        ? "显示全部节点（取消选中，恢复画布亮度）"
-                        : `打开${item.label}清单（${nodes.filter((n) => n.review === item.value).length} 个）`
-                    }
-                    aria-pressed={
-                      item.value === "all"
-                        ? reviewListOpen === null
-                        : reviewListOpen === item.value
-                    }
-                    onClick={() => {
-                      if (item.value === "all") {
-                        // Recovery hatch: full brightness, nothing dimmed.
-                        setReviewListOpen(null);
-                        setSelectedIds([]);
-                        setSelectedEdgeId(null);
-                        setSelectedGroupId(null);
-                      } else {
-                        setReviewListOpen(item.value);
-                      }
-                    }}
-                    className={`rounded-full px-3 py-1.5 text-xs transition max-md:min-h-10 ${
-                      (item.value === "all"
-                        ? reviewListOpen === null
-                        : reviewListOpen === item.value)
-                        ? "bg-white font-semibold text-black"
-                        : "text-[#c9c9d1] hover:bg-white/10"
-                    }`}
-                  >
-                    {item.label}
-                    {item.value !== "all" &&
-                      ` ${nodes.filter((n) => n.review === item.value).length}`}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          </>
         )}
 
         {toast && (
