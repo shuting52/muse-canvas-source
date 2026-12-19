@@ -1,9 +1,27 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" style="background: #05070d; color-scheme: dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="color-scheme" content="light dark" />
+    <!-- Dark only + inline critical background (2026-12-19 white-screen
+         report): the bundler injects a render-blocking stylesheet link
+         into <head>, so on a slow connection the browser paints its
+         default canvas BEFORE the boot shell below can show. With no
+         background on <html> and color-scheme "light dark" that canvas
+         is pure white — the user sees a white page even though the
+         boot shell exists. Painting <html> dark inline (attribute +
+         this style block, both parsed before the stylesheet request
+         resolves) makes first paint the canvas's own dark blue. -->
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#05070d" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #05070d;
+        color-scheme: dark;
+      }
+    </style>
     <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
@@ -230,6 +248,23 @@
               (target.tagName === "SCRIPT" || target.tagName === "LINK")
             ) {
               onAssetFailed();
+              return;
+            }
+            // Case 3b: the bundle downloaded but threw while executing
+            // (parse/exec crash in this webview) — the error surfaces
+            // on window, not on the script element. Recover with the
+            // same retry budget instead of waiting out the resource
+            // poll below; after the budget, show the fault page.
+            if (event && event.message && stillBooting() && !recovering) {
+              if (retries >= MAX_AUTO_RETRIES) {
+                showFault();
+                return;
+              }
+              writeRetries(retries + 1);
+              setText("正在自动重新打开，你的画布和节点都还在…");
+              window.setTimeout(function () {
+                recoverReload(retries >= 1);
+              }, 600);
             }
           },
           true,
