@@ -569,3 +569,22 @@ export const IconUnlock = ({ size }: { size?: number }) =>
     </>,
     size,
   );
+
+// 作品广场：浏览量（眼睛）与查看制作（图层）。
+export const IconEye = ({ size }: { size?: number }) =>
+  base(
+    <>
+      <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </>,
+    size,
+  );
+
+export const IconLayers = ({ size }: { size?: number }) =>
+  base(
+    <>
+      <path d="m12 3 9 5-9 5-9-5 9-5z" />
+      <path d="m3 13 9 5 9-5" />
+    </>,
+    size,
+  );
