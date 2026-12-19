@@ -31,11 +31,19 @@
 //
 // 导演台/剪辑台 + 时间轴同屏 + 按目标时长精剪 live in
 // directorDesk.tsx.
+//
+//  7. 电商工坊 — upload one product photo + name/selling points/
+//     platform/price, tick the outputs wanted （白底图 / 场景图 /
+//     主图套图 / 详情页长图 / 模特上身 / 带货短视频脚本+生成 /
+//     直播切片标题）; builds 商品图 + 商品信息 → each output node
+//     and enqueues every ticked generation for real, product photo
+//     passed as the reference so appearance/logo/colour stay locked.
 
 import { useEffect, useRef, useState } from "react";
 import {
   IconAudio,
   IconBolt,
+  IconCart,
   IconCheck,
   IconDownload,
   IconImage,
@@ -47,9 +55,55 @@ import {
   IconX,
 } from "./icons";
 
-export type PowerToolKind = "benchmark" | "hotdance" | "style" | "voice" | "transcribe" | "local";
+export type PowerToolKind =
+  | "commerce"
+  | "benchmark"
+  | "hotdance"
+  | "style"
+  | "voice"
+  | "transcribe"
+  | "local";
+
+// 电商工坊 outputs the user can tick; each becomes real node(s) +
+// generation task(s) on the canvas (video = script + video, 2 tasks).
+export type CommerceOutput =
+  | "white"
+  | "scene"
+  | "mainset"
+  | "detail"
+  | "model"
+  | "video"
+  | "livetitles";
+
+export type CommerceOptions = {
+  productName: string;
+  sellingPoints: string;
+  platform: string;
+  price: string;
+  modelStyle: string;
+  outputs: CommerceOutput[];
+};
+
+export const COMMERCE_OUTPUT_META: Array<{
+  key: CommerceOutput;
+  label: string;
+  hint: string;
+  tasks: number;
+}> = [
+  { key: "white", label: "白底图", hint: "纯白底主图，平台上架用", tasks: 1 },
+  { key: "scene", label: "场景图", hint: "生活化使用场景，氛围感", tasks: 1 },
+  { key: "mainset", label: "主图套图", hint: "5 张：卖点/场景/细节/对比/规格", tasks: 1 },
+  { key: "detail", label: "详情页长图", hint: "竖版长图：卖点→图解→规格", tasks: 1 },
+  { key: "model", label: "模特上身", hint: "真人上身/手持展示", tasks: 1 },
+  { key: "video", label: "带货短视频", hint: "口播脚本 + 15秒竖版生成", tasks: 2 },
+  { key: "livetitles", label: "直播切片标题", hint: "10 个标题+封面大字+话术", tasks: 1 },
+];
+
+const COMMERCE_PLATFORMS = ["抖音", "小红书", "淘宝/天猫", "拼多多", "快手", "视频号"] as const;
+const COMMERCE_MODEL_STYLES = ["女模特上身", "男模特上身", "手持展示", "手部特写"] as const;
 
 const TABS: Array<{ kind: PowerToolKind; label: string; desc: string }> = [
+  { kind: "commerce", label: "电商工坊", desc: "一张商品图 → 白底/场景/套图/详情/模特/带货视频/直播标题" },
   { kind: "benchmark", label: "对标反推", desc: "对标视频 → 剧情结构 / 剪辑逻辑 / 提示词模板" },
   { kind: "hotdance", label: "热舞导演", desc: "参考图 + 一句话 → 10秒竖屏热舞" },
   { kind: "style", label: "风格复刻", desc: "参考图 → 分析风格 → 同风格生成" },
@@ -125,6 +179,7 @@ export function PowerToolsPanel({
   canvasTitle,
   nodeCount,
   mediaCount,
+  onCommerce,
   onBenchmark,
   onHotDance,
   onStyleReplica,
@@ -139,6 +194,7 @@ export function PowerToolsPanel({
   canvasTitle: string;
   nodeCount: number;
   mediaCount: number;
+  onCommerce: (file: File, options: CommerceOptions) => Promise<void>;
   onBenchmark: (file: File, direction: string) => Promise<void>;
   onHotDance: (file: File, bpm: number, style: string, idea: string) => Promise<void>;
   onStyleReplica: (file: File, subject: string, aspect: PowerAspect) => Promise<void>;
@@ -150,6 +206,39 @@ export function PowerToolsPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
+
+  // 电商工坊 form
+  const [commerceFile, setCommerceFile] = useState<File | null>(null);
+  const [commercePreview, setCommercePreview] = useState("");
+  const [productName, setProductName] = useState("");
+  const [sellingPoints, setSellingPoints] = useState("");
+  const [commercePlatform, setCommercePlatform] = useState<string>("抖音");
+  const [commercePrice, setCommercePrice] = useState("");
+  const [modelStyle, setModelStyle] = useState<string>("女模特上身");
+  const [commerceOutputs, setCommerceOutputs] = useState<CommerceOutput[]>([
+    "white",
+    "scene",
+    "mainset",
+    "video",
+  ]);
+
+  useEffect(() => {
+    if (!commerceFile) {
+      setCommercePreview("");
+      return;
+    }
+    const url = URL.createObjectURL(commerceFile);
+    setCommercePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [commerceFile]);
+
+  const toggleCommerceOutput = (key: CommerceOutput) =>
+    setCommerceOutputs((cur) =>
+      cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
+    );
+  const commerceTaskCount = COMMERCE_OUTPUT_META.filter((m) =>
+    commerceOutputs.includes(m.key),
+  ).reduce((sum, m) => sum + m.tasks, 0);
 
   // 对标反推 form
   const [benchmarkFile, setBenchmarkFile] = useState<File | null>(null);
@@ -355,6 +444,187 @@ export function PowerToolsPanel({
         </div>
 
         <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          {kind === "commerce" && (
+            <div className="flex flex-col gap-3.5">
+              <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                上传一张商品图，写清商品名和卖点，勾选要的产出。画布会建好「商品图 + 商品信息 →
+                各产出节点」并直接开始生成：每张图都拿你的商品图作参考，锁住外观、配色和
+                Logo 不变，只换背景、场景和版式。带货短视频会先出
+                15 秒口播脚本节点，再生成竖版视频。
+              </p>
+              <FilePick
+                label="商品图"
+                accept="image/*"
+                file={commerceFile}
+                onPick={setCommerceFile}
+                hint="商品实拍图最好，存进空间后作为参考真实传给每一项生成"
+              />
+              {commercePreview && (
+                <img
+                  src={commercePreview}
+                  alt="已选的商品图预览"
+                  className="max-h-44 w-full rounded-2xl object-contain bg-black/40"
+                />
+              )}
+              <div>
+                <label htmlFor="power-commerce-name" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  商品名称
+                </label>
+                <input
+                  id="power-commerce-name"
+                  aria-label="商品名称"
+                  value={productName}
+                  onChange={(e) => setProductName(e.target.value)}
+                  placeholder="例如：冰丝防晒衣 UPF50+"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="power-commerce-points" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  核心卖点（一行一条，或一句话说清）
+                </label>
+                <textarea
+                  id="power-commerce-points"
+                  aria-label="核心卖点"
+                  value={sellingPoints}
+                  onChange={(e) => setSellingPoints(e.target.value)}
+                  rows={3}
+                  placeholder={"例如：\n上身冰冰凉，35度穿不闷\nUPF50+ 防晒，骑车通勤都行\n可机洗不变形"}
+                  className={`${inputCls} resize-none`}
+                />
+              </div>
+              <div className="flex flex-wrap items-end gap-3">
+                <div>
+                  <span className="mb-1 block text-xs text-[var(--dim)]">主推平台</span>
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="主推平台">
+                    {COMMERCE_PLATFORMS.map((platform) => (
+                      <button
+                        key={platform}
+                        type="button"
+                        aria-label={`主推平台 ${platform}`}
+                        aria-pressed={commercePlatform === platform}
+                        onClick={() => setCommercePlatform(platform)}
+                        className={`min-h-11 rounded-full px-3.5 py-2 text-sm transition ${
+                          commercePlatform === platform
+                            ? "bg-amber-300 font-semibold text-[#2b1a04]"
+                            : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        {platform}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
+                  到手价（可不写）
+                  <input
+                    aria-label="到手价"
+                    value={commercePrice}
+                    onChange={(e) => setCommercePrice(e.target.value)}
+                    placeholder="如 59.9"
+                    className="min-h-11 w-24 rounded-full border border-white/10 bg-black/40 px-3 py-2 text-center text-sm text-[var(--text)] outline-none placeholder:text-[var(--dim)]/70 focus:border-cyan-300/40"
+                  />
+                </label>
+              </div>
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  要哪些产出（点选，可多选）
+                </span>
+                <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="电商产出选择">
+                  {COMMERCE_OUTPUT_META.map((meta) => {
+                    const active = commerceOutputs.includes(meta.key);
+                    return (
+                      <button
+                        key={meta.key}
+                        type="button"
+                        aria-label={`产出：${meta.label}（${meta.hint}）`}
+                        aria-pressed={active}
+                        onClick={() => toggleCommerceOutput(meta.key)}
+                        className={`min-h-11 rounded-2xl px-3 py-2 text-left transition active:scale-[0.98] ${
+                          active
+                            ? "bg-amber-300/90 text-[#2b1a04]"
+                            : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 text-sm font-semibold">
+                          {active && <IconCheck size={14} />}
+                          {meta.label}
+                        </span>
+                        <span className={`mt-0.5 block text-[11px] leading-snug ${active ? "text-[#5c3d08]" : "text-[var(--dim)]"}`}>
+                          {meta.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {commerceOutputs.includes("model") && (
+                <div>
+                  <span className="mb-1 block text-xs text-[var(--dim)]">模特展示方式</span>
+                  <div className="flex flex-wrap gap-1" role="group" aria-label="模特展示方式">
+                    {COMMERCE_MODEL_STYLES.map((style) => (
+                      <button
+                        key={style}
+                        type="button"
+                        aria-label={`模特展示方式 ${style}`}
+                        aria-pressed={modelStyle === style}
+                        onClick={() => setModelStyle(style)}
+                        className={`min-h-11 rounded-full px-3.5 py-2 text-sm transition ${
+                          modelStyle === style
+                            ? "bg-amber-300 font-semibold text-[#2b1a04]"
+                            : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                        }`}
+                      >
+                        {style}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <button
+                type="button"
+                aria-label={`开始生成电商素材包（共 ${commerceTaskCount} 个生成任务）`}
+                disabled={busy}
+                onClick={() => {
+                  if (!commerceFile) {
+                    setError("先选一张商品图，再开始生成。");
+                    return;
+                  }
+                  if (!productName.trim()) {
+                    setError("写一下商品名称，图上和脚本里都要用。");
+                    return;
+                  }
+                  if (!sellingPoints.trim()) {
+                    setError("写一下核心卖点，不然图和脚本没话可说。");
+                    return;
+                  }
+                  if (!commerceOutputs.length) {
+                    setError("至少勾选一项产出。");
+                    return;
+                  }
+                  void run(
+                    () =>
+                      onCommerce(commerceFile, {
+                        productName: productName.trim(),
+                        sellingPoints: sellingPoints.trim(),
+                        platform: commercePlatform,
+                        price: commercePrice.trim(),
+                        modelStyle,
+                        outputs: commerceOutputs,
+                      }),
+                    `已建好电商节点链并开始生成 ${commerceTaskCount} 个任务：白底/场景/套图/详情/模特/带货视频/直播标题好了会自动填回对应节点，关掉工具箱就能在画布上看。`,
+                  );
+                }}
+                className={primaryCls}
+              >
+                <IconCart size={17} />
+                {busy
+                  ? "正在上传商品图并建节点链…"
+                  : `生成电商素材包（${commerceTaskCount} 个任务）`}
+              </button>
+            </div>
+          )}
+
           {kind === "benchmark" && (
             <div className="flex flex-col gap-3.5">
               <p className="text-[13px] leading-relaxed text-[var(--dim)]">

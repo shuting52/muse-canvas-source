@@ -29,7 +29,9 @@ import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
 import { SkillCenter } from "./skillCenter";
 import {
+  COMMERCE_OUTPUT_META,
   PowerToolsPanel,
+  type CommerceOptions,
   type PowerAspect,
   type PowerToolKind,
 } from "./powerTools";
@@ -65,6 +67,7 @@ IconArrowLeft,
 IconAsset,
 IconBot,
 IconBulb,
+IconCart,
 IconCompose,
 IconFolder,
 IconGauge,
@@ -8333,6 +8336,206 @@ export function CanvasWorkspace({
     [askConfirm],
   );
 
+  // 电商工坊： one product photo + name/selling points/platform/
+  // price → 商品图 + 商品信息 → ticked outputs （白底图 / 场景图 /
+  // 主图套图 / 详情页长图 / 模特上身 / 带货脚本+视频 / 直播切片
+  // 标题）, every output enqueued for real with the product photo
+  // as reference so appearance/colour/logo stay locked.
+  const runCommerce = useCallback(
+    async (file: File, options: CommerceOptions) => {
+      const { url, thumbUrl } = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const points = options.sellingPoints
+        .split(/\n|；|;/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const priceLine = options.price
+        ? `到手价：${options.price} 元（价格锚点，文案可提，不要编造原价/折扣）`
+        : "价格：没定，文案不要编造价格和折扣";
+      const lockLine = (refTitle: string) =>
+        `商品外观严格锁定 @${refTitle}：款式、配色、材质、Logo 与细节一模一样，只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。`;
+      const productNode = blankNode("image", origin.x, origin.y, {
+        title: `商品图·${options.productName.slice(0, 16)}`,
+        content: `用户上传的商品原图：${options.productName}。下游所有电商产出都以它为参考锁定外观。`,
+        mediaUrl: url,
+        thumbUrl,
+        status: "done",
+        aspect: "1:1",
+        asset: true,
+      });
+      const briefNode = blankNode("text", origin.x, origin.y + 540, {
+        title: `商品信息·${stamp}`,
+        content: [
+          `商品：${options.productName}`,
+          `主推平台：${options.platform}`,
+          priceLine,
+          "核心卖点：",
+          ...points.map((p, i) => `${i + 1}. ${p}`),
+          "文案口径：卖点只写上面这些，不要编造功效、销量、评价和资质；平台违禁词（最/第一/国家级等绝对化用语）不要用。",
+        ].join("\n"),
+        status: "done",
+      });
+      const colX = origin.x + nodeW(productNode) + 140;
+      const outNodes: CanvasNode[] = [];
+      const outEdges: Array<{ id: string; from: string; to: string }> = [];
+      const genQueue: Array<{ node: CanvasNode; refs: CanvasNode[] }> = [];
+      let cursorY = origin.y;
+      const place = (node: CanvasNode, step: number) => {
+        outNodes.push(node);
+        outEdges.push(
+          { id: uid(), from: productNode.id, to: node.id },
+          { id: uid(), from: briefNode.id, to: node.id },
+        );
+        cursorY += step;
+        return node;
+      };
+      for (const meta of COMMERCE_OUTPUT_META) {
+        if (!options.outputs.includes(meta.key)) continue;
+        if (meta.key === "white") {
+          const node = place(
+            blankNode("image", colX, cursorY, {
+              title: `白底图·${stamp}`,
+              aspect: "1:1",
+              content: [
+                `${options.productName} 电商白底主图：纯白背景（#FFFFFF），商品居中占画面约 80%，完整不裁切，底部一道柔和自然投影，光线均匀无色偏，边缘干净无抠图毛边。`,
+                lockLine(productNode.title),
+                "画面里不要文字、不要水印、不要道具、不要人物，符合平台白底图上架规范。",
+              ].join("\n"),
+            }),
+            500,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        } else if (meta.key === "scene") {
+          const node = place(
+            blankNode("image", colX, cursorY, {
+              title: `场景图·${stamp}`,
+              aspect: "3:4",
+              content: [
+                `${options.productName} 生活化场景图（${options.platform} 风格）：把商品放进真实使用场景里，环境干净明亮、生活气息强，商品是画面绝对主体、清晰锐利，氛围衬托卖点：${points.join("；")}。`,
+                lockLine(productNode.title),
+                "自然光、真实手机/相机拍摄质感，不要影棚感，不要文字水印。",
+              ].join("\n"),
+            }),
+            540,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        } else if (meta.key === "mainset") {
+          const node = place(
+            blankNode("image", colX, cursorY, {
+              title: `主图套图·${stamp}`,
+              aspect: "1:1",
+              count: 5,
+              content: [
+                `${options.productName} 电商主图套图共 5 张，同一商品、同一套配色与光线、版式风格统一，每张一个主题：`,
+                `①卖点主图：商品大特写 + 一句核心卖点大字「${points[0] ?? options.productName}」；②场景图：真实使用场景；③细节特写：材质/做工近景；④对比图：使用前后或与普通款对比（只比真实差异，不贬低具体品牌）；⑤规格图：尺寸/容量/适用人群信息排版。`,
+                lockLine(productNode.title),
+                "图上文字简短准确、字号大而清楚，不要错别字，不要水印。",
+              ].join("\n"),
+            }),
+            500,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        } else if (meta.key === "detail") {
+          const node = place(
+            blankNode("image", colX, cursorY, {
+              title: `详情页长图·${stamp}`,
+              aspect: "3:4",
+              content: [
+                `${options.productName} 电商详情页竖版长图（${options.platform}），从上到下分节排版：`,
+                `①头图区：商品大图 + 商品名「${options.productName}」+ 核心卖点一句；②痛点区：没用它时的麻烦（画面+短句）；③卖点图解区：逐条图解卖点——${points.join("；")}；④细节特写区：材质做工近景；⑤规格参数区：尺寸/材质/适用人群表格感排版；⑥场景收尾区：使用场景 + 行动号召${options.price ? `（到手价 ${options.price} 元）` : ""}。`,
+                lockLine(productNode.title),
+                "整图版式统一、留白舒服、文字简短准确无错别字；卖点只写商品信息里有的，不要编造功效和参数。",
+              ].join("\n"),
+            }),
+            540,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        } else if (meta.key === "model") {
+          const node = place(
+            blankNode("image", colX, cursorY, {
+              title: `模特展示·${stamp}`,
+              aspect: "3:4",
+              content: [
+                `${options.productName} ${options.modelStyle}展示图（${options.platform} 风格）：真人自然展示商品，姿态放松、表情自然，商品清晰完整、是画面主体，场景干净明亮衬托卖点：${points.join("；")}。`,
+                lockLine(productNode.title),
+                "真实拍摄质感，保留皮肤纹理，禁塑料磨皮；不要文字水印，不要复刻任何真人长相。",
+              ].join("\n"),
+            }),
+            540,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        } else if (meta.key === "video") {
+          const scriptNode = blankNode("script", colX, cursorY, {
+            title: `带货脚本·${stamp}`,
+            aspect: "9:16",
+            content: [
+              `为「${options.productName}」写 15 秒竖版带货短视频口播分镜（${options.platform}），拆成分镜表：镜号/时长/景别/画面提示词/口播台词。`,
+              `结构：0-3s 痛点钩子（一句话戳中人）→ 3-8s 商品展示+上手演示 → 8-12s 核心卖点逐条（${points.join("；")}）→ 12-15s ${options.price ? `价格锚点（到手价 ${options.price} 元）+` : ""}行动号召（点购物车/进直播间）。`,
+              "台词口语化、像真人安利，不要念广告腔；卖点只写商品信息里的，不要编造功效销量；画面提示词写清商品 @商品图 外观锁定。",
+            ].join("\n"),
+          });
+          place(scriptNode, 0);
+          const videoNode = blankNode("video", colX + nodeW(scriptNode) + 140, cursorY, {
+            title: `带货短视频·${stamp}`,
+            aspect: "9:16",
+            duration: 15,
+            content: [
+              `${options.productName} 15 秒竖版带货短视频（${options.platform} UGC 安利风）：真人手持/使用商品对镜头口播，节奏明快。`,
+              `口播要点：先痛点钩子，再展示商品，逐条说卖点——${points.join("；")}，${options.price ? `最后报到手价 ${options.price} 元并号召点购物车` : "最后号召点购物车/进直播间"}。台词以 @${scriptNode.title} 脚本为准。`,
+              lockLine(productNode.title),
+              "手机直出质感、自然光、真实皮肤纹理；商品全程清晰露出，不要字幕水印，不要其他品牌露出。",
+            ].join("\n"),
+          });
+          outNodes.push(videoNode);
+          outEdges.push(
+            { id: uid(), from: productNode.id, to: videoNode.id },
+            { id: uid(), from: scriptNode.id, to: videoNode.id },
+          );
+          cursorY += 560;
+          genQueue.push(
+            { node: scriptNode, refs: [productNode, briefNode] },
+            { node: videoNode, refs: [productNode, scriptNode] },
+          );
+        } else if (meta.key === "livetitles") {
+          const node = place(
+            blankNode("text", colX, cursorY, {
+              title: `直播切片标题·${stamp}`,
+              content: [
+                `为「${options.productName}」（${options.platform} 直播带货）写直播切片文案包，分节输出：`,
+                `①切片标题 10 个：每个 ≤20 字，带钩子（痛点/反差/价格/场景），逐个编号，卖点只用这些——${points.join("；")}${options.price ? `；到手价 ${options.price} 元可写进标题` : ""}。`,
+                "②封面大字 5 组：每组主标题（≤8 字）+ 副标题（≤12 字）。",
+                "③开场留人话术 3 句、憋单话术 2 句、逼单话术 2 句：口语化、像真人主播，不要绝对化违禁词（最/第一/国家级），不要编造库存和销量。",
+                "④话题标签 8 个：品类词+场景词+人群词。",
+              ].join("\n"),
+            }),
+            380,
+          );
+          genQueue.push({ node, refs: [productNode, briefNode] });
+        }
+      }
+      addNodes([productNode, briefNode, ...outNodes], outEdges, false);
+      const firstOut = outNodes[0];
+      if (firstOut) setSelectedIds([firstOut.id]);
+      window.setTimeout(() => locateNodeRef.current?.(productNode), 80);
+      const labels = COMMERCE_OUTPUT_META.filter((m) =>
+        options.outputs.includes(m.key),
+      ).map((m) => m.label);
+      await withGenerateGate(
+        genQueue.length,
+        "生成前确认",
+        `将开始电商素材包生成：${labels.join("、")}，共 ${genQueue.length} 个生成任务（商品图作参考锁定外观）。确认开始？`,
+        async () => {
+          for (const item of genQueue) {
+            await handleGenerate(item.node, item.refs);
+          }
+        },
+      );
+      showToast(`电商素材包已开始：${labels.join("、")}好了会自动填回节点`);
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
+
   const runStyleReplica = useCallback(
     async (file: File, subject: string, aspect: PowerAspect) => {
       const { url, thumbUrl } = await uploadToSpace(file);
@@ -11073,6 +11276,7 @@ export function CanvasWorkspace({
           <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="快捷入口">
             {[
+              { label: "电商工坊", icon: <IconCart size={15} />, action: () => setPowerToolsKind("commerce") },
               { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
               { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
               { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
@@ -11514,13 +11718,13 @@ export function CanvasWorkspace({
                       <span className="flex-1">额度</span>
                       {usage && <span className="text-xs text-[var(--dim)]">7天 {usage.video.success7d} 条</span>}
                     </button>
-                    <button type="button" aria-label="打开工具箱：对标反推、热舞导演、风格复刻、声音复刻、语音转写、本地部署" aria-pressed={powerToolsKind !== null}
-                      title="工具箱：对标视频反推结构与模板 / 参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
-                      onClick={() => { setMoreMenuOpen(false); setPowerToolsKind((cur) => (cur ? null : "benchmark")); }}
+                    <button type="button" aria-label="打开工具箱：电商工坊、对标反推、热舞导演、风格复刻、声音复刻、语音转写、本地部署" aria-pressed={powerToolsKind !== null}
+                      title="工具箱：电商工坊（商品图出套图/详情/带货视频）/ 对标视频反推结构与模板 / 参考图复刻风格 / 声音复刻配音 / 录音转文字节点 / 本地部署与数据包导出"
+                      onClick={() => { setMoreMenuOpen(false); setPowerToolsKind((cur) => (cur ? null : "commerce")); }}
                       className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
                       <span className="text-amber-300"><IconBolt size={16} /></span>
                       <span className="flex-1">工具箱</span>
-                      <span className="text-xs text-[var(--dim)]">对标/复刻/转写</span>
+                      <span className="text-xs text-[var(--dim)]">电商/对标/复刻/转写</span>
                     </button>
                     <button type="button" aria-label="打开灵感库" title="灵感库：分类流程卡，一键套用到画布或交给 Agent"
                       onClick={() => { setMoreMenuOpen(false); setInspirationOpen(true); }}
@@ -12047,6 +12251,7 @@ export function CanvasWorkspace({
           canvasTitle={title}
           nodeCount={nodes.length}
           mediaCount={nodes.filter((n) => n.mediaUrl && !n.mediaUrl.startsWith("blob:")).length}
+          onCommerce={runCommerce}
           onBenchmark={runBenchmark}
           onHotDance={runHotDance}
           onStyleReplica={runStyleReplica}

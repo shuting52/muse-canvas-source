@@ -537,6 +537,17 @@ export const IconMic = ({ size }: { size?: number }) =>
     size,
   );
 
+// 电商工坊 / 电商技能.
+export const IconCart = ({ size }: { size?: number }) =>
+  base(
+    <>
+      <path d="M3 4h2.2l2.3 11.2a1.8 1.8 0 0 0 1.8 1.4h7.9a1.8 1.8 0 0 0 1.8-1.4L20.5 8H6" />
+      <circle cx="10" cy="20.4" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="17.5" cy="20.4" r="1.3" fill="currentColor" stroke="none" />
+    </>,
+    size,
+  );
+
 // Asset lock （只改指定资产）: locked nodes are never regenerated,
 // deleted or moved until the user unlocks them.
 export const IconLock = ({ size }: { size?: number }) =>
