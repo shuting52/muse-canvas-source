@@ -60,6 +60,7 @@ platformName,
 type PublishItem,
 } from "./publishCenter";
 import { hardReopenCanvas } from "./reopen";
+import { TIER_LABEL, TIER_LAYOUT, tierForWidth } from "./adaptive";
 import {
 FLOW_STEPS,
 InspirationLibrary,
@@ -4194,7 +4195,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up absolute left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)] ${lifted ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] md:left-[calc(50%+28px)] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -4231,7 +4232,7 @@ function GeneratorPanel({
           )}
           <div className="relative">
             {menu && (
-              <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-72 overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
+              <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
                 aria-label={menu.kind === "at" ? "引用节点" : "快捷模板"}>
                 <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
                   {menu.kind === "at" ? "引用节点（@）" : "快捷模板（/）"}
@@ -4951,6 +4952,10 @@ export function CanvasWorkspace({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const initializedRef = useRef(false);
   const framedRef = useRef(false);
+  // Last wrap size the adaptive-resize effect has seen; null until
+  // the opening frame lands, so the first real size never counts
+  // as a "resize" and re-frames over the restored viewport.
+  const prevSizeRef = useRef<{ w: number; h: number } | null>(null);
   const dirtyRef = useRef(false);
   const gestureRef = useRef<Gesture | null>(null);
   // Single-instance guard for the 添加下游节点 menu: each port-drag
@@ -5196,26 +5201,48 @@ export function CanvasWorkspace({
     return { minX, minY, maxX, maxY, bw: maxX - minX, bh: maxY - minY };
   }, []);
 
-  // Opening frame: readable zoom floor (>= 0.75), anchored at the
-  // first nodes clear of the left rail. Only the manual 适应全部
-  // button may shrink below that to show the whole board.
-  const frameReadable = useCallback(
+  // 自动适配 framing: present the board at the current device's
+  // size. The usable rect is the screen minus the floating chrome
+  // (left rail, top bar, bottom dock/zoom cluster, per-tier
+  // reserves in adaptive.ts); the whole board fits inside it
+  // whenever the fit zoom stays readable for that tier (phone
+  // floor — a phone shows the board phone-sized, not at desktop
+  // zoom with nodes spilling off-screen). A board too big
+  // to read whole anchors its top-left clear of the rail/top bar
+  // at the floor zoom; only the manual 适应全部 button shrinks
+  // below the floor to show everything at once.
+  const frameAdaptive = useCallback(
     (list: CanvasNode[]) => {
       const { w, h } = stateRef.current.size;
       if (w === 0 || h === 0) return;
+      const layout = TIER_LAYOUT[tierForWidth(w)];
       if (list.length === 0) {
-        setViewport({ x: w / 2, y: h / 2, k: 1 });
+        setViewport({
+          x: RAIL_W + (w - RAIL_W) / 2,
+          y: h / 2,
+          k: layout.emptyK,
+        });
         return;
       }
       const b = boundsOf(list);
-      const fitK = Math.min((w - RAIL_W - 48) / b.bw, (h - 150) / b.bh);
-      if (fitK >= 0.78) {
+      const availW = Math.max(80, w - RAIL_W - layout.sideReserve * 2);
+      const availH = Math.max(80, h - layout.topReserve - layout.bottomReserve);
+      const fitK = Math.min(availW / b.bw, availH / b.bh);
+      if (fitK >= layout.floorK) {
         const k = Math.min(fitK, 1);
-        setViewport({ x: RAIL_W + (w - RAIL_W) / 2 - (b.minX + b.bw / 2) * k, y: h / 2 - (b.minY + b.bh / 2) * k, k });
+        setViewport({
+          x: RAIL_W + layout.sideReserve + availW / 2 - (b.minX + b.bw / 2) * k,
+          y: layout.topReserve + availH / 2 - (b.minY + b.bh / 2) * k,
+          k,
+        });
         return;
       }
-      const k = w < 640 ? 0.75 : 0.85;
-      setViewport({ x: RAIL_W + 14 - b.minX * k, y: (w <= 768 ? 76 : 72) - b.minY * k, k });
+      const k = layout.floorK;
+      setViewport({
+        x: RAIL_W + layout.sideReserve - b.minX * k,
+        y: layout.topReserve - b.minY * k,
+        k,
+      });
     },
     [boundsOf],
   );
@@ -5223,10 +5250,17 @@ export function CanvasWorkspace({
   const fitAll = useCallback(
     (list: CanvasNode[]) => {
       const { w, h } = stateRef.current.size;
-      if (w === 0 || list.length === 0) return;
+      if (w === 0 || h === 0 || list.length === 0) return;
+      const layout = TIER_LAYOUT[tierForWidth(w)];
       const b = boundsOf(list);
-      const k = clamp(Math.min((w - RAIL_W - 56) / b.bw, (h - 140) / b.bh), MIN_K, 1.05);
-      setViewport({ x: RAIL_W + (w - RAIL_W) / 2 - (b.minX + b.bw / 2) * k, y: h / 2 - (b.minY + b.bh / 2) * k, k });
+      const availW = Math.max(80, w - RAIL_W - layout.sideReserve * 2);
+      const availH = Math.max(80, h - layout.topReserve - layout.bottomReserve);
+      const k = clamp(Math.min(availW / b.bw, availH / b.bh), MIN_K, 1.05);
+      setViewport({
+        x: RAIL_W + layout.sideReserve + availW / 2 - (b.minX + b.bw / 2) * k,
+        y: layout.topReserve + availH / 2 - (b.minY + b.bh / 2) * k,
+        k,
+      });
     },
     [boundsOf],
   );
@@ -5301,13 +5335,20 @@ export function CanvasWorkspace({
     return () => observer.disconnect();
   }, [loaded]);
 
-  // First frame once we know the screen size: restore this size
-  // bucket's viewport from localStorage (zoom clamped readable), or
-  // frame the first nodes. The server never stores a viewport.
+  // First frame once we know the screen size: restore this device
+  // tier's viewport from localStorage, or auto-fit the board to
+  // this screen. The restore zoom floor is per-tier (a phone
+  // viewport the user pinched out to must not snap back to a
+  // desktop-readable zoom on reopen), and a viewport saved at a
+  // different exact size within the tier (another phone, rotated)
+  // is center-anchored onto the current size. The server never
+  // stores a viewport.
   useEffect(() => {
     if (!loaded || framedRef.current || size.w === 0) return;
     framedRef.current = true;
-    const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
+    prevSizeRef.current = size;
+    const bucket = tierForWidth(size.w);
+    const layout = TIER_LAYOUT[bucket];
     try {
       const raw =
         localStorage.getItem(`muse-canvas-viewport-${canvasId}-${bucket}`) ??
@@ -5315,13 +5356,17 @@ export function CanvasWorkspace({
           ? localStorage.getItem(`muse-canvas-viewport-${bucket}`)
           : null);
       if (raw) {
-        const saved = JSON.parse(raw) as Viewport;
+        const saved = JSON.parse(raw) as Viewport & { w?: number; h?: number };
         if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && saved.k > 0) {
-          const k = clamp(saved.k, 0.75, MAX_K);
+          const shifted = {
+            x: saved.x + (Number.isFinite(saved.w) ? (size.w - (saved.w ?? size.w)) / 2 : 0),
+            y: saved.y + (Number.isFinite(saved.h) ? (size.h - (saved.h ?? size.h)) / 2 : 0),
+          };
+          const k = clamp(saved.k, layout.restoreFloorK, MAX_K);
           const ratio = k / saved.k;
           const restored = {
-            x: size.w / 2 - (size.w / 2 - saved.x) * ratio,
-            y: size.h / 2 - (size.h / 2 - saved.y) * ratio,
+            x: size.w / 2 - (size.w / 2 - shifted.x) * ratio,
+            y: size.h / 2 - (size.h / 2 - shifted.y) * ratio,
             k,
           };
           // Sanity: nodes move between visits (Agent builds new
@@ -5347,23 +5392,51 @@ export function CanvasWorkspace({
         }
       }
     } catch {
-      /* localStorage unavailable: frame readable below */
+      /* localStorage unavailable: auto-fit below */
     }
-    frameReadable(stateRef.current.nodes);
-  }, [loaded, size, frameReadable, canvasId]);
+    frameAdaptive(stateRef.current.nodes);
+  }, [loaded, size, frameAdaptive, canvasId]);
 
   useEffect(() => {
     if (!framedRef.current || size.w === 0) return;
-    const bucket = size.w < 640 ? "phone" : size.w < 1100 ? "tablet" : "desktop";
+    const bucket = tierForWidth(size.w);
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(`muse-canvas-viewport-${canvasId}-${bucket}`, JSON.stringify(viewport));
+        localStorage.setItem(
+          `muse-canvas-viewport-${canvasId}-${bucket}`,
+          JSON.stringify({ ...viewport, w: size.w, h: size.h }),
+        );
       } catch {
         /* ignore */
       }
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [viewport, size.w, canvasId]);
+  }, [viewport, size, canvasId]);
+
+  // 实时适配： rotation / window resize after the opening frame.
+  // Crossing a device tier (phone↔tablet↔desktop) or flipping
+  // orientation re-fits the board to the new screen size — that
+  // is the moment the presentation size changes. A same-tier
+  // resize (dragging a desktop window, mobile browser chrome or
+  // keyboard showing/hiding) keeps the world point at screen
+  // center fixed, so content never jumps or slides off-screen.
+  useEffect(() => {
+    if (!framedRef.current || size.w === 0 || size.h === 0) return;
+    const prev = prevSizeRef.current;
+    prevSizeRef.current = size;
+    if (!prev || (prev.w === size.w && prev.h === size.h)) return;
+    const tier = tierForWidth(size.w);
+    const tierChanged = tierForWidth(prev.w) !== tier;
+    const orientationFlipped = prev.w >= prev.h !== size.w >= size.h;
+    if (tierChanged || orientationFlipped) {
+      frameAdaptive(stateRef.current.nodes);
+      showToast(`已按${TIER_LABEL[tier]}尺寸适配画布`);
+      return;
+    }
+    const dx = (size.w - prev.w) / 2;
+    const dy = (size.h - prev.h) / 2;
+    setViewport((vp) => ({ ...vp, x: vp.x + dx, y: vp.y + dy }));
+  }, [size, frameAdaptive, showToast]);
 
   const doSave = useCallback(async () => {
     // Single-flight: a save requested mid-save queues exactly one
@@ -9410,13 +9483,13 @@ export function CanvasWorkspace({
         setSelectedEdgeId(null);
         setSelectedGroupId(null);
         setProjectMenu(false);
-        frameReadable(data.nodes);
+        frameAdaptive(data.nodes);
         showToast(`已导入 ${data.nodes.length} 个节点`);
       } catch {
         showToast("导入失败：文件读不出来");
       }
     },
-    [frameReadable, markDirty, showToast],
+    [frameAdaptive, markDirty, showToast],
   );
 
   /* ---------- gestures ---------- */
@@ -10132,6 +10205,11 @@ export function CanvasWorkspace({
   }, [groups, nodes, boundsOf]);
 
   const k = viewport.k;
+  // 自动适配： current device tier from the live wrap size; the
+  // top bar compacts further on narrow phones so every entry
+  // stays visible without overflowing the row.
+  const tier = tierForWidth(size.w);
+  const compactTop = size.w > 0 && size.w < 400;
   const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
   const selectedEdgeMid = (() => {
     if (!selectedEdge) return null;
@@ -10412,10 +10490,35 @@ export function CanvasWorkspace({
     if (multi && selectedIds[0] !== node.id) return null;
     const btn =
       "grid h-8 w-8 place-items-center rounded-full text-[#d8d8de] transition hover:bg-white/10 hover:text-white";
+    // 自动适配： the toolbar counter-scales to a constant screen
+    // size, so on a phone its full button row is wider than the
+    // screen. Cap its width to the screen (clear of the left
+    // rail), wrap buttons onto extra rows, shift it left when the
+    // node sits near the right edge, and flip it below the node
+    // when the node is up against the top bar. Widths here are
+    // screen px: the scale(1/k) below cancels the world zoom.
+    const nodeScreenX = node.x * k + viewport.x;
+    const nodeScreenY = node.y * k + viewport.y;
+    const toolbarMaxW = Math.max(232, size.w - 76);
+    const desiredLeft = clamp(
+      nodeScreenX,
+      68,
+      Math.max(68, size.w - 8 - toolbarMaxW),
+    );
+    const shiftX = (desiredLeft - nodeScreenX) / k;
+    const flipBelow = nodeScreenY < 150;
     return (
       <div
-        className="glass absolute left-0 z-20 flex items-center gap-0.5 rounded-full px-1.5 py-1"
-        style={{ bottom: "calc(100% + 6px)", transform: `scale(${1 / k})`, transformOrigin: "bottom left" }}
+        className="glass absolute left-0 z-20 flex flex-wrap items-center gap-0.5 rounded-[20px] px-1.5 py-1"
+        style={{
+          ...(flipBelow
+            ? { top: "calc(100% + 6px)" }
+            : { bottom: "calc(100% + 6px)" }),
+          maxWidth: toolbarMaxW,
+          width: "max-content",
+          transform: `translateX(${shiftX}px) scale(${1 / k})`,
+          transformOrigin: flipBelow ? "top left" : "bottom left",
+        }}
         onPointerDown={(e) => e.stopPropagation()}
       >
         {multi && <span className="px-1.5 text-xs text-[var(--dim)]">已选 {selectedIds.length}</span>}
@@ -10643,7 +10746,11 @@ export function CanvasWorkspace({
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
 
   return (
-    <div className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+    <div
+      className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"
+      data-device-tier={tier}
+      data-viewport-k={k.toFixed(3)}
+    >
       <main ref={wrapRef} className="absolute inset-0">
         <div
           ref={surfaceRef}
@@ -11560,7 +11667,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {selectedIds.length > 1 && !dragActive && (
-          <div className={`glass absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -11627,40 +11734,40 @@ export function CanvasWorkspace({
             <button type="button" aria-label="撤销" title="撤销（Ctrl+Z）"
               disabled={undoCount === 0}
               onClick={undo}
-              className="grid h-11 w-11 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
               <IconUndo size={15} />
             </button>
             <button type="button" aria-label="重做" title="重做（Ctrl+Shift+Z）"
               disabled={redoCount === 0}
               onClick={redo}
-              className="grid h-11 w-11 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full transition hover:bg-white/5 disabled:opacity-30 sm:h-8 sm:w-8">
               <IconRedo size={15} />
             </button>
             <span className="mx-0.5 h-5 w-px bg-white/10" />
             <button type="button" aria-label="缩小画布" title="缩小"
               onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / 1.25)}
-              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconMinus size={15} />
             </button>
             <button type="button" aria-label="重置缩放为 100%" title="重置为 100%"
               onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / k)}
-              className="min-h-11 w-12 text-center font-mono text-xs text-[var(--dim)] hover:text-[var(--text)] sm:min-h-8">
+              className="min-h-11 w-11 text-center font-mono text-xs text-[var(--dim)] hover:text-[var(--text)] sm:min-h-8">
               {Math.round(k * 100)}%
             </button>
             <button type="button" aria-label="放大画布" title="放大"
               onClick={() => zoomAt(size.w / 2, size.h / 2, 1.25)}
-              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconPlus size={15} />
             </button>
             <span className="mx-0.5 h-5 w-px bg-white/10" />
             <button type="button" aria-label="适应全部节点" title="适应全部节点"
               onClick={() => fitAll(nodes)}
-              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconFit size={15} />
             </button>
             <button type="button" aria-label="一键整理画布" title="一键整理画布"
               onClick={autoLayout}
-              className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
+              className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconLayout size={15} />
             </button>
           </div>
@@ -12020,6 +12127,12 @@ export function CanvasWorkspace({
                 onClick={() => { setProjectMenu(false); void handleBackHome(); }} />
               <MenuItem icon={<IconFit size={15} />} label="适应全部节点" hint="看全貌"
                 onClick={() => { fitAll(nodes); setProjectMenu(false); }} />
+              <MenuItem icon={<IconExpand size={15} />} label="自动适配当前屏幕" hint={`${TIER_LABEL[tier]}尺寸`}
+                onClick={() => {
+                  frameAdaptive(nodes);
+                  setProjectMenu(false);
+                  showToast(`已按${TIER_LABEL[tier]}尺寸适配画布`);
+                }} />
               <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="工位排版"
                 onClick={() => { autoLayout(); setProjectMenu(false); }} />
               <MenuItem icon={<IconTemplate size={15} />} label="打开起始卡" hint="素材/模板/角色/灵感/短剧"
@@ -12115,14 +12228,14 @@ export function CanvasWorkspace({
               <button type="button" aria-label="打开艺术字助手" title="艺术字助手：姓氏头像壁纸/艺术字海报/产品详情/直播展台/婚庆请柬/节日贺卡/店铺招牌/表情包改字，一键建节点直接生成"
                 onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setArtTextOpen(true); }}
                 className="glass pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-0.5 pr-0.5 text-xs font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-1.5 sm:pr-1.5 xl:gap-2 xl:pl-3 xl:pr-3.5 xl:text-sm">
-                <span className="text-amber-300 max-xl:hidden"><IconText size={17} /></span>
-                艺术字<span className="max-xl:hidden">助手</span>
+                <span className={`text-amber-300 ${compactTop ? "" : "max-xl:hidden"}`}><IconText size={17} /></span>
+                {!compactTop && <>艺术字<span className="max-xl:hidden">助手</span></>}
               </button>
               <button type="button" aria-label="打开短剧工作室" title="短剧工作室：剧本→三视图/场景→分镜表→分镜图→镜头视频→配音→时间线"
                 onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); openStudio(); }}
                 className="glass pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-0.5 pr-0.5 text-xs font-medium text-rose-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-1.5 sm:pr-1.5 xl:gap-2 xl:pl-3 xl:pr-3.5 xl:text-sm">
-                <span className="text-rose-300 max-xl:hidden"><IconClapper size={17} /></span>
-                短剧<span className="max-xl:hidden">工作室</span>
+                <span className={`text-rose-300 ${compactTop ? "" : "max-xl:hidden"}`}><IconClapper size={17} /></span>
+                {!compactTop && <>短剧<span className="max-xl:hidden">工作室</span></>}
               </button>
               <button type="button" aria-label="打开 Agent 创作面板" title="和 Agent 一起创作：技能、@主体、自动建节点生成"
                 onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); openAgent({ focus: true }); }}
@@ -12289,7 +12402,7 @@ export function CanvasWorkspace({
 
         {toast && (
           <div role="status"
-            className="glass-strong absolute left-1/2 top-safe-offset-32 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-sm font-medium text-white">
+            className="glass-strong absolute left-1/2 top-safe-offset-32 z-[70] flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-sm font-medium text-white">
             <IconCheck size={15} />
             {toast}
           </div>

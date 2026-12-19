@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { useDeviceTier } from "./adaptive";
 import {
 INSPIRATIONS,
 type Inspiration,
@@ -333,6 +334,8 @@ export function HomePage({
     opts?: { openPublish?: boolean },
   ) => void;
 }) {
+  // 自动适配： same phone/tablet/desktop tiers as the canvas.
+  const { tier } = useDeviceTier();
   const [canvases, setCanvases] = useState<CanvasSummary[] | null>(
     readHomeCache,
   );
@@ -955,7 +958,7 @@ export function HomePage({
   );
 
   return (
-    <div className="h-dvh overflow-y-auto bg-[#09090c] text-[var(--text)]">
+    <div className="h-dvh overflow-y-auto overflow-x-hidden bg-[#09090c] text-[var(--text)]" data-device-tier={tier}>
       <div className="mx-auto w-full max-w-[1520px] px-4 pb-16 pt-safe-offset-5 sm:px-6">
         <header className="flex flex-wrap items-start gap-4">
           <div className="min-w-0 flex-1">
@@ -1138,7 +1141,7 @@ export function HomePage({
                 ? `连接有点慢，正在自动重试（第 ${loadAttempt} 次）…`
                 : "正在打开你的作品…"}
             </p>
-            <div className="mt-4 columns-2 gap-5 md:columns-3 xl:columns-4" aria-label="正在加载作品列表">
+            <div className="mt-4 columns-2 gap-5 min-[640px]:columns-3 min-[1100px]:columns-4" aria-label="正在加载作品列表">
               {[0, 1, 2, 3, 4, 5].map((i) => (
                 <div key={i} className="mb-5 break-inside-avoid animate-pulse">
                   <div className={`rounded-2xl bg-white/5 ${ASPECTS[i % ASPECTS.length]}`} />
@@ -1211,7 +1214,7 @@ export function HomePage({
 
         {canvases !== null && cards.length > 0 && (
           <main
-            className="mt-6 columns-2 gap-5 md:columns-3 xl:columns-4"
+            className="mt-6 columns-2 gap-5 min-[640px]:columns-3 min-[1100px]:columns-4"
             aria-label="作品广场列表"
           >
             {cards.map((card, index) =>

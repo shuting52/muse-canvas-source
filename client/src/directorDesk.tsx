@@ -19,6 +19,7 @@
 // the merge job already applies for real with ffmpeg.
 
 import {
+useEffect,
 useRef,
 useState,
 type KeyboardEvent as ReactKeyboardEvent,
@@ -191,9 +192,13 @@ const MIN_EXPANDED_HEIGHT = 110;
 const TIMELINE_HEIGHT_KEY = "muse-canvas-timeline-height-v2";
 
 function clampTimelineHeight(height: number): number {
+  // 自动适配： the dock never takes more than ~42% of the screen
+  // height, so a phone in landscape (or a short window) keeps the
+  // canvas usable above it instead of the dock eating half the
+  // screen.
   const max =
     typeof window !== "undefined"
-      ? Math.max(MIN_EXPANDED_HEIGHT, Math.min(320, window.innerHeight * 0.5))
+      ? Math.max(MIN_EXPANDED_HEIGHT, Math.min(320, window.innerHeight * 0.42))
       : 320;
   return Math.round(Math.max(MIN_EXPANDED_HEIGHT, Math.min(max, height)));
 }
@@ -205,7 +210,7 @@ function loadTimelineHeight(): number {
   } catch {
     /* storage unavailable: default height */
   }
-  return DEFAULT_EXPANDED_HEIGHT;
+  return clampTimelineHeight(DEFAULT_EXPANDED_HEIGHT);
 }
 
 function saveTimelineHeight(height: number): void {
@@ -269,6 +274,18 @@ export function TimelineDock({
     : "输入目标时长后这里预览精剪结果。时长带「（估）」的是按节点时长估算。";
 
   const [expandedHeight, setExpandedHeight] = useState(loadTimelineHeight);
+  // Rotation / window resize: re-clamp to the new screen height so
+  // the dock shrinks back instead of covering the canvas.
+  useEffect(() => {
+    const onResize = () =>
+      setExpandedHeight((h) => clampTimelineHeight(h));
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+    };
+  }, []);
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef<{
     startY: number;
