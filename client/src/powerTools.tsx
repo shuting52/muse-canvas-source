@@ -41,18 +41,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  IconAudio,
-  IconBolt,
-  IconCart,
-  IconCheck,
-  IconDownload,
-  IconImage,
-  IconMic,
-  IconStop,
-  IconTarget,
-  IconUpload,
-  IconVolume,
-  IconX,
+IconAudio,
+IconBolt,
+IconCart,
+IconCheck,
+IconDownload,
+IconImage,
+IconMic,
+IconStop,
+IconTarget,
+IconUpload,
+IconVolume,
+IconX,
 } from "./icons";
 
 export type PowerToolKind =

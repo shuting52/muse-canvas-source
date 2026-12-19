@@ -29,38 +29,38 @@ import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
 import { SkillCenter } from "./skillCenter";
 import {
-  COMMERCE_OUTPUT_META,
-  PowerToolsPanel,
-  type CommerceOptions,
-  type PowerAspect,
-  type PowerToolKind,
+COMMERCE_OUTPUT_META,
+PowerToolsPanel,
+type CommerceOptions,
+type PowerAspect,
+type PowerToolKind,
 } from "./powerTools";
 import { VoiceInputButton } from "./voiceInput";
 import {
-  TimelineDock,
-  fineCutPlan,
-  formatSeconds,
-  loadDeskMode,
-  saveDeskMode,
-  type DeskMode,
-  type TimelineClip,
+TimelineDock,
+fineCutPlan,
+formatSeconds,
+loadDeskMode,
+saveDeskMode,
+type DeskMode,
+type TimelineClip,
 } from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
 import {
-  PublishCenter,
-  SUPPORTED_PLATFORM_IDS,
-  platformName,
-  type PublishItem,
+PublishCenter,
+SUPPORTED_PLATFORM_IDS,
+platformName,
+type PublishItem,
 } from "./publishCenter";
 import { hardReopenCanvas } from "./reopen";
 import {
-  FLOW_STEPS,
-  InspirationLibrary,
-  PERMISSION_META,
-  loadPermission,
-  savePermission,
-  type Inspiration,
-  type PermissionLevel,
+FLOW_STEPS,
+InspirationLibrary,
+PERMISSION_META,
+loadPermission,
+savePermission,
+type Inspiration,
+type PermissionLevel,
 } from "./creationFlow";
 import {
 IconArrowLeft,

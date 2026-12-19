@@ -10,20 +10,20 @@
 // single open-canvas path either way.
 
 import {
-  Suspense,
-  lazy,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ComponentType,
+Suspense,
+lazy,
+useCallback,
+useEffect,
+useRef,
+useState,
+type ComponentType,
 } from "react";
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
 import {
-  consumeReopenTarget,
-  hardReopenCanvas,
-  rememberCurrentCanvas,
+consumeReopenTarget,
+hardReopenCanvas,
+rememberCurrentCanvas,
 } from "./reopen";
 
 // Chunk download with bounded automatic retries: one stalled

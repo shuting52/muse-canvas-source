@@ -23,13 +23,13 @@
 
 import { useState } from "react";
 import {
-  IconBulb,
-  IconClapper,
-  IconFilm,
-  IconImage,
-  IconSparkles,
-  IconVideo,
-  IconX,
+IconBulb,
+IconClapper,
+IconFilm,
+IconImage,
+IconSparkles,
+IconVideo,
+IconX,
 } from "./icons";
 
 /* ---------------- 创作流程模板 ---------------- */

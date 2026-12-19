@@ -19,18 +19,18 @@
 // the merge job already applies for real with ffmpeg.
 
 import {
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
+useRef,
+useState,
+type KeyboardEvent as ReactKeyboardEvent,
+type PointerEvent as ReactPointerEvent,
 } from "react";
 import {
-  IconChevronDown,
-  IconChevronUp,
-  IconClapper,
-  IconCompose,
-  IconFilm,
-  IconLock,
+IconChevronDown,
+IconChevronUp,
+IconClapper,
+IconCompose,
+IconFilm,
+IconLock,
 } from "./icons";
 
 export type DeskMode = "director" | "editor";

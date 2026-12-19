@@ -8,16 +8,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ApiResponse } from "./api";
 import { PC_SKILLS } from "./pcSkills";
 import {
-  IconArrowLeft,
-  IconCheck,
-  IconPlay,
-  IconPlus,
-  IconSearch,
-  IconSparkles,
-  IconTrash,
-  IconUpload,
-  IconWand,
-  IconX,
+IconArrowLeft,
+IconCheck,
+IconPlay,
+IconPlus,
+IconSearch,
+IconSparkles,
+IconTrash,
+IconUpload,
+IconWand,
+IconX,
 } from "./icons";
 
 type CustomSkill = ApiResponse<typeof api, "listAgentSkills">["skills"][number];

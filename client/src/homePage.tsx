@@ -52,9 +52,6 @@ import coverSciencePlanets from "./assets/plaza/science-planets.jpg";
 import coverSuspenseDoor from "./assets/plaza/suspense-door.jpg";
 import coverTrailerDesert from "./assets/plaza/trailer-desert.jpg";
 import coverUgcSkincare from "./assets/plaza/ugc-skincare.jpg";
-import coverBoliHome from "./assets/plaza/boli-website-home.jpg";
-import coverBoliPrompts from "./assets/plaza/boli-website-prompts.jpg";
-import coverBoliCfNav from "./assets/plaza/boli-app-cf-nav.jpg";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -138,7 +135,6 @@ function formatUpdated(iso: string): string {
 const PLAZA_TABS = [
   "精选画布",
   "我的",
-  "boli资源",
   "网上参考",
   "商业广告",
   "专业影视",
@@ -149,7 +145,7 @@ const PLAZA_TABS = [
   "全部",
 ] as const;
 type PlazaTab = (typeof PLAZA_TABS)[number];
-type PlazaCategory = Exclude<PlazaTab, "精选画布" | "我的" | "boli资源" | "网上参考" | "全部">;
+type PlazaCategory = Exclude<PlazaTab, "精选画布" | "我的" | "网上参考" | "全部">;
 
 type PlazaExample = {
   id: string;
@@ -164,29 +160,23 @@ type PlazaExample = {
   // CSS cover (toolbox-style cards without a photo cover).
   coverClass?: string;
   coverGlyph?: string;
-  // Provenance: "boli" = the user's own boli （懒得找了） repo
-  // resources (real counts from its README); "web" = a canvas work
-  // seen online, shown only as a topic/flow reference with its
-  // original author + source link, never as our own work.
-  source?: "example" | "boli" | "web";
+  // Provenance: "web" = a canvas work seen online, shown only as
+  // a topic/flow reference with its original author + source
+  // link, never as our own work.
+  source?: "example" | "web";
   sourceLabel?: string;
   sourceUrl?: string;
   author?: string;
 };
 
-const BOLI_REPO_URL = "https://github.com/shuting52/landezhaolexiangmu";
-const BOLI_SITE_URL = "https://landezhaole.pages.dev/";
 const WEB_GALLERY_URL = "https://api.seedance.nz/canvas/gallery?page=3";
 
 function sourceBadge(example: PlazaExample): string {
-  if (example.source === "boli") return "boli 资源";
   if (example.source === "web") return "来源参考";
   return "精选示例";
 }
 // 输入素材约束 (京东灵境式模板卡): what the user must bring.
 function inputConstraint(example: PlazaExample): string {
-  if (example.source === "boli")
-    return "输入：去 boli 打开对应资源，复制提示词/下载参考素材贴进节点";
   if (example.source === "web")
     return "输入：自备角色/场景参考图，不使用原作素材，只借题材与流程";
   const needsRef = example.plan.some(
@@ -197,7 +187,6 @@ function inputConstraint(example: PlazaExample): string {
     : "输入：一句话 brief 即可，素材在节点里生成";
 }
 function sourceAuthorLine(example: PlazaExample): string {
-  if (example.source === "boli") return "boli · 懒得找了";
   if (example.source === "web")
     return example.author ? `原作者 ${example.author} · 来源参考` : "来源参考";
   return "精选示例";
@@ -365,142 +354,6 @@ const PLAZA_EXAMPLES: PlazaExample[] = [
     coverClass: "bg-[linear-gradient(150deg,#14424a,#16202f_55%,#2a1a3d)]",
     coverGlyph: "选品",
   }),
-  /* ---- boli 资源（用户自己的 boli/懒得找了仓库，数字来自仓库 README） ---- */
-  {
-    id: "boli-nav",
-    category: "工具箱",
-    title: "boli 导航 · 2618 个站点",
-    desc: "boli（懒得找了）21 类 2618 个站点导航，站内搜/必应/百度/B站/网盘/谷歌多引擎，找素材站先来这查",
-    steps: ["在 boli 按分类找素材/工具站", "把选中的站名+用途记进文本节点", "素材下载后拖进画布当参考图", "常用站收藏成自己的素材清单节点"],
-    brief: "用 boli 导航找创作素材站：分类浏览 2618 个站点，选中的记进画布素材清单。",
-    plan: [
-      { type: "text", title: "素材站清单", content: "从 boli 导航（21 类 2618 站）挑的站：站名 / 用途 / 链接，逐行记" },
-      { type: "text", title: "本次要找的素材", content: "要找：____（参考图/音效/字体/模型）；关键词：____" },
-      { type: "image", title: "参考图收集", content: "把找到的参考图拖进来，后续生成引用它锁风格" },
-    ],
-    cover: coverBoliHome,
-    coverAlt: "boli 网站首页真实预览图：搜索与站点分类导航",
-    coverClass: "bg-[linear-gradient(150deg,#0f3d4a,#101827_55%,#123524)]",
-    coverGlyph: "boli 导航",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · 21 类 2618 个站点",
-    sourceUrl: BOLI_SITE_URL,
-  },
-  {
-    id: "boli-prompts",
-    category: "工具箱",
-    title: "boli 提示词库 · 669 条",
-    desc: "boli 提示词库 669 条（AI 生图 601、AI 视频 52、其他 16），点卡片展开全文复制即用，贴进节点改主体就能生成",
-    steps: ["在 boli 提示词库按生图/视频挑一条", "复制全文贴进提示词节点", "只改主体/场景/服装，保留结构词", "先样片验证再出正片"],
-    brief: "从 boli 669 条提示词里挑一条作骨架，换主体生成自己的图/视频。",
-    plan: [
-      { type: "text", title: "boli 提示词原文", content: "把从 boli 提示词库复制的全文贴这里，标注原条目名" },
-      { type: "text", title: "改后提示词", content: "主体换成：____；场景：____；其余结构词保留" },
-      { type: "image", title: "样片验证", content: "用改后提示词先出样片，验构图与风格再放大", genStage: "sample" },
-    ],
-    cover: coverBoliPrompts,
-    coverAlt: "boli 提示词库真实预览图：提示词卡片列表",
-    coverClass: "bg-[linear-gradient(150deg,#3d2a63,#141824_55%,#0d2b3d)]",
-    coverGlyph: "提示词库 669",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · 生图 601 / 视频 52 / 其他 16",
-    sourceUrl: BOLI_SITE_URL,
-  },
-  {
-    id: "boli-muse-prompts",
-    category: "专业影视",
-    title: "boli · Muse 视频提示词 255 条",
-    desc: "boli 里 255 条 Muse 视频提示词，挑一条贴进视频节点，换主体与场景就是一条新镜头",
-    steps: ["在 boli 挑一条 Muse 视频提示词", "贴进视频节点并改主体/场景/运镜", "有参考图先连参考图锁长相", "样片验动作再出正片入序列"],
-    brief: "用 boli 的 Muse 视频提示词作镜头骨架，换主体生成自己的视频镜头。",
-    plan: [
-      { type: "text", title: "Muse 视频提示词", content: "从 boli 复制的原文贴这里，主体/场景改成自己的" },
-      { type: "video", title: "镜头·样片", content: "按提示词生成，先样片验动作与运镜", genStage: "sample" },
-      { type: "sequence", title: "镜头序列", content: "满意的镜头排进序列，入时间线" },
-    ],
-    coverAlt: "",
-    coverClass: "bg-[linear-gradient(150deg,#4a2438,#1b2132_55%,#0f3d4a)]",
-    coverGlyph: "视频提示词 255",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · Muse 视频提示词 255 条",
-    sourceUrl: BOLI_SITE_URL,
-  },
-  {
-    id: "boli-gallery-pose",
-    category: "专业影视",
-    title: "boli 图库 4719 件 + 姿势 1439 条",
-    desc: "boli 图库 4719 件、姿势 1439 条：挑姿势参考锁动作，挑图库图锁构图，再引用角色卡生成",
-    steps: ["在 boli 姿势里挑目标动作", "图库里挑构图/氛围参考", "参考图拖进画布连到生成节点", "引用角色卡+姿势参考出样片"],
-    brief: "boli 图库与姿势作参考：动作和构图先定版，角色长相靠三视图锁定。",
-    plan: [
-      { type: "image", title: "姿势参考", content: "从 boli 姿势（1439 条）挑的动作参考图拖进来" },
-      { type: "image", title: "构图参考", content: "从 boli 图库（4719 件）挑的构图/氛围参考图" },
-      { type: "image", title: "角色卡", content: "角色三视图定版，后续每镜引用锁脸" },
-      { type: "video", title: "动作镜·样片", content: "引用 @角色卡 与 @姿势参考，先样片验动作", genStage: "sample" },
-    ],
-    coverAlt: "",
-    coverClass: "bg-[linear-gradient(150deg,#5c2e14,#241a2e_55%,#101827)]",
-    coverGlyph: "图库 · 姿势",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · 图库 4719 件 / 姿势 1439 条",
-    sourceUrl: BOLI_SITE_URL,
-  },
-  {
-    id: "boli-whitemodel",
-    category: "专业影视",
-    title: "boli 白膜视频 · 7 条动作参考",
-    desc: "boli 白膜视频 7 条：白膜动作先行，换角色皮肤生成，舞蹈/打斗动作不用从零描述",
-    steps: ["在 boli 挑一条白膜视频", "定角色三视图与服装", "以白膜为动作参考生成镜头", "样片验动作贴合再出正片"],
-    brief: "白膜视频作动作骨架：动作照白膜走，角色与场景换成自己的。",
-    plan: [
-      { type: "text", title: "白膜条目", content: "选的白膜视频：____；动作要点：____" },
-      { type: "image", title: "角色卡", content: "角色三视图定版：脸型发型服装体型三面一致" },
-      { type: "video", title: "换皮镜·样片", content: "引用 @角色卡，按白膜动作生成，先样片验证", genStage: "sample" },
-      { type: "compose", title: "成片", content: "拼接镜头，混入配音/BGM" },
-    ],
-    coverAlt: "",
-    coverClass: "bg-[linear-gradient(150deg,#2a3448,#141824_55%,#3d2a63)]",
-    coverGlyph: "白膜视频 7",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · 白膜视频 7 条",
-    sourceUrl: BOLI_SITE_URL,
-  },
-  {
-    id: "boli-tools",
-    category: "工具箱",
-    title: "boli 工具箱 37 个小工具",
-    desc: "boli 工具箱 37 个小工具（本站功能 10 个 + 文案娱乐/文本工具/生活计算），文案标题先在这打磨再进画布",
-    steps: ["文案/标题类先在 boli 工具箱打磨", "定稿贴进文本节点", "连到海报/封面生成节点", "出图后回看文案与画面是否对齐"],
-    brief: "boli 工具箱打磨文案标题，定稿进画布做封面/海报。",
-    plan: [
-      { type: "text", title: "文案定稿", content: "在 boli 工具箱打磨后的标题/文案贴这里" },
-      { type: "image", title: "封面/海报", content: "按文案生成封面，标题大字位置留白", genStage: "sample" },
-    ],
-    coverAlt: "",
-    coverClass: "bg-[linear-gradient(150deg,#14424a,#16202f_55%,#5c2e14)]",
-    coverGlyph: "工具箱 37",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · 工具箱 37 个小工具",
-    sourceUrl: BOLI_REPO_URL,
-  },
-  {
-    id: "boli-cf-nav",
-    category: "工具箱",
-    title: "boli CF 导航 · 103 个客户端",
-    desc: "boli CF 导航页 103 个客户端 App，魔法网络大全 260 款也在 boli 里，网络工具一处查齐",
-    steps: ["在 boli CF 导航按平台挑客户端", "需要的记进清单节点", "下载安装包走 boli 里的链接"],
-    brief: "boli CF 导航清单：103 个客户端按平台整理，挑需要的记下来。",
-    plan: [
-      { type: "text", title: "客户端清单", content: "从 boli CF 导航（103 个）挑的：名称 / 平台 / 用途" },
-    ],
-    cover: coverBoliCfNav,
-    coverAlt: "boli App CF 导航页真实预览图：客户端列表",
-    coverClass: "bg-[linear-gradient(150deg,#123524,#0b1f2a_55%,#1d1440)]",
-    coverGlyph: "CF 导航 103",
-    source: "boli",
-    sourceLabel: "boli 仓库资源 · CF 导航 103 / 魔法网络 260 款",
-    sourceUrl: BOLI_REPO_URL,
-  },
   /* ---- 网上参考（ZZAI 画布作品广场公开作品，只借题材/流程，标注原作者） ---- */
   {
     id: "web-gongque",
@@ -1032,10 +885,6 @@ export function HomePage({
     ).map((example) => ({ kind: "example", example }));
 
     if (tab === "我的") return mineCards;
-    if (tab === "boli资源")
-      return exampleCards.filter(
-        (c) => c.kind === "example" && c.example.source === "boli",
-      );
     if (tab === "网上参考")
       return exampleCards.filter(
         (c) => c.kind === "example" && c.example.source === "web",
@@ -1284,7 +1133,7 @@ export function HomePage({
               </span>
             </span>
           )}
-          <span className={`absolute left-2.5 top-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium backdrop-blur-sm ${example.source === "boli" ? "text-cyan-200" : example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
+          <span className={`absolute left-2.5 top-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium backdrop-blur-sm ${example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
             {sourceBadge(example)}
           </span>
           <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
@@ -1345,7 +1194,7 @@ export function HomePage({
               作品广场
             </h1>
             <p className="mt-1 text-sm text-[#8b8f9a]">
-              你的作品 + boli 资源 + 网上画布参考，点开看制作过程可一键同款
+              你的作品 + 精选示例 + 网上画布参考，点开看制作过程可一键同款
               {canvases ? ` · 我的画布 ${canvases.length} 个` : ""}
               {refreshing && canvases
                 ? loadAttempt > 1
@@ -1451,7 +1300,7 @@ export function HomePage({
         {/* 功能模板横滑 */}
         <div className="no-scrollbar -mx-4 mt-4 flex gap-2.5 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6" aria-label="功能模板横滑">
           {PLAZA_EXAMPLES.filter(
-            (e) => e.source === "boli" || e.source === "web" || e.category === "工具箱",
+            (e) => e.source === "web" || e.category === "工具箱",
           ).map((example) => (
             <button
               key={`strip-${example.id}`}
@@ -1464,7 +1313,7 @@ export function HomePage({
               }}
               className="w-44 shrink-0 rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:bg-white/[0.08]"
             >
-              <span className={`text-[11px] font-medium ${example.source === "boli" ? "text-cyan-200" : example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
+              <span className={`text-[11px] font-medium ${example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
                 {sourceBadge(example)} · {example.category}
               </span>
               <span className="mt-1 block truncate text-sm font-semibold text-white">{example.title}</span>
@@ -1486,7 +1335,7 @@ export function HomePage({
                 aria-pressed={tab === item}
                 onClick={() => {
                   setTab(item);
-                  if (item === "boli资源" || item === "工具箱") setMode("template");
+                  if (item === "工具箱") setMode("template");
                   if (item === "我的") setMode("short");
                 }}
                 className={`min-h-9 shrink-0 rounded-lg px-3.5 py-1.5 text-sm transition ${
@@ -1784,7 +1633,7 @@ export function HomePage({
                     <h2 className="min-w-0 flex-1 text-xl font-bold">
                       {detail.example.title}
                     </h2>
-                    <span className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${detail.example.source === "boli" ? "bg-cyan-300/15 text-cyan-200" : detail.example.source === "web" ? "bg-violet-300/15 text-violet-200" : "bg-amber-300/15 text-amber-200"}`}>
+                    <span className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${detail.example.source === "web" ? "bg-violet-300/15 text-violet-200" : "bg-amber-300/15 text-amber-200"}`}>
                       {sourceBadge(detail.example)}
                     </span>
                     <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white">

@@ -8,14 +8,14 @@
 // marked 待你登录. Other creator platforms are listed as 待接入
 // and cannot be selected until they are really wired up.
 
-import { useMemo, useState} from "react";
+import { useMemo, useState } from "react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
-import type { ApiResponse} from "./api";
+import type { ApiResponse } from "./api";
+import type { api } from "./api";
+import { IconCheck, IconCopy, IconFilm, IconSparkles, IconX } from "./icons";
 
 const FIELDS = actionFields<typeof Actions>();
-import type { api} from "./api";
-import { IconCheck, IconCopy, IconFilm, IconSparkles, IconX} from "./icons";
 
 type CanvasData = ApiResponse<typeof api, "getCanvas">;
 export type PublishItem = CanvasData["publishQueue"][number];

@@ -42,9 +42,9 @@ IconX,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
 import {
-  AgentTaskCard,
-  PERMISSION_META,
-  type PermissionLevel,
+AgentTaskCard,
+PERMISSION_META,
+type PermissionLevel,
 } from "./creationFlow";
 
 const FIELDS = actionFields<typeof Actions>();
