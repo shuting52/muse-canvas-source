@@ -3129,7 +3129,7 @@ function NodeCard({
         <div className="mt-2 flex items-center gap-1.5" onPointerDown={(e) => e.stopPropagation()}>
           {node.genStage === "none" && (
             <button type="button" aria-label={`先出样片验证：${node.title}`}
-              title="建一个低清样片节点先验证方向，确认后再出高清正片，省额度"
+              title="就在本节点低清出样片验证方向，确认后原地升级高清正片，不另建节点，省额度"
               onClick={() => onCreateSample(node)}
               className="flex min-h-9 items-center gap-1 rounded-full bg-amber-400/15 px-3 py-1.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/25 active:scale-[0.98]">
               <IconSparkles size={13} /> 先出样片
@@ -3138,10 +3138,10 @@ function NodeCard({
           {node.genStage === "sample" && (
             <>
               <span className="rounded-full bg-amber-400/12 px-2.5 py-1.5 text-[11px] text-amber-200">
-                样片{node.mediaUrl ? "已出，方向对了就确认" : "待生成，点立即生成出样片"}
+                样片{node.mediaUrl ? "已出，方向对了就确认原地升级" : "待生成，点立即生成就在本节点出样片"}
               </span>
               <button type="button" aria-label={node.mediaUrl ? `确认样片出正片：${node.title}` : `样片还没生成，先生成样片：${node.title}`}
-                title={node.mediaUrl ? "样片方向确认，出高清正片" : "先生成并看过样片，才能确认出正片"}
+                title={node.mediaUrl ? "样片方向确认，在本节点原地出高清正片" : "先生成并看过样片，才能确认出正片"}
                 disabled={generating || !node.mediaUrl}
                 onClick={() => onConfirmSample(node)}
                 className="flex min-h-9 items-center gap-1 rounded-full bg-emerald-400 px-3.5 py-1.5 text-xs font-semibold text-black transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50">
@@ -3151,7 +3151,7 @@ function NodeCard({
           )}
           {node.genStage === "final" && (
             <span className="rounded-full bg-emerald-400/12 px-2.5 py-1.5 text-[11px] text-emerald-200">
-              正片{node.sampleNodeId ? " · 由样片确认生成" : ""}
+              正片 · 样片确认后原地升级
             </span>
           )}
         </div>
@@ -6180,12 +6180,12 @@ export function CanvasWorkspace({
       if (node.genStage === "sample") {
         lines.push(
           ``,
-          `样片验证：这是低清样片，先验证方向（构图/人物一致性/动作节奏），不用追求最终画质；生成参数已按样片档（图片 1K / 视频 720p 短时长）。`,
+          `样片验证：就在本节点出低清样片，先验证方向（构图/人物一致性/动作节奏），不用追求最终画质；生成参数已按样片档（图片 1K / 视频 720p 短时长），结果直接回填本节点，不另建节点。`,
         );
       } else if (node.genStage === "final") {
         lines.push(
           ``,
-          `正片生成：样片已确认，这是高清正片。严格以参考媒体里的样片为基准保持构图、人物、服装、动作一致，只提升画质与细节，不要改方向。`,
+          `正片生成：样片已确认，就在本节点原地升级高清正片。严格以参考媒体里的样片（本节点当前媒体）为基准保持构图、人物、服装、动作一致，只提升画质与细节，不要改方向，结果直接回填本节点，不另建节点。`,
         );
       }
       const refVideoTitles = referenceMedia
@@ -6434,8 +6434,17 @@ export function CanvasWorkspace({
   // 生成 = enqueue a job; the server spawns the generating agent and
   // the result lands back on this node. No clipboard, no modal.
   const handleGenerate = useCallback(
-    async (node: CanvasNode, extraRefs: CanvasNode[] = []): Promise<boolean> => {
-      const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+    async (
+      node: CanvasNode,
+      extraRefs: CanvasNode[] = [],
+      // In-place stage upgrades （先出样片 / 确认出正片） patch the
+      // node and generate in the same click: stateRef still holds
+      // the pre-patch node, so the patch rides along as an override
+      // and wins over the stored fields for this request.
+      override?: Partial<CanvasNode>,
+    ): Promise<boolean> => {
+      const stored = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      const current = override ? { ...stored, ...override } : stored;
       if (current.locked) {
         showToast(`「${current.title}」已锁定，不会重新生成；先解锁再生成`);
         return false;
@@ -6453,7 +6462,7 @@ export function CanvasWorkspace({
           "确认生成",
           () => {
             gateBypassRef.current += 1;
-            void handleGenerate(current, extraRefs);
+            void handleGenerate(current, extraRefs, override);
           },
         );
         return false;
@@ -6849,8 +6858,6 @@ export function CanvasWorkspace({
     [markDirty, patchNode, sequenceClipsOf, showToast],
   );
 
-  // 样片→正片第一段： clone as a low-cost sample take (image 1K /
-  // video 720p short) awaiting confirmation before the final.
   // 按目标时长精剪： allocate the target across timeline clips
   // (directorDesk.fineCutPlan), write the result into the compose
   // node's 选段合成方案 (creating + wiring the compose node when
@@ -6945,70 +6952,227 @@ export function CanvasWorkspace({
     [addNodes, clipDurations, deskMode, handleGenerate, markDirty, patchNode, showToast, targetSeconds],
   );
 
-  const createSample = useCallback(
+  // 样片→正片原地升级 (user 2026-12-19: 「明明可以直接生成，你非要
+  // 另外搞一个；点击左边的生成可以在左边直接呈现嘛」): 先出样片 and
+  // 确认出正片 never spawn a duplicate node to the right any more.
+  // The same node flips genStage (none → sample → final), swaps to
+  // the stage's params, and generates in place, so the result lands
+  // on the node the user clicked. Title/position/edges/group/role
+  // all stay put; the stage badge （样片·待确认 / 正片） carries the
+  // stage instead of a ·样片/·正片 title suffix on a second node.
+
+  // Legacy duplicate from the old flow: a sample/final child wired
+  // straight out of this node (title 「原名·样片/·正片」 or
+  // sampleNodeId pointing back). Clicking 先出样片/确认出正片 on the
+  // left node adopts that child's result back onto the left node
+  // and merges the duplicate away instead of regenerating.
+  const findLegacyStageChild = useCallback(
+    (node: CanvasNode, stages: Array<CanvasNode["genStage"]>): CanvasNode | null => {
+      const st = stateRef.current;
+      const byId = new Map(st.nodes.map((n) => [n.id, n]));
+      const baseTitle = node.title.replace(/·样片$/, "").replace(/·正片$/, "");
+      const children = st.edges
+        .filter((e) => e.from === node.id)
+        .map((e) => byId.get(e.to))
+        .filter((n): n is CanvasNode => {
+          if (!n) return false;
+          return (
+            n.type === node.type &&
+            stages.includes(n.genStage) &&
+            (n.sampleNodeId === node.id ||
+              n.title === `${baseTitle}·样片` ||
+              n.title === `${baseTitle}·正片`)
+          );
+        });
+      // A finished final beats a sample; anything with media beats
+      // an empty shell.
+      children.sort(
+        (a, b) =>
+          Number(Boolean(b.mediaUrl)) - Number(Boolean(a.mediaUrl)) ||
+          Number(b.genStage === "final") - Number(a.genStage === "final"),
+      );
+      return children[0] ?? null;
+    },
+    [],
+  );
+
+  // Fold a legacy sample/final child back into its parent node:
+  // media/stage/params move left, downstream edges, sequence slots
+  // and publish-queue entries rewire to the parent, child removed.
+  const mergeLegacyStageChild = useCallback(
+    (node: CanvasNode, child: CanvasNode): Partial<CanvasNode> => {
+      const patch: Partial<CanvasNode> = {
+        mediaUrl: child.mediaUrl || node.mediaUrl,
+        posterUrl: child.posterUrl || (child.mediaUrl ? "" : node.posterUrl),
+        thumbUrl: child.thumbUrl || (child.mediaUrl ? "" : node.thumbUrl),
+        status: child.mediaUrl ? "done" : node.status,
+        genStage: child.genStage,
+        review: child.review === "none" ? "pending" : child.review,
+        version: child.version || node.version || "R01",
+        resolution: child.resolution,
+        duration: child.duration,
+        count: child.count,
+        content: node.content.trim() ? node.content : child.content,
+        sampleNodeId: "",
+        generationError: "",
+        generationJobId: null,
+        generationStartedAt: null,
+      };
+      markDirty();
+      setNodes((list) =>
+        list
+          .filter((n) => n.id !== child.id)
+          .map((n) => {
+            if (n.id === node.id) return { ...n, ...patch };
+            let next = n;
+            if (next.sampleNodeId === child.id) next = { ...next, sampleNodeId: "" };
+            if (next.sequenceIds.includes(child.id)) {
+              next = {
+                ...next,
+                sequenceIds: [
+                  ...new Set(
+                    next.sequenceIds.map((id) => (id === child.id ? node.id : id)),
+                  ),
+                ],
+              };
+            }
+            return next;
+          }),
+      );
+      setEdges((list) => {
+        const seen = new Set<string>();
+        const out: CanvasEdge[] = [];
+        for (const e of list) {
+          const from = e.from === child.id ? node.id : e.from;
+          const to = e.to === child.id ? node.id : e.to;
+          if (from === to) continue;
+          const key = `${from}->${to}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push({ ...e, from, to });
+        }
+        return out;
+      });
+      setPublishQueue((list) =>
+        list.map((it) => (it.nodeId === child.id ? { ...it, nodeId: node.id } : it)),
+      );
+      setSelectedIds([node.id]);
+      return patch;
+    },
+    [markDirty],
+  );
+
+  const generateSampleInPlace = useCallback(
     (nodeInput: CanvasNode) => {
       const st = stateRef.current;
       const node = st.nodes.find((n) => n.id === nodeInput.id) ?? nodeInput;
       if (node.type !== "image" && node.type !== "video") return;
-      const baseTitle = node.title.replace(/·样片$/, "").replace(/·正片$/, "");
-      const sample = blankNode(node.type, node.x + nodeW(node) + 120, node.y, {
-        title: `${baseTitle}·样片`,
-        content: node.content,
-        aspect: node.aspect,
-        duration: node.type === "video" ? Math.min(node.duration, 5) : node.duration,
+      if (node.locked) {
+        showToast(`「${node.title}」已锁定，先解锁再出样片`);
+        return;
+      }
+      if (node.status === "generating") {
+        showToast(`「${node.title}」正在生成中，好了会直接呈现在这个节点上`);
+        return;
+      }
+      const legacy = findLegacyStageChild(node, ["sample", "final"]);
+      if (legacy?.status === "generating") {
+        showToast("右边的样片正在生成，好了再点一次「先出样片」，会直接呈现到这个节点上");
+        return;
+      }
+      if (legacy?.locked) {
+        showToast(`右边的「${legacy.title}」已锁定，先解锁它再合并到这个节点`);
+        return;
+      }
+      if (legacy?.mediaUrl) {
+        mergeLegacyStageChild(node, legacy);
+        showToast(
+          `已把右边的${legacy.genStage === "final" ? "正片" : "样片"}直接呈现到「${node.title}」原节点，重复节点合并掉了，不用重新生成`,
+        );
+        return;
+      }
+      // Empty legacy shell: fold it away first, then generate here.
+      if (legacy) mergeLegacyStageChild(node, legacy);
+      const patch: Partial<CanvasNode> = {
+        genStage: "sample",
+        review: "pending",
+        version: node.version || "R01",
         count: 1,
         resolution: node.type === "image" ? "1K" : "720p",
-        groupId: node.groupId,
-        studioRole: node.studioRole,
-        episode: node.episode,
-        review: "pending",
-        version: "R01",
-        genStage: "sample",
-        genModel: node.genModel,
-      });
-      addNodes([sample], [{ id: uid(), from: node.id, to: sample.id }]);
-      showToast("已建样片节点（低清验证）：点「立即生成」出样片，方向对了点「确认出正片」");
+        duration: node.type === "video" ? Math.min(node.duration, 5) : node.duration,
+        sampleNodeId: "",
+      };
+      // Direct setNodes, not patchNode: stage params must not become
+      // the remembered generation defaults.
+      markDirty();
+      setNodes((list) => list.map((n) => (n.id === node.id ? { ...n, ...patch } : n)));
+      setSelectedIds([node.id]);
+      showToast(
+        `「${node.title}」开始在本节点出低清样片，好了直接呈现，方向对了点「确认出正片」原地升级`,
+      );
+      void handleGenerate(node, [], patch);
     },
-    [addNodes, showToast],
+    [findLegacyStageChild, handleGenerate, markDirty, mergeLegacyStageChild, showToast],
   );
 
-  // 样片→正片第二段： confirmed sample spawns the high-quality
-  // final node wired from the sample and generates it right away
-  // (through the permission gate like any generation).
+  // 样片→正片第二段： the confirmed sample upgrades in place to the
+  // high-quality final — same node, high params, the sample media
+  // itself rides along as the reference so direction/identity hold.
   const confirmSampleToFinal = useCallback(
     (nodeInput: CanvasNode) => {
       const st = stateRef.current;
       const sample = st.nodes.find((n) => n.id === nodeInput.id) ?? nodeInput;
       if (sample.genStage !== "sample") return;
+      if (sample.locked) {
+        showToast(`「${sample.title}」已锁定，先解锁再出正片`);
+        return;
+      }
+      if (sample.status === "generating") {
+        showToast(`「${sample.title}」正在生成中，好了再确认出正片`);
+        return;
+      }
+      const legacy = findLegacyStageChild(sample, ["final"]);
+      if (legacy?.status === "generating") {
+        showToast("右边的正片正在生成，好了再点一次「确认出正片」，会直接呈现到这个节点上");
+        return;
+      }
+      if (legacy?.locked) {
+        showToast(`右边的「${legacy.title}」已锁定，先解锁它再合并到这个节点`);
+        return;
+      }
+      if (legacy?.mediaUrl) {
+        mergeLegacyStageChild(sample, legacy);
+        showToast(
+          `已把右边的正片直接呈现到「${sample.title.replace(/·样片$/, "")}」原节点，重复节点合并掉了，不用重新生成`,
+        );
+        return;
+      }
       // Two-stage means the sample must actually exist and be
       // reviewed before the expensive final is generated.
       if (!sample.mediaUrl) {
-        showToast("样片还没生成：先点「立即生成」出低清样片，看过方向对了再确认出正片");
+        showToast("样片还没生成：先点「先出样片」在本节点出低清样片，看过方向对了再确认出正片");
         return;
       }
-      const baseTitle = sample.title.replace(/·样片$/, "");
-      const finalNode = blankNode(sample.type, sample.x + nodeW(sample) + 120, sample.y, {
-        title: `${baseTitle}·正片`,
-        content: sample.content,
-        aspect: sample.aspect,
-        duration: sample.type === "video" ? Math.max(sample.duration, 10) : sample.duration,
+      if (legacy) mergeLegacyStageChild(sample, legacy);
+      const patch: Partial<CanvasNode> = {
+        title: sample.title.replace(/·样片$/, "") || sample.title,
+        genStage: "final",
+        review: "pending",
+        version: sample.version || "R01",
         count: 1,
         resolution: sample.type === "image" ? "2K" : "1080p",
-        groupId: sample.groupId,
-        studioRole: sample.studioRole,
-        episode: sample.episode,
-        review: "pending",
-        version: "R01",
-        genStage: "final",
-        sampleNodeId: sample.id,
-        genModel: sample.genModel,
-      });
-      patchNode(sample.id, { review: "confirmed" });
-      addNodes([finalNode], [{ id: uid(), from: sample.id, to: finalNode.id }]);
-      showToast("样片已确认，正在出高清正片（以样片为参考保持一致）");
-      void handleGenerate(finalNode);
+        duration: sample.type === "video" ? Math.max(sample.duration, 10) : sample.duration,
+        sampleNodeId: "",
+      };
+      markDirty();
+      setNodes((list) => list.map((n) => (n.id === sample.id ? { ...n, ...patch } : n)));
+      setSelectedIds([sample.id]);
+      showToast("样片已确认，正在本节点原地出高清正片（以样片为参考保持一致），好了直接呈现");
+      // The sample snapshot as extraRef puts the sample media into
+      // referenceMedia (self-reference) for the final generation.
+      void handleGenerate(sample, [sample], patch);
     },
-    [addNodes, handleGenerate, patchNode, showToast],
+    [findLegacyStageChild, handleGenerate, markDirty, mergeLegacyStageChild, showToast],
   );
 
   // 灵感库一键套用： build the flow's node chain left→right in
@@ -10512,7 +10676,7 @@ export function CanvasWorkspace({
                 onSequenceReorder={(seq, ids) => patchNode(seq.id, { sequenceIds: ids })}
                 onSequenceToTimeline={sequenceToTimeline}
                 onSequenceAddSelected={sequenceAddSelected}
-                onCreateSample={createSample}
+                onCreateSample={generateSampleInPlace}
                 onConfirmSample={confirmSampleToFinal}
               />
             ))}
@@ -11508,11 +11672,11 @@ export function CanvasWorkspace({
                   }}
                 />
                 {(contextNode.type === "image" || contextNode.type === "video") && contextNode.genStage === "none" && (
-                  <MenuItem icon={<IconSparkles size={15} />} label="先出样片" hint="低清验证再正片"
-                    onClick={() => { setContextMenu(null); createSample(contextNode); }} />
+                  <MenuItem icon={<IconSparkles size={15} />} label="先出样片" hint="本节点低清验证"
+                    onClick={() => { setContextMenu(null); generateSampleInPlace(contextNode); }} />
                 )}
                 {contextNode.genStage === "sample" && (
-                  <MenuItem icon={<IconCheck size={15} />} label="确认样片出正片" hint="高清生成"
+                  <MenuItem icon={<IconCheck size={15} />} label="确认样片出正片" hint="原地高清升级"
                     onClick={() => { setContextMenu(null); confirmSampleToFinal(contextNode); }} />
                 )}
                 {contextNode.type === "sequence" && (

@@ -121,11 +121,13 @@ const nodeSchema = z.object({
   // the timeline — 入时间线 wires them into a compose node in
   // exactly this order). Defaults keep older documents parseable.
   sequenceIds: z.array(z.string().max(64)).max(120).default([]),
-  // 样片→正片 two-stage generation: "sample" = low-cost preview
-  // take awaiting confirmation, "final" = confirmed high-quality
-  // take generated from the sample, "none" = ordinary node.
+  // 样片→正片 two-stage generation, in place on one node:
+  // "sample" = low-cost preview take awaiting confirmation,
+  // "final" = confirmed high-quality take upgraded on the same
+  // node, "none" = ordinary node. Never a duplicate child node.
   genStage: z.enum(["none", "sample", "final"]).default("none"),
-  // For a final node: the sample node it was confirmed from.
+  // Legacy only: old final nodes pointed at their sample node.
+  // In-place upgrades clear it; kept so older documents parse.
   sampleNodeId: z.string().max(64).default(""),
   // Asset lock （只改指定资产）: a locked node is never regenerated,
   // deleted, moved or edited — by the client, by batch/group
@@ -1205,7 +1207,7 @@ const CREATION_FLOW_GUIDE = [
   `1. 一句话：先把用户一句话需求复述成明确目标（成片形态、画幅、时长、受众），信息缺失时按最合理默认推进并在汇报里写明假设，不要停下来连环提问。`,
   `2. 澄清规划：拆出节点计划（脚本/资产/分镜/镜头/配音/序列/成片）与依赖顺序，先 postAgentReply 发计划进度，再建节点；计划里标清哪些要生成、哪些只建结构。`,
   `3. 引用定版：角色/场景/道具/产品等一致性资产先定版（三视图/设定图，asset=true），后续每个分镜图/镜头都 @引用并连线到定版资产，referenceMedia 真传，不许只写名字冒充引用。`,
-  `4. 样片验证：贵/慢的生成先出低成本样片验证方向——图片样片用 1K、视频样片用 720p 短时长，节点 genStage="sample"、review="pending"、标题带「样片」；样片方向对了再出正片（genStage="final"、sampleNodeId 指向样片节点、高清参数）。全自动模式可样片→正片连跑但必须分开建节点并在进度里分开报；确认模式/生成前确认权限下，样片建好就停，等用户确认再出正片。`,
+  `4. 样片验证（原地升级，绝不另建重复节点）：贵/慢的生成先在原节点出低成本样片验证方向——同一个节点 genStage="sample"、review="pending"，图片样片用 1K、视频样片用 720p 短时长，enqueueGeneration 回填原节点；样片方向对了仍在同一个节点出正片：先 applyCanvasOps updates 把该节点改成 genStage="final"、高清参数（图片 2K / 视频 1080p），再对同一 nodeId enqueueGeneration，referenceMedia 带上样片本身（nodeId 用该节点自己的 id、url 用它当前 mediaUrl）作基准保持构图/人物/动作一致，结果原地覆盖呈现。禁止为样片或正片新建「原名·样片/·正片」子节点。全自动模式可样片→正片在同一节点连跑并在进度里分开报；确认模式/生成前确认权限下，样片出好就停，等用户确认再原地出正片。`,
   `5. 组接成片：镜头齐了先建 sequence 序列节点（type="sequence"，sequenceIds 按播放顺序填镜头 nodeId，镜头逐个连线到序列），再由序列入时间线：建 compose 成片节点，镜头与配音按 sequenceIds 顺序连入，合成成片并做封面。不要跳过序列直接乱序拼。`,
   `6. 导出复用：汇报写清成片/封面节点定位行；可复用的角色/场景/风格资产标 asset=true 沉淀进资产库，流程本身说明怎么复用到下一条（换主题/换集数时复用定版资产与节点结构，只重生成变化部分）。`,
 ].join("\n");

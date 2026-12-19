@@ -513,7 +513,7 @@ export function InspirationLibrary({
         </div>
         <p className="mt-3 flex items-center gap-1.5 text-[11px] text-[var(--dim)]">
           <IconClapper size={12} />
-          套用只建节点不自动生成（不耗额度）；样片节点先低清验证，确认后再出正片。
+          套用只建节点不自动生成（不耗额度）；样片就在原节点低清验证，确认后原地升级正片，不另建节点。
           <IconImage size={12} />
           <IconVideo size={12} />
         </p>
