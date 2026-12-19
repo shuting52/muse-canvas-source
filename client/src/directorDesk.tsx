@@ -5,10 +5,10 @@
 // canvas; the editing desk keeps a timeline docked at the bottom of
 // the same screen so clips can be reviewed, trimmed to a target
 // duration and composed without leaving the canvas. The dock is
-// always present but defaults to a slim 36px bar on open (user:
-// the expanded dock ate too much screen); expanding defaults to
-// ~98px, the top-edge grip drags to resize, and collapsing leaves
-// only the slim bar.
+// always present but defaults to a slim 36px bar on open;
+// expanding defaults to a comfortable ~150px (98px read as too
+// small to work in), the top-edge grip drags to resize, and
+// collapsing leaves only the slim bar.
 //
 // Fine-cut is deterministic local math, not a model call: given the
 // real clip durations (probed from the media files, falling back to
@@ -185,9 +185,10 @@ export function formatSeconds(seconds: number): string {
 }
 
 const SLIM_BAR_HEIGHT = 36;
-const DEFAULT_EXPANDED_HEIGHT = 98;
-const MIN_EXPANDED_HEIGHT = 88;
-const TIMELINE_HEIGHT_KEY = "muse-canvas-timeline-height";
+const DEFAULT_EXPANDED_HEIGHT = 150;
+const MIN_EXPANDED_HEIGHT = 110;
+// v2: ignore heights saved under the old ~98px default.
+const TIMELINE_HEIGHT_KEY = "muse-canvas-timeline-height-v2";
 
 function clampTimelineHeight(height: number): number {
   const max =
@@ -221,9 +222,9 @@ const TARGET_PRESETS = [15, 30, 60, 90];
  * Bottom timeline dock: canvas stays visible above it. Collapsed it
  * is one slim 36px bar （片段数/总时长/展开） — that is also the
  * default on open, even on the editing desk, so the canvas keeps
- * the screen. Expanded it defaults to ~98px (about half the old
- * dock): one compact header row, a 12px ruler, compact clip blocks
- * and a one-line fine-cut preview. The grip on the top edge drags
+ * the screen. Expanded it defaults to ~150px: one header row with
+ * comfortable buttons, a ruler, readable clip blocks and a one-line
+ * fine-cut preview (two lines when dragged taller). The grip on the top edge drags
  * to resize (persisted per device); dragging a collapsed bar up
  * expands it, dragging an expanded dock far down folds it back to
  * the slim bar.
@@ -369,10 +370,10 @@ export function TimelineDock({
         />
       </div>
 
-      <div className="no-scrollbar flex h-9 shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto px-2.5">
-        <span className="flex shrink-0 items-center gap-1 text-xs font-semibold">
+      <div className={`no-scrollbar flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto px-2.5 ${open ? "h-11" : "h-9"}`}>
+        <span className="flex shrink-0 items-center gap-1 text-[13px] font-semibold">
           <span className={mode === "editor" ? "text-cyan-300" : "text-rose-300"}>
-            {mode === "editor" ? <IconCompose size={13} /> : <IconClapper size={13} />}
+            {mode === "editor" ? <IconCompose size={15} /> : <IconClapper size={15} />}
           </span>
           <span className="hidden min-[480px]:inline">
             {mode === "editor" ? "剪辑台" : "导演台"}
@@ -380,7 +381,7 @@ export function TimelineDock({
           <span className="hidden font-normal text-[var(--dim)] sm:inline">· 时间轴</span>
         </span>
         <span
-          className={`min-w-0 truncate text-[11px] text-[var(--dim)] ${
+          className={`min-w-0 truncate text-xs text-[var(--dim)] ${
             open ? "hidden sm:block" : ""
           }`}
         >
@@ -396,7 +397,7 @@ export function TimelineDock({
         <span className="min-w-1 flex-1" />
         {open && clips.length > 0 && (
           <>
-            <label className="flex shrink-0 items-center gap-1 text-[11px] text-[var(--dim)]">
+            <label className="flex shrink-0 items-center gap-1 text-xs text-[var(--dim)]">
               目标
               <input
                 type="number"
@@ -410,7 +411,7 @@ export function TimelineDock({
                     Math.max(0, Math.min(600, Number(e.target.value) || 0)),
                   )
                 }
-                className="h-7 min-h-7 w-14 rounded-full border border-white/10 bg-black/40 px-1.5 text-center text-xs text-[var(--text)] outline-none focus:border-cyan-300/40"
+                className="h-8 min-h-8 w-14 rounded-full border border-white/10 bg-black/40 px-1.5 text-center text-[13px] text-[var(--text)] outline-none focus:border-cyan-300/40"
               />
               秒
             </label>
@@ -422,7 +423,7 @@ export function TimelineDock({
                   aria-label={`目标时长设为 ${preset} 秒`}
                   aria-pressed={targetSeconds === preset}
                   onClick={() => onTargetChange(preset)}
-                  className={`h-7 min-h-7 rounded-full px-2 text-[11px] transition ${
+                  className={`h-8 min-h-8 rounded-full px-2.5 text-xs transition ${
                     targetSeconds === preset
                       ? "bg-cyan-300 font-semibold text-[#04121d]"
                       : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
@@ -436,7 +437,7 @@ export function TimelineDock({
               type="button"
               aria-label={`按目标时长 ${targetSeconds} 秒精剪：自动算每段裁剪并写进合成方案`}
               onClick={onFineCut}
-              className="flex h-7 min-h-7 shrink-0 items-center rounded-full bg-cyan-300 px-2.5 text-[11px] font-semibold text-[#04121d] transition hover:brightness-110 active:scale-[0.98]"
+              className="flex h-8 min-h-8 shrink-0 items-center rounded-full bg-cyan-300 px-3 text-xs font-semibold text-[#04121d] transition hover:brightness-110 active:scale-[0.98]"
             >
               按 {targetSeconds || "—"}s 精剪
             </button>
@@ -448,9 +449,9 @@ export function TimelineDock({
                   : "按精剪方案新建合成节点并合成成片"
               }
               onClick={onCompose}
-              className="flex h-7 min-h-7 shrink-0 items-center gap-1 rounded-full bg-white px-2.5 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+              className="flex h-8 min-h-8 shrink-0 items-center gap-1 rounded-full bg-white px-3 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
             >
-              <IconFilm size={12} /> 合成成片
+              <IconFilm size={20} /> 合成成片
             </button>
           </>
         )}
@@ -467,7 +468,7 @@ export function TimelineDock({
               aria-label={`时间轴切换到${item.label}`}
               aria-pressed={mode === item.value}
               onClick={() => onSwitchMode(item.value)}
-              className={`h-6 min-h-6 whitespace-nowrap rounded-full px-2 text-[11px] transition ${
+              className={`whitespace-nowrap rounded-full px-2.5 text-xs transition ${open ? "h-7 min-h-7" : "h-6 min-h-6"} ${
                 mode === item.value
                   ? item.value === "editor"
                     ? "bg-cyan-300 font-semibold text-[#04121d]"
@@ -484,30 +485,30 @@ export function TimelineDock({
           aria-label={open ? "收起时间轴" : "展开时间轴"}
           aria-expanded={open}
           onClick={() => onOpenChange(!open)}
-          className="flex h-7 min-h-7 shrink-0 items-center gap-0.5 rounded-full bg-white/6 px-2 text-[11px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white"
+          className={`flex shrink-0 items-center gap-0.5 rounded-full bg-white/6 px-2.5 text-xs text-[#d8d8de] transition hover:bg-white/10 hover:text-white ${open ? "h-8 min-h-8" : "h-7 min-h-7"}`}
         >
-          {open ? <IconChevronDown size={12} /> : <IconChevronUp size={12} />}
+          {open ? <IconChevronDown size={14} /> : <IconChevronUp size={14} />}
           {open ? "收起" : "展开"}
         </button>
       </div>
 
       {open && (
-        <div className="flex min-h-0 flex-1 flex-col px-2.5 pb-1.5">
+        <div className="flex min-h-0 flex-1 flex-col px-2.5 pb-2">
           {clips.length === 0 ? (
-            <p className="flex min-h-0 flex-1 items-center overflow-hidden rounded-xl border border-dashed border-white/15 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--dim)]">
+            <p className="flex min-h-0 flex-1 items-center overflow-hidden rounded-xl border border-dashed border-white/15 px-3 py-2 text-[13px] leading-relaxed text-[var(--dim)]">
               画布里生成/上传的视频镜头会自动排到这里。输入目标时长点「精剪」，每段裁多少自动算好写进合成方案，再点「合成成片」拼出来。
             </p>
           ) : (
             <>
               {/* Ruler: 5s ticks across the total duration. */}
-              <div className="relative h-3 shrink-0" aria-hidden="true">
+              <div className="relative h-4 shrink-0" aria-hidden="true">
                 {Array.from(
                   { length: Math.floor(total / 5) + 1 },
                   (_, i) => i * 5,
                 ).map((tick) => (
                   <span
                     key={tick}
-                    className="absolute top-0 -translate-x-1/2 text-[9px] leading-none text-[var(--dim)]"
+                    className="absolute top-0.5 -translate-x-1/2 text-[10px] leading-none text-[var(--dim)]"
                     style={{ left: `${total > 0 ? (tick / total) * 100 : 0}%` }}
                   >
                     {tick}s
@@ -515,7 +516,7 @@ export function TimelineDock({
                 ))}
               </div>
               <div
-                className="no-scrollbar flex min-h-0 flex-1 gap-1 overflow-x-auto"
+                className="no-scrollbar flex min-h-0 flex-1 gap-1.5 overflow-x-auto"
                 role="list"
                 aria-label="时间轴片段"
               >
@@ -540,7 +541,7 @@ export function TimelineDock({
                           ? "border-rose-400/50 opacity-55"
                           : "border-white/12"
                       }`}
-                      style={{ width: `max(64px, ${widthPct}%)` }}
+                      style={{ width: `max(92px, ${widthPct}%)` }}
                     >
                       {clip.posterUrl ? (
                         <img
@@ -551,14 +552,14 @@ export function TimelineDock({
                         />
                       ) : (
                         <span className="absolute inset-0 grid place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#1d2b3f_0%,#0d1420_72%)] text-cyan-300/70">
-                          <IconFilm size={14} />
+                          <IconFilm size={20} />
                         </span>
                       )}
-                      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-1.5 pb-0.5 pt-3">
-                        <span className="block truncate text-[10px] font-medium leading-tight text-white">
+                      <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 pb-1.5 pt-5">
+                        <span className="block truncate text-xs font-medium leading-tight text-white">
                           {index + 1}. {clip.title}
                         </span>
-                        <span className="block truncate text-[9px] leading-tight text-white/75">
+                        <span className="mt-0.5 block truncate text-[11px] leading-tight text-white/75">
                           {formatSeconds(clip.duration)}
                           {clip.durationProbed ? "" : "（估）"}
                           {planned && planned.keep < clip.duration - 0.05
@@ -570,10 +571,10 @@ export function TimelineDock({
                       </span>
                       {clip.locked && (
                         <span
-                          className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-amber-300 text-[#3a2703]"
+                          className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-amber-300 text-[#3a2703]"
                           title="已锁定：不会被重做/删除/移动"
                         >
-                          <IconLock size={9} />
+                          <IconLock size={11} />
                         </span>
                       )}
                     </button>
@@ -582,7 +583,7 @@ export function TimelineDock({
               </div>
               <p
                 title={previewText}
-                className={`mt-0.5 shrink-0 text-[10px] leading-[14px] text-[var(--dim)] ${
+                className={`mt-1 shrink-0 text-[11px] leading-4 text-[var(--dim)] ${
                   expandedHeight >= 170 ? "line-clamp-2" : "truncate"
                 }`}
               >

@@ -52,16 +52,13 @@ import {
 } from "./publishCenter";
 import { hardReopenCanvas } from "./reopen";
 import {
-  AlternateView,
   FLOW_STEPS,
   InspirationLibrary,
   PERMISSION_META,
-  VIEW_MODES,
   loadPermission,
   savePermission,
   type Inspiration,
   type PermissionLevel,
-  type ViewMode,
 } from "./creationFlow";
 import {
 IconArrowLeft,
@@ -4655,7 +4652,7 @@ export function CanvasWorkspace({
   // editor = timeline expanded under the same canvas for fine-cut +
   // compose. The dock always opens as a slim bar by default (user:
   // expanded it ate too much screen); switching to the editing desk
-  // or tapping 展开 / dragging the grip up expands it to ~98px.
+  // or tapping 展开 / dragging the grip up expands it to ~150px.
   const [deskMode, setDeskMode] = useState<DeskMode>(() => loadDeskMode());
   const [timelineOpen, setTimelineOpen] = useState<boolean>(false);
   const [targetSeconds, setTargetSeconds] = useState(60);
@@ -4663,8 +4660,7 @@ export function CanvasWorkspace({
   // only the planned tier); keyed by node id + media url.
   const [clipDurations, setClipDurations] = useState<Record<string, number>>({});
   const clipDurationTriedRef = useRef(new Set<string>());
-  // 四视图： canvas / list / grid / tree over the same nodes+edges.
-  const [viewMode, setViewMode] = useState<ViewMode>("canvas");
+  // 只留画布视图（列表/宫格/导航树入口已按用户要求去掉）。
   // 灵感库 (categorized flow cards, one-click apply).
   const [inspirationOpen, setInspirationOpen] = useState(false);
   // 权限分级： auto / 生成前确认 / 删除确认 (persisted per device,
@@ -4880,7 +4876,6 @@ export function CanvasWorkspace({
     (mode: DeskMode) => {
       setDeskMode(mode);
       saveDeskMode(mode);
-      setViewMode("canvas");
       setTimelineOpen(mode === "editor");
       showToast(
         mode === "editor"
@@ -7076,7 +7071,6 @@ export function CanvasWorkspace({
       }
       setInspirationOpen(false);
       setStartCardsOpen(false);
-      setViewMode("canvas");
       addNodes(created, createdEdges, false);
       const first = created[0];
       if (first) {
@@ -10357,7 +10351,7 @@ export function CanvasWorkspace({
             })()}
           </div>
 
-          {viewMode === "canvas" && (nodes.length === 0 || startCardsOpen) && (
+          {(nodes.length === 0 || startCardsOpen) && (
             <div className={`absolute inset-0 z-20 grid place-items-center overflow-y-auto py-20 pl-[68px] pr-3 sm:px-4 sm:py-16 ${nodes.length > 0 ? "bg-black/45 backdrop-blur-[2px]" : ""}`}
               onClick={(e) => {
                 // Backdrop tap closes the start cards (only when the
@@ -10477,23 +10471,6 @@ export function CanvasWorkspace({
           )}
         </div>
 
-        {/* ---- 四视图： list / grid / tree over the same data ---- */}
-        {viewMode !== "canvas" && (
-          <AlternateView
-            mode={viewMode}
-            nodes={nodes}
-            edges={edges}
-            groups={groups}
-            selectedIds={selectedIds}
-            onLocate={(node) => {
-              setViewMode("canvas");
-              const real = nodes.find((n) => n.id === node.id);
-              if (real) window.setTimeout(() => locateNode(real), 40);
-            }}
-            onSelect={setSelectedIds}
-            onJoinChat={joinChat}
-          />
-        )}
 
         {/* ---- top-left: back home + project name/menu ---- */}
         <div className="absolute left-2 top-safe-offset-3 z-30 flex items-start gap-2 sm:left-3">
@@ -11039,7 +11016,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
-        {viewMode === "canvas" && selectedIds.length > 1 && !dragActive && (
+        {selectedIds.length > 1 && !dragActive && (
           <div className={`glass absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
@@ -11092,7 +11069,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
-        {viewMode === "canvas" && !selectedNode && selectedIds.length <= 1 && !dragActive && (
+        {!selectedNode && selectedIds.length <= 1 && !dragActive && (
           <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="快捷入口">
             {[
@@ -11170,7 +11147,7 @@ export function CanvasWorkspace({
             Hidden for the whole node/connect drag and while the
             添加下游节点 menu is open; it pops up only after the
             drag ends (pointerup) with a node still selected. */}
-        {viewMode === "canvas" && selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
+        {selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
           <GeneratorPanel
             node={selectedNode}
             allNodes={nodes}
@@ -11269,7 +11246,7 @@ export function CanvasWorkspace({
 
         {/* ---- 剪辑台时间轴 dock: canvas + timeline on one screen,
             always present, foldable; expanded on the editing desk ---- */}
-        {viewMode === "canvas" && !dragActive && (
+        {!dragActive && (
           <TimelineDock
             mode={deskMode}
             open={timelineOpen}
@@ -11494,7 +11471,7 @@ export function CanvasWorkspace({
               </button>
               <div className="relative shrink-0">
                 <button type="button" aria-label="更多功能菜单" aria-expanded={moreMenuOpen}
-                  title="更多：视图 / 工具 / 模式"
+                  title="更多：工具 / 模式"
                   onClick={() => setMoreMenuOpen((cur) => !cur)}
                   className={`glass flex min-h-11 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-1.5 pr-1.5 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] sm:gap-1.5 sm:pl-3 sm:pr-3.5 sm:text-sm ${moreMenuOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
                   <span className="text-cyan-300"><IconMore size={17} /></span>
@@ -11503,20 +11480,6 @@ export function CanvasWorkspace({
                 {moreMenuOpen && (
                   <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 max-h-[78dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[24px] p-2.5"
                     role="menu" aria-label="更多功能">
-                    {/* 视图 */}
-                    <p className="px-2 pb-1.5 pt-1 text-[11px] font-semibold tracking-wide text-[var(--dim)]">视图</p>
-                    <div className="grid grid-cols-4 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="视图切换">
-                      {VIEW_MODES.map((item) => (
-                        <button key={item.value} type="button"
-                          aria-label={`切换到${item.label}视图`}
-                          aria-pressed={viewMode === item.value}
-                          title={item.value === "canvas" ? "画布视图：空间排布、拖拽连线" : item.value === "list" ? "列表视图：同一批节点逐行看状态" : item.value === "grid" ? "宫格视图：缩略图墙快速挑图" : "导航树：按连线看上下游结构"}
-                          onClick={() => { setViewMode(item.value); setMoreMenuOpen(false); }}
-                          className={`min-h-10 whitespace-nowrap rounded-xl px-1 py-2 text-[13px] transition ${viewMode === item.value ? "bg-white font-semibold text-black" : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"}`}>
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
                     {/* 工具 */}
                     <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">工具</p>
                     <button type="button" aria-label={`打开资产库（${assetNodes.length} 个资产）`} aria-pressed={railPanel === "assets"}

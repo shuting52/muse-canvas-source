@@ -3,20 +3,17 @@
 // flow to bring in; ideas reworded in our own terms, no third-party
 // brand copy):
 //
-// 1. 四视图切换 — 画布 / 列表 / 宫格 / 导航树 over the SAME nodes
-//    and edges (AlternateView renders list/grid/tree; the canvas
-//    itself stays the spatial view).
-// 2. 权限分级 — 自动 / 生成前确认 / 删除确认 (PermissionLevel),
+// 1. 权限分级 — 自动 / 生成前确认 / 删除确认 (PermissionLevel),
 //    governing canvas generation + deletion and passed to the
 //    Agent on every send.
-// 3. 灵感库 — categorized inspiration cards with a step-by-step
+// 2. 灵感库 — categorized inspiration cards with a step-by-step
 //    flow each; 一键套用 builds the node chain on the canvas, or
 //    hands the whole flow to the Agent.
-// 4. 创作流程模板 — 一句话 → 澄清规划 → 引用定版 → 样片验证 →
+// 3. 创作流程模板 — 一句话 → 澄清规划 → 引用定版 → 样片验证 →
 //    组接成片 → 导出复用 (FLOW_STEPS), shown in the inspiration
 //    library and on Agent task cards; the server injects the same
 //    six stages into every Agent run.
-// 5. Agent 任务卡 — AgentTaskCard: 计划 / 待确认 / 进度 / 结果落点
+// 4. Agent 任务卡 — AgentTaskCard: 计划 / 待确认 / 进度 / 结果落点
 //    for one run, rendered under the user's message in the panel.
 //
 // 样片→正片 two-stage generation and the 序列 node live in App.tsx
@@ -24,20 +21,14 @@
 // fields (genStage / sampleNodeId / sequenceIds) are on the node
 // schema server-side.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   IconBulb,
-  IconCheck,
-  IconChat,
   IconClapper,
   IconFilm,
   IconImage,
-  IconLayout,
-  IconListManage,
-  IconSearch,
   IconSparkles,
   IconVideo,
-  IconWorkflow,
   IconX,
 } from "./icons";
 
@@ -111,323 +102,6 @@ export function savePermission(level: PermissionLevel): void {
   } catch {
     /* ignore */
   }
-}
-
-/* ---------------- 四视图 ---------------- */
-
-export type ViewMode = "canvas" | "list" | "grid" | "tree";
-
-export const VIEW_MODES: Array<{ value: ViewMode; label: string }> = [
-  { value: "canvas", label: "画布" },
-  { value: "list", label: "列表" },
-  { value: "grid", label: "宫格" },
-  { value: "tree", label: "导航树" },
-];
-
-// Minimal node shape the alternate views need — App passes its real
-// CanvasNode objects, which structurally satisfy this.
-export type FlowNode = {
-  id: string;
-  title: string;
-  type: string;
-  status: string;
-  content: string;
-  mediaUrl: string;
-  posterUrl: string;
-  thumbUrl: string;
-  groupId: string | null;
-  review: string;
-  genStage: string;
-  sequenceIds: string[];
-};
-
-const TYPE_LABEL: Record<string, string> = {
-  text: "文本",
-  image: "图片",
-  video: "视频",
-  audio: "音频",
-  script: "脚本",
-  compose: "视频合成",
-  config: "生成配置",
-  sequence: "序列",
-};
-const TYPE_COLOR: Record<string, string> = {
-  text: "#38bdf8",
-  image: "#a78bfa",
-  video: "#fb7185",
-  audio: "#fbbf24",
-  script: "#34d399",
-  compose: "#22d3ee",
-  config: "#e879f9",
-  sequence: "#f97316",
-};
-const STATUS_LABEL: Record<string, string> = {
-  draft: "草稿",
-  pending: "待生成",
-  generating: "生成中",
-  done: "已完成",
-  failed: "生成失败",
-};
-
-function thumbOf(node: FlowNode): string {
-  if (node.type === "image") return node.thumbUrl || node.mediaUrl;
-  if (node.type === "video" || node.type === "compose") return node.posterUrl;
-  return "";
-}
-
-function stageChip(node: FlowNode): string {
-  if (node.genStage === "sample") return "样片";
-  if (node.genStage === "final") return "正片";
-  return "";
-}
-
-export function AlternateView({
-  mode,
-  nodes,
-  edges,
-  groups,
-  selectedIds,
-  onLocate,
-  onSelect,
-  onJoinChat,
-}: {
-  mode: Exclude<ViewMode, "canvas">;
-  nodes: FlowNode[];
-  edges: Array<{ id: string; from: string; to: string }>;
-  groups: Array<{ id: string; title: string }>;
-  selectedIds: string[];
-  onLocate: (node: FlowNode) => void;
-  onSelect: (ids: string[]) => void;
-  onJoinChat: (ids: string[]) => void;
-}) {
-  const [query, setQuery] = useState("");
-  const groupTitle = useMemo(
-    () => new Map(groups.map((g) => [g.id, g.title])),
-    [groups],
-  );
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return nodes;
-    return nodes.filter(
-      (n) =>
-        n.title.toLowerCase().includes(q) ||
-        n.content.toLowerCase().includes(q) ||
-        (TYPE_LABEL[n.type] ?? "").includes(q),
-    );
-  }, [nodes, query]);
-
-  const row = (node: FlowNode, depth = 0) => {
-    const thumb = thumbOf(node);
-    const selected = selectedIds.includes(node.id);
-    return (
-      <div
-        key={`${node.id}-${depth}`}
-        className={`flex items-center gap-2.5 rounded-2xl border px-2.5 py-2 ${
-          selected ? "border-cyan-300/50 bg-cyan-400/10" : "border-white/5 bg-white/[0.03]"
-        }`}
-        style={{ marginLeft: depth * 22 }}
-      >
-        {thumb ? (
-          <img src={thumb} alt="" loading="lazy" decoding="async" className="h-11 w-14 shrink-0 rounded-xl object-cover" />
-        ) : (
-          <span
-            className="grid h-11 w-14 shrink-0 place-items-center rounded-xl bg-white/5 text-[11px] font-medium"
-            style={{ color: TYPE_COLOR[node.type] ?? "#9aa7bd" }}
-          >
-            {TYPE_LABEL[node.type] ?? node.type}
-          </span>
-        )}
-        <button
-          type="button"
-          aria-label={`定位节点：${node.title}`}
-          onClick={() => onLocate(node)}
-          className="min-w-0 flex-1 text-left"
-        >
-          <span className="flex items-center gap-1.5">
-            <span className="min-w-0 truncate text-sm font-medium">{node.title}</span>
-            {stageChip(node) && (
-              <span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                {stageChip(node)}
-              </span>
-            )}
-            {node.review === "pending" && (
-              <span className="shrink-0 rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[10px] text-amber-300">待确认</span>
-            )}
-          </span>
-          <span className="mt-0.5 block truncate text-xs text-[var(--dim)]">
-            {TYPE_LABEL[node.type] ?? node.type} · {STATUS_LABEL[node.status] ?? node.status}
-            {node.groupId && groupTitle.get(node.groupId) ? ` · ${groupTitle.get(node.groupId)}` : ""}
-            {node.type === "sequence" ? ` · ${node.sequenceIds.length} 个镜头` : ""}
-            {node.content.trim() ? ` · ${node.content.trim().slice(0, 60)}` : ""}
-          </span>
-        </button>
-        <button
-          type="button"
-          aria-label={`${selected ? "取消选中" : "选中"}节点：${node.title}`}
-          aria-pressed={selected}
-          onClick={() =>
-            onSelect(selected ? selectedIds.filter((id) => id !== node.id) : [...selectedIds, node.id])
-          }
-          className={`grid h-9 w-9 shrink-0 place-items-center rounded-full text-xs ${
-            selected ? "bg-cyan-300 font-semibold text-[#04121d]" : "bg-white/5 text-[var(--dim)] hover:bg-white/10"
-          }`}
-        >
-          {selected ? <IconCheck size={14} /> : "选"}
-        </button>
-        <button
-          type="button"
-          aria-label={`把节点加入对话：${node.title}`}
-          onClick={() => onJoinChat([node.id])}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white/5 text-cyan-200 hover:bg-cyan-400/20"
-        >
-          <IconChat size={14} />
-        </button>
-      </div>
-    );
-  };
-
-  // 导航树： roots = no incoming edge; children follow edge
-  // direction (upstream → downstream), cycle-safe via visited set;
-  // nodes trapped in cycles are appended flat so nothing hides.
-  const treeRows = useMemo(() => {
-    if (mode !== "tree") return [];
-    const byId = new Map(filtered.map((n) => [n.id, n]));
-    const children = new Map<string, string[]>();
-    const hasParent = new Set<string>();
-    for (const e of edges) {
-      if (!byId.has(e.from) || !byId.has(e.to)) continue;
-      children.set(e.from, [...(children.get(e.from) ?? []), e.to]);
-      hasParent.add(e.to);
-    }
-    const out: Array<{ node: FlowNode; depth: number }> = [];
-    const visited = new Set<string>();
-    const walk = (id: string, depth: number) => {
-      if (visited.has(id) || depth > 12) return;
-      const node = byId.get(id);
-      if (!node) return;
-      visited.add(id);
-      out.push({ node, depth });
-      for (const childId of children.get(id) ?? []) walk(childId, depth + 1);
-    };
-    for (const node of filtered) if (!hasParent.has(node.id)) walk(node.id, 0);
-    for (const node of filtered) if (!visited.has(node.id)) walk(node.id, 0);
-    return out;
-  }, [mode, filtered, edges]);
-
-  return (
-    <div
-      className="absolute inset-0 z-20 overflow-y-auto bg-[#05070d]/92 pb-28 pl-[68px] pr-3 pt-[405px] backdrop-blur-sm sm:pl-[76px] sm:pr-6 sm:pt-44"
-      role="region"
-      aria-label={
-        mode === "list" ? "列表视图" : mode === "grid" ? "宫格视图" : "导航树视图"
-      }
-    >
-      <div className="mx-auto w-full max-w-5xl">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="flex shrink-0 items-center gap-2 whitespace-nowrap text-base font-semibold">
-            {mode === "list" ? <IconListManage size={18} /> : mode === "grid" ? <IconLayout size={18} /> : <IconWorkflow size={18} />}
-            {mode === "list" ? "列表" : mode === "grid" ? "宫格" : "导航树"}
-            <span className="text-xs font-normal text-[var(--dim)]">
-              {filtered.length}/{nodes.length} 个节点 · 和画布同一份数据，点节点回画布定位
-            </span>
-          </h2>
-          <span className="flex-1" />
-          <label className="relative">
-            <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--dim)]">
-              <IconSearch size={14} />
-            </span>
-            <input
-              aria-label="在当前视图搜索节点"
-              value={query}
-              placeholder="搜索节点…"
-              onChange={(e) => setQuery(e.target.value)}
-              className="w-36 rounded-full border border-white/10 bg-black/40 py-2 pl-8 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40 sm:w-44"
-            />
-          </label>
-        </div>
-
-        {filtered.length === 0 ? (
-          <p className="mt-10 text-center text-sm leading-relaxed text-[var(--dim)]">
-            {nodes.length === 0
-              ? "画布上还没有节点。切回画布建几个节点，或去灵感库一键套用一套流程。"
-              : "没有匹配的节点，换个关键词看看。"}
-          </p>
-        ) : mode === "grid" ? (
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-            {filtered.map((node) => {
-              const thumb = thumbOf(node);
-              const selected = selectedIds.includes(node.id);
-              return (
-                <div
-                  key={node.id}
-                  className={`overflow-hidden rounded-3xl border ${
-                    selected ? "border-cyan-300/60" : "border-white/8"
-                  } bg-white/[0.03]`}
-                >
-                  <button
-                    type="button"
-                    aria-label={`定位节点：${node.title}`}
-                    onClick={() => onLocate(node)}
-                    className="block w-full text-left"
-                  >
-                    {thumb ? (
-                      <img src={thumb} alt={node.title} loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
-                    ) : (
-                      <span
-                        className="grid aspect-[4/3] w-full place-items-center bg-white/[0.04] px-3 text-center text-sm font-medium"
-                        style={{ color: TYPE_COLOR[node.type] ?? "#9aa7bd" }}
-                      >
-                        {TYPE_LABEL[node.type] ?? node.type}
-                        {node.type === "sequence" ? ` · ${node.sequenceIds.length} 镜` : ""}
-                      </span>
-                    )}
-                    <span className="block truncate px-3 pt-2 text-sm font-medium">{node.title}</span>
-                    <span className="block truncate px-3 pb-1 text-xs text-[var(--dim)]">
-                      {STATUS_LABEL[node.status] ?? node.status}
-                      {stageChip(node) ? ` · ${stageChip(node)}` : ""}
-                      {node.review === "pending" ? " · 待确认" : ""}
-                    </span>
-                  </button>
-                  <div className="flex gap-1.5 px-3 pb-3">
-                    <button
-                      type="button"
-                      aria-label={`${selected ? "取消选中" : "选中"}节点：${node.title}`}
-                      aria-pressed={selected}
-                      onClick={() =>
-                        onSelect(selected ? selectedIds.filter((id) => id !== node.id) : [...selectedIds, node.id])
-                      }
-                      className={`flex-1 rounded-full py-1.5 text-xs ${
-                        selected ? "bg-cyan-300 font-semibold text-[#04121d]" : "bg-white/5 text-[#c9c9d1] hover:bg-white/10"
-                      }`}
-                    >
-                      {selected ? "已选" : "选中"}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`把节点加入对话：${node.title}`}
-                      onClick={() => onJoinChat([node.id])}
-                      className="flex-1 rounded-full bg-cyan-400/10 py-1.5 text-xs text-cyan-200 hover:bg-cyan-400/20"
-                    >
-                      加入对话
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : mode === "tree" ? (
-          <div className="mt-4 space-y-1.5">
-            <p className="pb-1 text-xs text-[var(--dim)]">
-              按连线方向排：上游在上、下游缩进在下，看清谁喂给谁、卡在哪一步。
-            </p>
-            {treeRows.map(({ node, depth }) => row(node, depth))}
-          </div>
-        ) : (
-          <div className="mt-4 space-y-1.5">{filtered.map((node) => row(node))}</div>
-        )}
-      </div>
-    </div>
-  );
 }
 
 /* ---------------- 灵感库 ---------------- */
