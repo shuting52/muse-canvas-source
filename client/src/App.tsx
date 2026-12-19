@@ -1812,12 +1812,12 @@ function NodeImage({
       setAttempt(0);
       return;
     }
-    if (attempt < 2) {
+    if (attempt < 3) {
       const next = attempt + 1;
       setAttempt(next);
       retryTimerRef.current = window.setTimeout(
         () => setBust((b) => b + 1),
-        next === 1 ? 800 : 2000,
+        next === 1 ? 1000 : next === 2 ? 3000 : 6000,
       );
     } else {
       setFailed(true);
@@ -1829,6 +1829,13 @@ function NodeImage({
       role="group"
       aria-label={`图片：${node.title}`}
       className="relative h-full w-full cursor-zoom-in bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)]"
+      onPointerEnter={() => {
+        // Warm the HTTP cache with the original so clicking through
+        // to the big viewer swaps in fast instead of starting cold.
+        if (full && !full.startsWith("blob:") && !originalImageCache.has(full)) {
+          void fetch(full, { cache: "force-cache" }).catch(() => undefined);
+        }
+      }}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
@@ -1919,37 +1926,175 @@ function NodeImage({
   );
 }
 
-/* Big image viewer: the original file, with the thumbnail shown
-   instantly underneath while it loads, auto-retry on failure, and
-   download / close exits. Esc and backdrop click close it. */
+/* Big image viewer — progressive: thumbnail first, original swaps in.
+   Root cause of the "原图没加载出来" black screen (2026-12-19, art-text
+   original): the viewer hid the (already loaded) thumbnail the moment
+   the ~1MB+ webp original errored, retried only twice at 0.8s/2s by
+   appending a ?r= cache-bust (re-downloading from scratch, bypassing
+   any good cache), then dead-ended on black. Now:
+   - the thumbnail stays on screen the whole time (loading AND failed),
+     labelled 预览图， so the user always sees the picture;
+   - the original is fetched with progress + a stall watchdog (25s with
+     no bytes = dead connection, abort and retry), up to 4 attempts with
+     growing backoff, retries bypassing a possibly-poisoned HTTP cache
+     via cache:"reload" instead of mutating the blob URL;
+   - a loaded original is kept in a module-level cache, so reopening
+     the same picture is instant and never re-downloads;
+   - 下载原图 saves the fetched bytes as a real local file (the old
+     <a download> on a ./blobs/ URL just opened a tab in the shell
+     iframe); if the original is still loading/failing, the download
+     queues and fires automatically once it lands. */
+const originalImageCache = new Map<string, { url: string; type: string }>();
+
+function downloadOriginalFile(objectUrl: string, title: string, type: string) {
+  const ext =
+    type === "image/png"
+      ? "png"
+      : type === "image/jpeg"
+        ? "jpg"
+        : type === "image/gif"
+          ? "gif"
+          : "webp";
+  const safeTitle = (title || "原图").replace(/[\\/:*?"<>|]/g, " ").trim() || "原图";
+  const a = document.createElement("a");
+  a.href = objectUrl;
+  a.download = `${safeTitle}.${ext}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+
 function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
-  const [loaded, setLoaded] = useState(false);
+  const cached = originalImageCache.get(node.mediaUrl);
+  const [originalUrl, setOriginalUrl] = useState(cached?.url ?? "");
+  const [originalType, setOriginalType] = useState(cached?.type ?? "");
+  const [decoded, setDecoded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [bust, setBust] = useState(0);
-  const retryTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(retryTimerRef.current), []);
+  const [progressPct, setProgressPct] = useState<number | null>(null);
+  const [receivedKb, setReceivedKb] = useState(0);
+  const [thumbFailed, setThumbFailed] = useState(false);
+  const [downloadQueued, setDownloadQueued] = useState(false);
+  const runRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const downloadQueuedRef = useRef(false);
+  downloadQueuedRef.current = downloadQueued;
 
-  const src = withRetryBust(node.mediaUrl, bust);
-  const onError = () => {
-    if (attempt < 2) {
-      const next = attempt + 1;
-      setAttempt(next);
-      retryTimerRef.current = window.setTimeout(
-        () => setBust((b) => b + 1),
-        next === 1 ? 800 : 2000,
-      );
-    } else {
-      setFailed(true);
+  const load = useCallback(async () => {
+    const hit = originalImageCache.get(node.mediaUrl);
+    if (hit) {
+      setOriginalUrl(hit.url);
+      setOriginalType(hit.type);
+      setFailed(false);
+      return;
     }
-  };
-  const reload = () => {
-    window.clearTimeout(retryTimerRef.current);
+    const run = ++runRef.current;
     setFailed(false);
-    setLoaded(false);
-    setAttempt(0);
-    setBust((b) => b + 1);
+    const delays = [0, 1000, 2500, 5000];
+    for (let i = 0; i < delays.length; i++) {
+      if (run !== runRef.current) return;
+      setAttempt(i);
+      setProgressPct(null);
+      setReceivedKb(0);
+      const delay = delays[i] ?? 0;
+      if (delay > 0) await new Promise((r) => window.setTimeout(r, delay));
+      if (run !== runRef.current) return;
+      const controller = new AbortController();
+      abortRef.current = controller;
+      let stallTimer = window.setTimeout(() => controller.abort(), 25000);
+      const armStall = () => {
+        window.clearTimeout(stallTimer);
+        stallTimer = window.setTimeout(() => controller.abort(), 25000);
+      };
+      try {
+        const res = await fetch(node.mediaUrl, {
+          signal: controller.signal,
+          // First try may reuse the HTTP cache; retries must not
+          // replay a cached failure, so they go back to the network
+          // (without mutating the blob URL with a cache-bust query).
+          cache: i === 0 ? "default" : "reload",
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const total = Number(res.headers.get("content-length") ?? 0);
+        const type = res.headers.get("content-type") || "image/webp";
+        let blob: Blob;
+        if (res.body) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              armStall();
+              chunks.push(value);
+              received += value.length;
+              if (run === runRef.current) {
+                setReceivedKb(Math.round(received / 1024));
+                if (total > 0) {
+                  setProgressPct(Math.min(99, Math.round((received / total) * 100)));
+                }
+              }
+            }
+          }
+          blob = new Blob(chunks as BlobPart[], { type });
+        } else {
+          blob = await res.blob();
+        }
+        if (blob.size === 0) throw new Error("文件为空");
+        const url = URL.createObjectURL(blob);
+        // Cap the cache so a long session does not pin every original.
+        if (originalImageCache.size >= 16) {
+          const oldest = originalImageCache.entries().next().value as
+            | [string, { url: string; type: string }]
+            | undefined;
+          if (oldest && oldest[0] !== node.mediaUrl) {
+            URL.revokeObjectURL(oldest[1].url);
+            originalImageCache.delete(oldest[0]);
+          }
+        }
+        originalImageCache.set(node.mediaUrl, { url, type: blob.type || type });
+        if (run !== runRef.current) return;
+        setOriginalUrl(url);
+        setOriginalType(blob.type || type);
+        setProgressPct(100);
+        if (downloadQueuedRef.current) {
+          setDownloadQueued(false);
+          downloadOriginalFile(url, node.title, blob.type || type);
+        }
+        return;
+      } catch {
+        // fall through to the next attempt
+      } finally {
+        window.clearTimeout(stallTimer);
+      }
+    }
+    if (run === runRef.current) {
+      setFailed(true);
+      setProgressPct(null);
+    }
+  }, [node.mediaUrl, node.title]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      runRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, [load]);
+
+  const onDownload = () => {
+    if (originalUrl) {
+      downloadOriginalFile(originalUrl, node.title, originalType);
+      return;
+    }
+    // Queue it: fires by itself the moment the original lands.
+    setDownloadQueued(true);
+    if (failed) void load();
   };
+
+  const showThumb = Boolean(node.thumbUrl) && !thumbFailed && !decoded;
+  const loading = !originalUrl && !failed;
 
   return (
     <div
@@ -1964,16 +2109,22 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
       >
         <div className="mb-2 flex w-full items-center gap-2 px-1">
           <p className="min-w-0 flex-1 truncate text-sm font-medium text-white">{node.title}</p>
-          <a
+          <button
+            type="button"
             aria-label={`下载原图：${node.title}`}
-            href={node.mediaUrl}
-            download
-            target="_blank"
-            rel="noreferrer"
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10"
+            title={downloadQueued ? "原图加载好会自动下载" : "下载原图到本地"}
+            onClick={onDownload}
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-white/15 text-white transition hover:bg-white/10 active:scale-95"
           >
-            <IconDownload size={16} />
-          </a>
+            {downloadQueued ? (
+              <span
+                aria-hidden="true"
+                className="h-4 w-4 animate-spin rounded-full border-2 border-white/25 border-t-white"
+              />
+            ) : (
+              <IconDownload size={16} />
+            )}
+          </button>
           <button
             type="button"
             aria-label="关闭大图"
@@ -1985,67 +2136,109 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
           </button>
         </div>
         <div className="relative grid min-h-[240px] w-full place-items-center">
-          {node.thumbUrl && !loaded && !failed && (
+          {showThumb && (
             <img
               src={node.thumbUrl}
-              alt=""
-              draggable={false}
-              className="max-h-[80dvh] w-auto max-w-full rounded-2xl object-contain opacity-70"
-            />
-          )}
-          {!failed && (
-            <img
-              key={src}
-              src={src}
               alt={node.title}
               draggable={false}
               loading="eager"
               decoding="async"
-              onLoad={() => setLoaded(true)}
-              onError={onError}
-              className={`max-h-[80dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl ${loaded ? "" : "absolute opacity-0"}`}
+              onError={() => setThumbFailed(true)}
+              style={{ gridArea: "1 / 1" }}
+              className="max-h-[76dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl"
             />
           )}
-          {!loaded && !failed && (
+          {originalUrl && (
+            <img
+              key={originalUrl}
+              src={originalUrl}
+              alt={node.title}
+              draggable={false}
+              decoding="async"
+              onLoad={() => setDecoded(true)}
+              style={{ gridArea: "1 / 1" }}
+              className={`max-h-[76dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl transition-opacity duration-200 ${decoded ? "opacity-100" : "opacity-0"}`}
+            />
+          )}
+          {!showThumb && !decoded && (
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 grid place-items-center"
+              style={{ gridArea: "1 / 1" }}
+              className="grid min-h-[240px] w-full max-w-md place-items-center rounded-2xl bg-white/5 px-5 text-center"
             >
-              <div className="flex flex-col items-center gap-2 rounded-2xl bg-black/45 px-4 py-3">
-                <span className="h-9 w-9 animate-spin rounded-full border-[3px] border-white/25 border-t-white" />
-                <span className="text-xs text-white/90">原图加载中…</span>
+              <div className="space-y-2">
+                <div className="flex justify-center text-[#55555f]">
+                  <IconImage size={40} />
+                </div>
+                <p className="text-xs text-[var(--dim)]">
+                  {failed ? "图片没加载出来，网络可能不稳" : "图片加载中…"}
+                </p>
               </div>
             </div>
           )}
-          {failed && (
-            <div className="space-y-2 px-5 py-10 text-center">
-              <div className="flex justify-center text-[#55555f]">
-                <IconImage size={40} />
-              </div>
-              <p className="text-sm text-[#d8d8de]">原图没加载出来，网络可能不稳</p>
-              <div className="flex flex-wrap justify-center gap-2 pt-1">
-                <button
-                  type="button"
-                  aria-label={`重新加载原图：${node.title}`}
-                  onClick={reload}
-                  className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
-                >
-                  重新加载
-                </button>
-                <a
-                  aria-label={`下载原图：${node.title}`}
-                  href={node.mediaUrl}
-                  download
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10"
-                >
-                  下载原图
-                </a>
-              </div>
-            </div>
+          {(showThumb || decoded) && (
+            <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-white backdrop-blur-sm">
+              {decoded ? "原图" : "预览图"}
+            </span>
           )}
         </div>
+        {loading && (
+          <div className="mt-3 flex w-full max-w-md flex-col items-center gap-1.5" aria-live="polite">
+            <div className="flex items-center gap-2 text-xs text-white/90">
+              <span
+                aria-hidden="true"
+                className="h-4 w-4 animate-spin rounded-full border-2 border-white/25 border-t-white"
+              />
+              <span>
+                {attempt > 0
+                  ? `原图加载没成功，正在自动重试（第 ${attempt + 1} 次）…`
+                  : "原图加载中，先看预览图…"}
+                {progressPct !== null
+                  ? ` ${progressPct}%`
+                  : receivedKb > 0
+                    ? ` 已下载 ${receivedKb}KB`
+                    : ""}
+              </span>
+            </div>
+            {progressPct !== null && (
+              <span className="h-1.5 w-full overflow-hidden rounded-full bg-white/20">
+                <span
+                  className="block h-full rounded-full bg-cyan-300 transition-[width]"
+                  style={{ width: `${progressPct}%` }}
+                />
+              </span>
+            )}
+            {downloadQueued && (
+              <p className="text-[11px] text-white/70">原图加载好会自动开始下载</p>
+            )}
+          </div>
+        )}
+        {failed && (
+          <div className="mt-3 w-full max-w-md rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-center">
+            <p className="text-xs leading-relaxed text-[#e6e6eb]">
+              {showThumb
+                ? "原图没加载出来，先看上面的预览图。网络稳一点再重新加载，或直接下载原图。"
+                : "原图没加载出来，网络可能不稳，重新加载或直接下载原图。"}
+            </p>
+            <div className="mt-1.5 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                aria-label={`重新加载原图：${node.title}`}
+                onClick={() => void load()}
+                className="rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+              >
+                重新加载
+              </button>
+              <button
+                type="button"
+                aria-label={`下载原图：${node.title}`}
+                onClick={onDownload}
+                className="rounded-full border border-white/20 px-3.5 py-1 text-xs text-white transition hover:bg-white/10 active:scale-[0.98]"
+              >
+                {downloadQueued ? "下载排队中…" : "下载原图"}
+              </button>
+            </div>
+          </div>
+        )}
         <p className="mt-2 text-xs text-white/60">点空白处或按 Esc 关闭</p>
       </div>
     </div>
