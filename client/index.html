@@ -19,9 +19,140 @@
       body {
         margin: 0;
         background: #05070d;
+        color: #f2f5fa;
         color-scheme: dark;
+        font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+          "Noto Sans SC", system-ui, sans-serif;
+      }
+      /* Critical floor if the app stylesheet is slow or fails: the
+         page stays dark and readable instead of unstyled-on-white
+         (2026-12-19 white-screen self-check). */
+      img,
+      video {
+        max-width: 100%;
+      }
+      @keyframes boot-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      [data-boot-spinner] {
+        width: 34px;
+        height: 34px;
+        margin: 0 auto 16px;
+        border-radius: 50%;
+        border: 3px solid rgba(125, 211, 252, 0.22);
+        border-top-color: #22d3ee;
+        animation: boot-spin 0.9s linear infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        [data-boot-spinner] {
+          animation: none;
+        }
       }
     </style>
+    <script>
+      // Async stylesheet (2026-12-19 white-screen self-check): the
+      // bundler injects a render-blocking <link rel=stylesheet> at
+      // the end of <head>. In phone webviews that link blocks the
+      // FIRST paint entirely — the shell shows its own white/grey
+      // surface until the CSS arrives, which is the 白屏 the user
+      // keeps seeing on cold opens (every update changes the asset
+      // hashes, so the cache is cold again). Worse, a stalled CSS
+      // request also blocks the classic watchdog script at the end
+      // of <body>, so no elapsed line and no recovery ever ran.
+      // This observer runs during <head> parsing, before the link
+      // exists, and flips it to media=print the moment it is
+      // inserted: the fetch continues, first paint (dark boot
+      // shell, inline styles) and the watchdog are unblocked, and
+      // onload flips it back to all. The CSS is ~15KB gzipped vs
+      // ~250KB of JS, so it normally applies before React mounts;
+      // if it ever loses that race the critical styles above keep
+      // the mounted UI dark and readable until it lands.
+      // A stylesheet ERROR (stale cached HTML -> old hashed CSS
+      // 404) previously mounted the app permanently unstyled,
+      // because the watchdog only acts while the boot shell is up
+      // and the JS mounts fast. Recover here instead, with the
+      // same session retry budget the watchdog uses.
+      (function () {
+        function retries() {
+          try {
+            var raw = sessionStorage.getItem("muse-canvas-boot-retries");
+            if (!raw) return 0;
+            var parsed = JSON.parse(raw);
+            if (!parsed || Date.now() - parsed.at > 5 * 60 * 1000) return 0;
+            return typeof parsed.count === "number" ? parsed.count : 0;
+          } catch (e) {
+            return 0;
+          }
+        }
+        function onCssError() {
+          var count = retries();
+          if (count >= 2) return; // critical styles keep it usable
+          try {
+            sessionStorage.setItem(
+              "muse-canvas-boot-retries",
+              JSON.stringify({ count: count + 1, at: Date.now() }),
+            );
+          } catch (e) {
+            /* ignore */
+          }
+          window.setTimeout(function () {
+            try {
+              var url = new URL(window.location.href);
+              url.searchParams.set("muse-boot", String(Date.now()));
+              window.location.replace(url.toString());
+            } catch (e) {
+              window.location.reload();
+            }
+          }, 400);
+        }
+        function makeAsync(link) {
+          if (!link || link.dataset.museAsyncCss) return;
+          link.dataset.museAsyncCss = "1";
+          link.media = "print";
+          link.addEventListener("load", function () {
+            link.media = "all";
+          });
+          link.addEventListener("error", onCssError);
+          // Already-loaded (cache hit before observer fired):
+          // sheet is non-null only once it has arrived.
+          try {
+            // A 404 stylesheet still gets an (empty) sheet object,
+            // so require actual rules before calling it loaded.
+            if (link.sheet && link.sheet.cssRules.length > 0) {
+              link.media = "all";
+            }
+          } catch (e) {
+            /* cross-origin sheet access: load event still fires */
+          }
+        }
+        var observer = new MutationObserver(function (mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var node = added[j];
+              if (
+                node &&
+                node.tagName === "LINK" &&
+                node.rel === "stylesheet"
+              ) {
+                makeAsync(node);
+              }
+            }
+          }
+        });
+        observer.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+        });
+        // Stop watching once the document is parsed; later
+        // stylesheets (none today) keep default behaviour.
+        document.addEventListener("DOMContentLoaded", function () {
+          observer.disconnect();
+        });
+      })();
+    </script>
     <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
          lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
@@ -63,6 +194,7 @@
         "
       >
         <div>
+          <div data-boot-spinner="" aria-hidden="true"></div>
           <p style="margin: 0 0 10px; font-size: 20px; font-weight: 700">
             Muse画布大王
           </p>
@@ -243,10 +375,12 @@
           "error",
           function (event) {
             var target = event && event.target;
-            if (
-              target &&
-              (target.tagName === "SCRIPT" || target.tagName === "LINK")
-            ) {
+            // LINK (stylesheet) errors are owned by the async-CSS
+            // script in <head> — it recovers even after the app
+            // has mounted unstyled, which this watchdog cannot.
+            // Handling them here too would double-count retries
+            // and race two reloads.
+            if (target && target.tagName === "SCRIPT") {
               onAssetFailed();
               return;
             }
@@ -313,22 +447,26 @@
 
         // Elapsed-seconds line: proof of life that keeps the user
         // from tapping 重新打开 and restarting a progressing
-        // download. The button only appears after 25s.
+        // download. The button appears after 12s (2026-12-19
+        // self-check: 25s felt like a dead white screen; the
+        // bundle is ~250KB gzipped, so 12s of silence is already
+        // a stalled connection, not a slow one).
         window.setInterval(function () {
           if (!stillBooting() || recovering || assetFailed) return;
           var seconds = Math.floor((Date.now() - startedAt) / 1000);
-          if (seconds >= 4) {
+          if (seconds >= 3) {
             setText(
               "正在打开…已等待 " +
                 seconds +
                 " 秒，网络慢时可能要一会儿，请别关页面，你的画布和节点都还在。",
             );
           }
-          if (seconds >= 25) showButton();
-          if (seconds >= 180) {
-            // Three minutes with no mount and no asset error: the
-            // download is genuinely stalled. One cache-safe auto
-            // recovery, then the fault page.
+          if (seconds >= 12) showButton();
+          if (seconds >= 45) {
+            // 45s with no mount and no asset error: the download
+            // is genuinely stalled (was 180s — three minutes of
+            // staring at a shell reads as 白屏）. One cache-safe
+            // auto recovery, then the fault page.
             if (retries >= MAX_AUTO_RETRIES) {
               showFault();
             } else {
