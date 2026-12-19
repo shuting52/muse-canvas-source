@@ -8098,7 +8098,7 @@ export function CanvasWorkspace({
     void batchGenerate(newNodes, refsByNodeId);
   }, [addNodes, batchGenerate, showToast]);
 
-  /* ---------- bottom quick entries ---------- */
+  /* ---------- top quick entries (moved from bottom) ---------- */
 
   const quickStory = useCallback(() => {
     const center = viewCenterWorld();
@@ -10662,7 +10662,7 @@ export function CanvasWorkspace({
 
           {/* Port-drag hint: what releasing right now will do. */}
           {connecting && (
-            <div className="pointer-events-none absolute left-1/2 top-safe-offset-16 z-30 max-w-[92vw] -translate-x-1/2">
+            <div className="pointer-events-none absolute left-1/2 top-safe-offset-32 z-30 max-w-[92vw] -translate-x-1/2">
               <p className="glass truncate rounded-full px-4 py-2 text-[13px] font-medium text-cyan-100">
                 {connecting.targetId
                   ? `松手连线到「${nodeById.get(connecting.targetId)?.title ?? "目标节点"}」`
@@ -11271,27 +11271,6 @@ export function CanvasWorkspace({
           </div>
         )}
 
-        {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
-        {!selectedNode && selectedIds.length <= 1 && !dragActive && (
-          <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
-            role="toolbar" aria-label="快捷入口">
-            {[
-              { label: "电商工坊", icon: <IconCart size={15} />, action: () => setPowerToolsKind("commerce") },
-              { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
-              { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
-              { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
-              { label: "首帧图生视频", icon: <IconFilm size={15} />, action: quickFirstFrame },
-              { label: "批量生成视频", icon: <IconVideo size={15} />, action: batchVideos },
-            ].map((item) => (
-              <button key={item.label} type="button" aria-label={item.label} onClick={item.action}
-                className="flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white sm:min-h-0">
-                <span className="text-cyan-300">{item.icon}</span>
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
-
         {/* ---- bottom-right: minimap + zoom ---- */}
         <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-30 max-md:bottom-safe-offset-46" : "bottom-safe-offset-16 max-md:bottom-safe-offset-32"} ${selectedNode ? "hidden sm:flex" : "flex"}`}>
           <div className="hidden sm:block">
@@ -11631,6 +11610,36 @@ export function CanvasWorkspace({
           </div>
         )}
 
+        {/* ---- top-center quick entries: moved from the bottom
+            (2026-12-19 user asked to see them on top). Centered
+            in the blank area directly under the one-row top bar:
+            squeezing all six into the top row itself would overlap
+            the right-hand buttons / force tiny abbreviated labels
+            at 1280-1440px (probe-verified), so the top bar stays
+            one row and this pill sits centered beneath it, all six
+            fully visible on desktop. Below lg it spans the width
+            clear of the left rail and scrolls horizontally on
+            phones. The bottom no longer carries these tools. ---- */}
+        {!agentOpen && !studioOpen && !dragActive && (
+          <div className="glass no-scrollbar absolute left-[68px] right-2 top-safe-offset-16 z-20 flex flex-nowrap items-center justify-start gap-0.5 overflow-x-auto rounded-full p-1 lg:left-1/2 lg:right-auto lg:w-auto lg:max-w-[calc(100vw-160px)] lg:-translate-x-1/2 lg:justify-center"
+            role="toolbar" aria-label="快捷入口">
+            {[
+              { label: "电商工坊", icon: <IconCart size={15} />, action: () => setPowerToolsKind("commerce") },
+              { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
+              { label: "故事脚本生成", icon: <IconClapper size={15} />, action: quickStory },
+              { label: "角色三视图", icon: <IconCharacter size={15} />, action: quickCharacter },
+              { label: "首帧图生视频", icon: <IconFilm size={15} />, action: quickFirstFrame },
+              { label: "批量生成视频", icon: <IconVideo size={15} />, action: batchVideos },
+            ].map((item) => (
+              <button key={item.label} type="button" aria-label={item.label} title={item.label} onClick={item.action}
+                className="flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
+                <span className="text-cyan-300">{item.icon}</span>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* ---- top bar: one row only. 主栏 = 短剧/Agent/Skill/待发布/更多；
             视图/工具/模式收进「更多」分组菜单，功能一个不少 ---- */}
         {!agentOpen && !studioOpen && (
@@ -11810,7 +11819,7 @@ export function CanvasWorkspace({
 
         {toast && (
           <div role="status"
-            className="glass-strong absolute left-1/2 top-safe-offset-16 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-sm font-medium text-white sm:top-safe-offset-3">
+            className="glass-strong absolute left-1/2 top-safe-offset-32 z-[70] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-4 py-2.5 text-center text-sm font-medium text-white">
             <IconCheck size={15} />
             {toast}
           </div>
