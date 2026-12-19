@@ -3994,7 +3994,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up absolute left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)] ${lifted ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
+      className={`glass-strong sheet-up absolute left-1/2 z-30 w-[min(780px,calc(100vw-76px))] -translate-x-1/2 rounded-[28px] max-md:left-2 max-md:right-2 max-md:w-auto max-md:translate-x-0 sm:left-[calc(50%+28px)] ${lifted ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -4651,14 +4651,13 @@ export function CanvasWorkspace({
   // entry points (powerTools.tsx), wired to the real generation
   // and transcription queues below.
   const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
-  // 导演台 / 剪辑台分工： director = plan & generate on the canvas
-  // (timeline dock collapsed to a slim bar); editor = timeline
-  // expanded under the same canvas for fine-cut + compose. The dock
-  // is always present and foldable either way.
+  // 导演台 / 剪辑台分工： director = plan & generate on the canvas;
+  // editor = timeline expanded under the same canvas for fine-cut +
+  // compose. The dock always opens as a slim bar by default (user:
+  // expanded it ate too much screen); switching to the editing desk
+  // or tapping 展开 / dragging the grip up expands it to ~98px.
   const [deskMode, setDeskMode] = useState<DeskMode>(() => loadDeskMode());
-  const [timelineOpen, setTimelineOpen] = useState<boolean>(
-    () => loadDeskMode() === "editor",
-  );
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(false);
   const [targetSeconds, setTargetSeconds] = useState(60);
   // Real clip durations probed from media files (node duration is
   // only the planned tier); keyed by node id + media url.
@@ -4885,8 +4884,8 @@ export function CanvasWorkspace({
       setTimelineOpen(mode === "editor");
       showToast(
         mode === "editor"
-          ? "剪辑台：画布和时间轴同屏，底部排片段、按目标时长精剪、合成成片"
-          : "导演台：专注建节点和生成，时间轴收成底部细条，点展开随时看",
+          ? "剪辑台：底部时间轴已展开，顶边可拖拽调高，按目标时长精剪、合成成片"
+          : "导演台：专注建节点和生成，时间轴收成底部细条，点展开或上拖随时看",
       );
     },
     [showToast],
@@ -11041,7 +11040,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {viewMode === "canvas" && selectedIds.length > 1 && !dragActive && (
-          <div className={`glass absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto ${timelineOpen ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
+          <div className={`glass absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-full p-1.5 sm:w-auto ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -11094,7 +11093,7 @@ export function CanvasWorkspace({
 
         {/* ---- bottom quick entries (hidden while generator is open / dragging) ---- */}
         {viewMode === "canvas" && !selectedNode && selectedIds.length <= 1 && !dragActive && (
-          <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-72 sm:bottom-safe-offset-56" : "bottom-safe-offset-28 sm:bottom-safe-offset-16"}`}
+          <div className={`glass no-scrollbar absolute left-[calc(50%+28px)] z-20 flex w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-nowrap items-center justify-start gap-1 overflow-x-auto rounded-full p-1.5 sm:w-auto sm:flex-wrap sm:justify-center ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="快捷入口">
             {[
               { label: "对标反推", icon: <IconTarget size={15} />, action: () => setPowerToolsKind("benchmark") },
@@ -11113,7 +11112,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- bottom-right: minimap + zoom ---- */}
-        <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-56 max-md:bottom-safe-offset-80" : "bottom-safe-offset-16 max-md:bottom-safe-offset-40"} ${selectedNode ? "hidden sm:flex" : "flex"}`}>
+        <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-30 max-md:bottom-safe-offset-46" : "bottom-safe-offset-16 max-md:bottom-safe-offset-32"} ${selectedNode ? "hidden sm:flex" : "flex"}`}>
           <div className="hidden sm:block">
           <Minimap
             nodes={nodes}
@@ -11279,7 +11278,7 @@ export function CanvasWorkspace({
             composeTitle={timeline.compose?.title ?? null}
             targetSeconds={targetSeconds}
             onTargetChange={setTargetSeconds}
-            onToggleOpen={() => setTimelineOpen((cur) => !cur)}
+            onOpenChange={setTimelineOpen}
             onSwitchMode={switchDeskMode}
             onSelectClip={(clipId) => {
               const clip = nodes.find((n) => n.id === clipId);
