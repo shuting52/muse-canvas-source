@@ -19,22 +19,22 @@ import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import {
-  INSPIRATIONS,
-  type Inspiration,
-  type InspirationPlanNode,
+INSPIRATIONS,
+type Inspiration,
+type InspirationPlanNode,
 } from "./creationFlow";
 import {
-  IconCanvasTab,
-  IconCheck,
-  IconEye,
-  IconFilm,
-  IconLayers,
-  IconPencil,
-  IconPlus,
-  IconSearch,
-  IconSparkles,
-  IconTrash,
-  IconX,
+IconCanvasTab,
+IconCheck,
+IconEye,
+IconFilm,
+IconLayers,
+IconPencil,
+IconPlus,
+IconSearch,
+IconSparkles,
+IconTrash,
+IconX,
 } from "./icons";
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -52,6 +52,9 @@ import coverSciencePlanets from "./assets/plaza/science-planets.jpg";
 import coverSuspenseDoor from "./assets/plaza/suspense-door.jpg";
 import coverTrailerDesert from "./assets/plaza/trailer-desert.jpg";
 import coverUgcSkincare from "./assets/plaza/ugc-skincare.jpg";
+import coverBoliHome from "./assets/plaza/boli-website-home.jpg";
+import coverBoliPrompts from "./assets/plaza/boli-website-prompts.jpg";
+import coverBoliCfNav from "./assets/plaza/boli-app-cf-nav.jpg";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -135,6 +138,8 @@ function formatUpdated(iso: string): string {
 const PLAZA_TABS = [
   "精选画布",
   "我的",
+  "boli资源",
+  "网上参考",
   "商业广告",
   "专业影视",
   "短剧漫剧",
@@ -144,7 +149,7 @@ const PLAZA_TABS = [
   "全部",
 ] as const;
 type PlazaTab = (typeof PLAZA_TABS)[number];
-type PlazaCategory = Exclude<PlazaTab, "精选画布" | "我的" | "全部">;
+type PlazaCategory = Exclude<PlazaTab, "精选画布" | "我的" | "boli资源" | "网上参考" | "全部">;
 
 type PlazaExample = {
   id: string;
@@ -159,7 +164,44 @@ type PlazaExample = {
   // CSS cover (toolbox-style cards without a photo cover).
   coverClass?: string;
   coverGlyph?: string;
+  // Provenance: "boli" = the user's own boli （懒得找了） repo
+  // resources (real counts from its README); "web" = a canvas work
+  // seen online, shown only as a topic/flow reference with its
+  // original author + source link, never as our own work.
+  source?: "example" | "boli" | "web";
+  sourceLabel?: string;
+  sourceUrl?: string;
+  author?: string;
 };
+
+const BOLI_REPO_URL = "https://github.com/shuting52/landezhaolexiangmu";
+const BOLI_SITE_URL = "https://landezhaole.pages.dev/";
+const WEB_GALLERY_URL = "https://api.seedance.nz/canvas/gallery?page=3";
+
+function sourceBadge(example: PlazaExample): string {
+  if (example.source === "boli") return "boli 资源";
+  if (example.source === "web") return "来源参考";
+  return "精选示例";
+}
+// 输入素材约束 (京东灵境式模板卡): what the user must bring.
+function inputConstraint(example: PlazaExample): string {
+  if (example.source === "boli")
+    return "输入：去 boli 打开对应资源，复制提示词/下载参考素材贴进节点";
+  if (example.source === "web")
+    return "输入：自备角色/场景参考图，不使用原作素材，只借题材与流程";
+  const needsRef = example.plan.some(
+    (n) => n.type === "image" && /定版|角色卡|设定/.test(n.title),
+  );
+  return needsRef
+    ? "输入：先备角色/产品参考图定版，后续镜头引用锁定"
+    : "输入：一句话 brief 即可，素材在节点里生成";
+}
+function sourceAuthorLine(example: PlazaExample): string {
+  if (example.source === "boli") return "boli · 懒得找了";
+  if (example.source === "web")
+    return example.author ? `原作者 ${example.author} · 来源参考` : "来源参考";
+  return "精选示例";
+}
 
 function fromInspiration(
   inspirationId: string,
@@ -323,6 +365,297 @@ const PLAZA_EXAMPLES: PlazaExample[] = [
     coverClass: "bg-[linear-gradient(150deg,#14424a,#16202f_55%,#2a1a3d)]",
     coverGlyph: "选品",
   }),
+  /* ---- boli 资源（用户自己的 boli/懒得找了仓库，数字来自仓库 README） ---- */
+  {
+    id: "boli-nav",
+    category: "工具箱",
+    title: "boli 导航 · 2618 个站点",
+    desc: "boli（懒得找了）21 类 2618 个站点导航，站内搜/必应/百度/B站/网盘/谷歌多引擎，找素材站先来这查",
+    steps: ["在 boli 按分类找素材/工具站", "把选中的站名+用途记进文本节点", "素材下载后拖进画布当参考图", "常用站收藏成自己的素材清单节点"],
+    brief: "用 boli 导航找创作素材站：分类浏览 2618 个站点，选中的记进画布素材清单。",
+    plan: [
+      { type: "text", title: "素材站清单", content: "从 boli 导航（21 类 2618 站）挑的站：站名 / 用途 / 链接，逐行记" },
+      { type: "text", title: "本次要找的素材", content: "要找：____（参考图/音效/字体/模型）；关键词：____" },
+      { type: "image", title: "参考图收集", content: "把找到的参考图拖进来，后续生成引用它锁风格" },
+    ],
+    cover: coverBoliHome,
+    coverAlt: "boli 网站首页真实预览图：搜索与站点分类导航",
+    coverClass: "bg-[linear-gradient(150deg,#0f3d4a,#101827_55%,#123524)]",
+    coverGlyph: "boli 导航",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · 21 类 2618 个站点",
+    sourceUrl: BOLI_SITE_URL,
+  },
+  {
+    id: "boli-prompts",
+    category: "工具箱",
+    title: "boli 提示词库 · 669 条",
+    desc: "boli 提示词库 669 条（AI 生图 601、AI 视频 52、其他 16），点卡片展开全文复制即用，贴进节点改主体就能生成",
+    steps: ["在 boli 提示词库按生图/视频挑一条", "复制全文贴进提示词节点", "只改主体/场景/服装，保留结构词", "先样片验证再出正片"],
+    brief: "从 boli 669 条提示词里挑一条作骨架，换主体生成自己的图/视频。",
+    plan: [
+      { type: "text", title: "boli 提示词原文", content: "把从 boli 提示词库复制的全文贴这里，标注原条目名" },
+      { type: "text", title: "改后提示词", content: "主体换成：____；场景：____；其余结构词保留" },
+      { type: "image", title: "样片验证", content: "用改后提示词先出样片，验构图与风格再放大", genStage: "sample" },
+    ],
+    cover: coverBoliPrompts,
+    coverAlt: "boli 提示词库真实预览图：提示词卡片列表",
+    coverClass: "bg-[linear-gradient(150deg,#3d2a63,#141824_55%,#0d2b3d)]",
+    coverGlyph: "提示词库 669",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · 生图 601 / 视频 52 / 其他 16",
+    sourceUrl: BOLI_SITE_URL,
+  },
+  {
+    id: "boli-muse-prompts",
+    category: "专业影视",
+    title: "boli · Muse 视频提示词 255 条",
+    desc: "boli 里 255 条 Muse 视频提示词，挑一条贴进视频节点，换主体与场景就是一条新镜头",
+    steps: ["在 boli 挑一条 Muse 视频提示词", "贴进视频节点并改主体/场景/运镜", "有参考图先连参考图锁长相", "样片验动作再出正片入序列"],
+    brief: "用 boli 的 Muse 视频提示词作镜头骨架，换主体生成自己的视频镜头。",
+    plan: [
+      { type: "text", title: "Muse 视频提示词", content: "从 boli 复制的原文贴这里，主体/场景改成自己的" },
+      { type: "video", title: "镜头·样片", content: "按提示词生成，先样片验动作与运镜", genStage: "sample" },
+      { type: "sequence", title: "镜头序列", content: "满意的镜头排进序列，入时间线" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#4a2438,#1b2132_55%,#0f3d4a)]",
+    coverGlyph: "视频提示词 255",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · Muse 视频提示词 255 条",
+    sourceUrl: BOLI_SITE_URL,
+  },
+  {
+    id: "boli-gallery-pose",
+    category: "专业影视",
+    title: "boli 图库 4719 件 + 姿势 1439 条",
+    desc: "boli 图库 4719 件、姿势 1439 条：挑姿势参考锁动作，挑图库图锁构图，再引用角色卡生成",
+    steps: ["在 boli 姿势里挑目标动作", "图库里挑构图/氛围参考", "参考图拖进画布连到生成节点", "引用角色卡+姿势参考出样片"],
+    brief: "boli 图库与姿势作参考：动作和构图先定版，角色长相靠三视图锁定。",
+    plan: [
+      { type: "image", title: "姿势参考", content: "从 boli 姿势（1439 条）挑的动作参考图拖进来" },
+      { type: "image", title: "构图参考", content: "从 boli 图库（4719 件）挑的构图/氛围参考图" },
+      { type: "image", title: "角色卡", content: "角色三视图定版，后续每镜引用锁脸" },
+      { type: "video", title: "动作镜·样片", content: "引用 @角色卡 与 @姿势参考，先样片验动作", genStage: "sample" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#5c2e14,#241a2e_55%,#101827)]",
+    coverGlyph: "图库 · 姿势",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · 图库 4719 件 / 姿势 1439 条",
+    sourceUrl: BOLI_SITE_URL,
+  },
+  {
+    id: "boli-whitemodel",
+    category: "专业影视",
+    title: "boli 白膜视频 · 7 条动作参考",
+    desc: "boli 白膜视频 7 条：白膜动作先行，换角色皮肤生成，舞蹈/打斗动作不用从零描述",
+    steps: ["在 boli 挑一条白膜视频", "定角色三视图与服装", "以白膜为动作参考生成镜头", "样片验动作贴合再出正片"],
+    brief: "白膜视频作动作骨架：动作照白膜走，角色与场景换成自己的。",
+    plan: [
+      { type: "text", title: "白膜条目", content: "选的白膜视频：____；动作要点：____" },
+      { type: "image", title: "角色卡", content: "角色三视图定版：脸型发型服装体型三面一致" },
+      { type: "video", title: "换皮镜·样片", content: "引用 @角色卡，按白膜动作生成，先样片验证", genStage: "sample" },
+      { type: "compose", title: "成片", content: "拼接镜头，混入配音/BGM" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#2a3448,#141824_55%,#3d2a63)]",
+    coverGlyph: "白膜视频 7",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · 白膜视频 7 条",
+    sourceUrl: BOLI_SITE_URL,
+  },
+  {
+    id: "boli-tools",
+    category: "工具箱",
+    title: "boli 工具箱 37 个小工具",
+    desc: "boli 工具箱 37 个小工具（本站功能 10 个 + 文案娱乐/文本工具/生活计算），文案标题先在这打磨再进画布",
+    steps: ["文案/标题类先在 boli 工具箱打磨", "定稿贴进文本节点", "连到海报/封面生成节点", "出图后回看文案与画面是否对齐"],
+    brief: "boli 工具箱打磨文案标题，定稿进画布做封面/海报。",
+    plan: [
+      { type: "text", title: "文案定稿", content: "在 boli 工具箱打磨后的标题/文案贴这里" },
+      { type: "image", title: "封面/海报", content: "按文案生成封面，标题大字位置留白", genStage: "sample" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#14424a,#16202f_55%,#5c2e14)]",
+    coverGlyph: "工具箱 37",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · 工具箱 37 个小工具",
+    sourceUrl: BOLI_REPO_URL,
+  },
+  {
+    id: "boli-cf-nav",
+    category: "工具箱",
+    title: "boli CF 导航 · 103 个客户端",
+    desc: "boli CF 导航页 103 个客户端 App，魔法网络大全 260 款也在 boli 里，网络工具一处查齐",
+    steps: ["在 boli CF 导航按平台挑客户端", "需要的记进清单节点", "下载安装包走 boli 里的链接"],
+    brief: "boli CF 导航清单：103 个客户端按平台整理，挑需要的记下来。",
+    plan: [
+      { type: "text", title: "客户端清单", content: "从 boli CF 导航（103 个）挑的：名称 / 平台 / 用途" },
+    ],
+    cover: coverBoliCfNav,
+    coverAlt: "boli App CF 导航页真实预览图：客户端列表",
+    coverClass: "bg-[linear-gradient(150deg,#123524,#0b1f2a_55%,#1d1440)]",
+    coverGlyph: "CF 导航 103",
+    source: "boli",
+    sourceLabel: "boli 仓库资源 · CF 导航 103 / 魔法网络 260 款",
+    sourceUrl: BOLI_REPO_URL,
+  },
+  /* ---- 网上参考（ZZAI 画布作品广场公开作品，只借题材/流程，标注原作者） ---- */
+  {
+    id: "web-gongque",
+    category: "短剧漫剧",
+    title: "宫阙暗潮（题材参考）",
+    desc: "网上画布作品参考：烛火照见王座，皇后/君王/将军权力博弈的宫廷剧情短片，分镜与参考素材组织方式值得借",
+    steps: ["借题材：宫廷权力博弈一句话梗概", "三位主角三视图+服饰定版", "王座大殿场景定版（烛火光）", "对峙分镜表拆到秒", "逐镜引用定版生成+配音"],
+    brief: "宫廷权谋短剧一集：烛火大殿里三人对峙，集尾一句反转台词留钩子。（题材参考自网上公开画布作品）",
+    plan: [
+      { type: "text", title: "一句话梗概", content: "谁要什么、谁拦着、集尾反转：____" },
+      { type: "image", title: "角色卡-主角", content: "主角三视图：宫廷服饰发型三面一致，纯色背景" },
+      { type: "image", title: "场景-烛火大殿", content: "宫殿内景空镜：王座、烛台、暗金色调，无人物" },
+      { type: "script", title: "第1集·分镜表", content: "镜号/时长/景别/画面/台词，台词标声线" },
+      { type: "video", title: "对峙镜·样片", content: "引用 @角色卡-主角 与 @场景-烛火大殿，样片验压迫感", genStage: "sample" },
+      { type: "compose", title: "第1集·成片", content: "拼接镜头并混入配音" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#4a1f1f,#1b2132_55%,#3d2a12)]",
+    coverGlyph: "宫阙暗潮",
+    source: "web",
+    author: "拾光放映室",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-zhujin",
+    category: "商业广告",
+    title: "铸金一瞬（题材参考）",
+    desc: "网上画布作品参考：漆黑球场运动员剪影，皮革橄榄球渐变金属质感，轮廓光+材质变化+近景的运动概念广告",
+    steps: ["借手法：剪影开场+材质渐变", "产品定版（材质/反光写清）", "剪影/近景/材质特写三段分镜", "样片验材质渐变是否顺滑", "正片+品牌定格"],
+    brief: "运动概念广告：暗场剪影开场，产品材质由皮革渐变金属，近景收尾定格。（手法参考自网上公开画布作品）",
+    plan: [
+      { type: "image", title: "产品定版", content: "产品设定图：材质、配色、反光点写清，纯色背景" },
+      { type: "script", title: "广告分镜表", content: "剪影/动作/材质特写/定格四段，标时长与音效点" },
+      { type: "video", title: "材质渐变镜·样片", content: "引用 @产品定版，样片验材质变化与轮廓光", genStage: "sample" },
+      { type: "compose", title: "广告成片", content: "拼接+混音效，尾帧品牌定格" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#3d2a12,#101827_55%,#2a3448)]",
+    coverGlyph: "铸金一瞬",
+    source: "web",
+    author: "帧间漫游",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-xinghai",
+    category: "专业影视",
+    title: "星海最后的回声（题材参考）",
+    desc: "网上画布作品参考：机械守望者在星海寻找记忆温度，超现实场景+机械道具+细腻镜头的科幻告别短片",
+    steps: ["借题材：机械守望者与记忆", "机器人定版（锈迹/发光眼）", "星海遗迹场景定版", "寻找/回忆/告别三段分镜", "样片验氛围再出正片"],
+    brief: "科幻短片：机械守望者在废弃空间站寻找主人的记忆碎片，结尾与星海告别。（题材参考自网上公开画布作品）",
+    plan: [
+      { type: "image", title: "机械守望者定版", content: "机器人设定图：体型、锈迹、发光部位写清" },
+      { type: "image", title: "场景-星海遗迹", content: "废弃空间站+星云空镜，冷色调，无人物" },
+      { type: "script", title: "三段分镜表", content: "寻找/回忆闪回/告别，每段镜号时长画面" },
+      { type: "video", title: "寻找镜·样片", content: "引用 @机械守望者定版 与 @场景-星海遗迹，样片验氛围", genStage: "sample" },
+      { type: "compose", title: "短片成片", content: "拼接镜头，混入环境音与配乐" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#122a4a,#0b1f2a_55%,#3d2a63)]",
+    coverGlyph: "星海回声",
+    source: "web",
+    author: "拾光放映室",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-jinling-cat",
+    category: "动漫游戏",
+    title: "小猫的金陵漫游（题材参考）",
+    desc: "网上画布作品参考：戴蓝领结的小猫循书页走入南京，城墙与秦淮灯影间的城市漫游动画，可换成自己的城市",
+    steps: ["借结构：小动物+城市地标漫游", "小猫角色定版（领结等标志物）", "选 3 个地标做场景定版", "每地标一镜分镜", "样片验角色一致性再连成片"],
+    brief: "城市漫游动画：小猫逛三处地标，书页翻页转场，换成你自己的城市也成立。（结构参考自网上公开画布作品）",
+    plan: [
+      { type: "image", title: "小猫定版", content: "小猫设定图：毛色、领结、表情三视图" },
+      { type: "image", title: "地标场景定版", content: "地标空镜：城墙/河灯/老街，暖色黄昏，无角色" },
+      { type: "script", title: "漫游分镜表", content: "每地标一镜：入场/互动/翻页转场" },
+      { type: "video", title: "地标镜·样片", content: "引用 @小猫定版 与 @地标场景定版，样片验一致性", genStage: "sample" },
+      { type: "compose", title: "漫游成片", content: "拼接三镜，混入轻快 BGM" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#4a2a12,#241a2e_55%,#0f3d4a)]",
+    coverGlyph: "金陵漫游",
+    source: "web",
+    author: "镜岛工坊",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-richang-mv",
+    category: "专业影视",
+    title: "日常留白 · 音乐 MV（题材参考）",
+    desc: "网上画布作品参考：少女在重复日常里停下脚步，静谧场景+短句字幕的影像诗 MV，画面氛围与文字节奏连接",
+    steps: ["借手法：日常场景+短句字幕", "女主定版（日常服装）", "选 4 个日常场景定版", "每句歌词/短句配一镜", "样片验字幕节奏再合成"],
+    brief: "音乐 MV：重复日常里的一次停顿，短句字幕压画面，治愈收尾。（手法参考自网上公开画布作品）",
+    plan: [
+      { type: "text", title: "短句文案", content: "4-6 句短句，每句对应一个场景：____" },
+      { type: "image", title: "角色卡-女主", content: "女主三视图：日常服装发型三面一致" },
+      { type: "script", title: "MV分镜表", content: "场景/短句/时长逐行对齐" },
+      { type: "video", title: "日常镜·样片", content: "引用 @角色卡-女主，样片验氛围与节奏", genStage: "sample" },
+      { type: "compose", title: "MV成片", content: "拼接镜头，压短句字幕，混入歌曲" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#2a4a3d,#141824_55%,#4a2438)]",
+    coverGlyph: "日常留白",
+    source: "web",
+    author: "帧间漫游",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-niyu",
+    category: "专业影视",
+    title: "霓雨密令（题材参考）",
+    desc: "网上画布作品参考：雨夜城市里伪装配送员的佣兵护送机密装置，追逐与旧日记忆交织，角色/霓虹街景/动作分镜串联",
+    steps: ["借题材：雨夜护送+追逐", "主角定版（伪装服+装备）", "霓虹雨巷场景定版", "护送/追逐/反转分镜", "动作镜样片验速度感"],
+    brief: "雨夜动作短片：配送员伪装护送机密装置，霓虹雨巷追逐，结尾身份反转。（题材参考自网上公开画布作品）",
+    plan: [
+      { type: "image", title: "角色卡-主角", content: "主角三视图：伪装服、装备、体型三面一致" },
+      { type: "image", title: "场景-霓虹雨巷", content: "雨夜老街空镜：湿地面反光、霓虹招牌，无人物" },
+      { type: "script", title: "动作分镜表", content: "护送/发现跟踪/追逐/反转四段" },
+      { type: "video", title: "追逐镜·样片", content: "引用 @角色卡-主角 与 @场景-霓虹雨巷，样片验速度感", genStage: "sample" },
+      { type: "compose", title: "短片成片", content: "拼接镜头，混入雨声与紧张配乐" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#3d124a,#0b1f2a_55%,#122a4a)]",
+    coverGlyph: "霓雨密令",
+    source: "web",
+    author: "拾光放映室",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
+  {
+    id: "web-lanmei",
+    category: "商业广告",
+    title: "云端的一颗蓝莓（题材参考）",
+    desc: "网上画布作品参考：巨型蓝莓、酸奶湖与居家餐桌连接成奇幻广告，产品/人物/分镜参考组织方式可换自己的产品",
+    steps: ["借结构：巨型食材+奇幻场景+餐桌收尾", "产品定版（包装/质感）", "奇幻场景定版", "奇观/互动/餐桌三段分镜", "样片验比例奇观感"],
+    brief: "奇幻食品广告：巨型水果奇观开场，人物互动，居家餐桌收尾落产品。（结构参考自网上公开画布作品）",
+    plan: [
+      { type: "image", title: "产品定版", content: "产品设定图：包装、质感、品牌色写清" },
+      { type: "image", title: "奇幻场景定版", content: "巨型食材+云端湖面空镜，梦幻光线" },
+      { type: "script", title: "广告分镜表", content: "奇观/互动/餐桌收尾三段" },
+      { type: "video", title: "奇观镜·样片", content: "引用 @产品定版 与 @奇幻场景定版，样片验比例感", genStage: "sample" },
+      { type: "compose", title: "广告成片", content: "拼接镜头，尾帧产品定格" },
+    ],
+    coverAlt: "",
+    coverClass: "bg-[linear-gradient(150deg,#2a2a6b,#141824_55%,#4a2438)]",
+    coverGlyph: "云端蓝莓",
+    source: "web",
+    author: "镜岛工坊",
+    sourceLabel: "来源参考 · ZZAI 画布作品广场公开作品",
+    sourceUrl: WEB_GALLERY_URL,
+  },
 ];
 
 // Waterfall rhythm: cover heights vary deterministically per card.
@@ -376,6 +709,12 @@ export function HomePage({
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [tab, setTab] = useState<PlazaTab>("精选画布");
+  // 京东灵境式双页签：短片（成片向）/ 画布模板（流程向）
+  const [mode, setMode] = useState<"short" | "template">("short");
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [locatedKey, setLocatedKey] = useState("");
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [views, setViews] = useState<Record<string, number>>(readViews);
   const [detail, setDetail] = useState<PlazaCard | null>(null);
@@ -446,6 +785,30 @@ export function HomePage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const editing = Boolean(
+        target?.closest("input, textarea, select, [contenteditable]"),
+      );
+      if (e.key === "Escape") {
+        setShortcutsOpen(false);
+        setDirectoryOpen(false);
+        return;
+      }
+      if (editing) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => {
     if (renamingId) {
@@ -651,7 +1014,7 @@ export function HomePage({
   const publishPendingTotal =
     canvases?.reduce((sum, c) => sum + c.publishPendingCount, 0) ?? 0;
 
-  const cards = useMemo<PlazaCard[]>(() => {
+  const allCards = useMemo<PlazaCard[]>(() => {
     const mine = canvases ?? [];
     const q = query.trim().toLowerCase();
     const mineCards: PlazaCard[] = mine
@@ -662,10 +1025,21 @@ export function HomePage({
         !q ||
         e.title.toLowerCase().includes(q) ||
         e.desc.toLowerCase().includes(q) ||
-        e.category.includes(q),
+        e.category.includes(q) ||
+        (e.sourceLabel ?? "").toLowerCase().includes(q) ||
+        (e.author ?? "").toLowerCase().includes(q) ||
+        sourceBadge(e).includes(q),
     ).map((example) => ({ kind: "example", example }));
 
     if (tab === "我的") return mineCards;
+    if (tab === "boli资源")
+      return exampleCards.filter(
+        (c) => c.kind === "example" && c.example.source === "boli",
+      );
+    if (tab === "网上参考")
+      return exampleCards.filter(
+        (c) => c.kind === "example" && c.example.source === "web",
+      );
     if (tab === "全部") return [...mineCards, ...exampleCards];
     if (tab !== "精选画布") {
       const inCategory = exampleCards.filter(
@@ -697,6 +1071,26 @@ export function HomePage({
     return out;
   }, [canvases, query, tab]);
 
+  const cards = useMemo<PlazaCard[]>(() => {
+    if (mode === "template")
+      return allCards.filter((c) => c.kind === "example");
+    return allCards.filter(
+      (c) =>
+        c.kind === "mine" ||
+        c.example.plan.some((n) => n.type === "video" || n.type === "compose"),
+    );
+  }, [allCards, mode]);
+
+  const locateCard = useCallback((card: PlazaCard) => {
+    const key = cardKey(card);
+    setLocatedKey(key);
+    setDirectoryOpen(false);
+    document
+      .getElementById(`plaza-card-${key}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    window.setTimeout(() => setLocatedKey(""), 2400);
+  }, []);
+
   const detailCanvas =
     detail?.kind === "mine"
       ? (canvases?.find((c) => c.id === detail.canvas.id) ?? detail.canvas)
@@ -705,7 +1099,8 @@ export function HomePage({
   const renderMineCard = (canvas: CanvasSummary, index: number) => (
     <article
       key={canvas.id}
-      className="mb-5 break-inside-avoid"
+      id={`plaza-card-mine-${canvas.id}`}
+      className={`mb-5 scroll-mt-24 break-inside-avoid rounded-2xl ${locatedKey === `mine-${canvas.id}` ? "ring-2 ring-cyan-300" : ""}`}
       aria-label={`我的作品：${canvas.title}`}
     >
       <button
@@ -853,12 +1248,13 @@ export function HomePage({
   const renderExampleCard = (example: PlazaExample, index: number) => (
     <article
       key={example.id}
-      className="mb-5 break-inside-avoid"
-      aria-label={`精选示例：${example.title}`}
+      id={`plaza-card-${example.id}`}
+      className={`mb-5 scroll-mt-24 break-inside-avoid rounded-2xl ${locatedKey === example.id ? "ring-2 ring-cyan-300" : ""}`}
+      aria-label={`${sourceBadge(example)}：${example.title}`}
     >
       <button
         type="button"
-        aria-label={`查看制作过程：${example.title}（精选示例）`}
+        aria-label={`查看制作过程：${example.title}（${sourceBadge(example)}）`}
         onClick={() => {
           bumpView(example.id);
           setApplyError("");
@@ -888,24 +1284,41 @@ export function HomePage({
               </span>
             </span>
           )}
-          <span className="absolute left-2.5 top-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-amber-200 backdrop-blur-sm">
-            精选示例
+          <span className={`absolute left-2.5 top-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium backdrop-blur-sm ${example.source === "boli" ? "text-cyan-200" : example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
+            {sourceBadge(example)}
           </span>
           <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
             {example.category}
           </span>
+          <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-3 pb-9 pt-8 text-[13px] font-semibold text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+            查看创作画布
+          </span>
         </span>
       </button>
+      <div className="mt-2 flex items-center gap-2">
+        <button
+          type="button"
+          aria-label={`一键同款新建：${example.title}`}
+          disabled={applyingId !== null}
+          onClick={() => void applyExample(example)}
+          className="min-h-9 shrink-0 rounded-full bg-white px-3.5 text-[13px] font-semibold text-black transition hover:brightness-90 disabled:opacity-60"
+        >
+          {applyingId === example.id ? "正在建…" : "一键同款"}
+        </button>
+        <p className="min-w-0 flex-1 truncate text-xs text-[#8b8f9a]" title={inputConstraint(example)}>
+          {inputConstraint(example)}
+        </p>
+      </div>
       <h3 className="mt-2.5 truncate text-[15px] font-medium leading-snug">
         {example.title}
       </h3>
       <div className="mt-1 flex items-center gap-2 text-[13px] text-[#8b8f9a]">
-        <span className="shrink-0">精选示例</span>
+        <span className="min-w-0 flex-1 truncate">{sourceAuthorLine(example)}</span>
         <span className="flex shrink-0 items-center gap-1" title="本机浏览次数">
           <IconEye size={14} />
           {views[example.id] ?? 0}
         </span>
-        <span className="min-w-0 flex-1 truncate">{example.plan.length} 个节点流程</span>
+        <span className="hidden shrink-0 sm:block">{example.plan.length} 个节点流程</span>
         <button
           type="button"
           aria-label={`查看制作：${example.title}`}
@@ -932,7 +1345,7 @@ export function HomePage({
               作品广场
             </h1>
             <p className="mt-1 text-sm text-[#8b8f9a]">
-              浏览你的画布作品和制作过程，精选示例可一键同款
+              你的作品 + boli 资源 + 网上画布参考，点开看制作过程可一键同款
               {canvases ? ` · 我的画布 ${canvases.length} 个` : ""}
               {refreshing && canvases
                 ? loadAttempt > 1
@@ -946,6 +1359,7 @@ export function HomePage({
               <IconSearch size={17} />
             </span>
             <input
+              ref={searchRef}
               aria-label="搜索作品"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -965,7 +1379,101 @@ export function HomePage({
           </label>
         </header>
 
-        <div className="mt-5 flex flex-wrap items-center gap-2 border-b border-white/[0.07] pb-4">
+        <div className="mt-5 flex flex-wrap items-center gap-2">
+          <div className="flex rounded-full border border-white/10 bg-white/[0.04] p-1" role="tablist" aria-label="广场双页签">
+            {(
+              [
+                ["short", "短片"],
+                ["template", "画布模板"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={mode === value}
+                aria-label={`广场页签：${label}`}
+                onClick={() => setMode(value)}
+                className={`min-h-9 rounded-full px-5 text-sm transition ${mode === value ? "bg-white font-semibold text-black" : "text-[#a7abb8] hover:text-white"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label="打开画布目录搜索定位"
+            aria-expanded={directoryOpen}
+            onClick={() => setDirectoryOpen((v) => !v)}
+            className="min-h-10 rounded-full border border-white/10 px-4 text-sm text-[#d8d8de] transition hover:bg-white/5"
+          >
+            目录定位
+          </button>
+          <button
+            type="button"
+            aria-label="打开快捷键面板"
+            onClick={() => setShortcutsOpen(true)}
+            className="min-h-10 rounded-full border border-white/10 px-4 text-sm text-[#d8d8de] transition hover:bg-white/5"
+          >
+            快捷键 ?
+          </button>
+          <span className="text-xs text-[#6d7180]">
+            {mode === "short" ? "成片与可成片的流程" : "模板卡：看输入约束，一键复制同款"}
+          </span>
+        </div>
+
+        {directoryOpen && (
+          <nav aria-label="画布目录" className="mt-3 max-h-64 overflow-y-auto rounded-2xl border border-white/10 bg-white/[0.03] p-2">
+            {cards.length === 0 ? (
+              <p className="px-3 py-2 text-sm text-[#8b8f9a]">当前列表没有可定位的卡片，换分类或清空搜索。</p>
+            ) : (
+              cards.map((card) => (
+                <button
+                  key={cardKey(card)}
+                  type="button"
+                  aria-label={`定位到：${card.kind === "mine" ? card.canvas.title : card.example.title}`}
+                  onClick={() => locateCard(card)}
+                  className="flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-[#d8dbe3] transition hover:bg-white/[0.06]"
+                >
+                  <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[11px]">
+                    {card.kind === "mine" ? "我的" : sourceBadge(card.example)}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {card.kind === "mine" ? card.canvas.title : card.example.title}
+                  </span>
+                  <span className="shrink-0 text-xs text-[#6d7180]">定位</span>
+                </button>
+              ))
+            )}
+          </nav>
+        )}
+
+        {/* 功能模板横滑 */}
+        <div className="no-scrollbar -mx-4 mt-4 flex gap-2.5 overflow-x-auto px-4 pb-1 sm:-mx-6 sm:px-6" aria-label="功能模板横滑">
+          {PLAZA_EXAMPLES.filter(
+            (e) => e.source === "boli" || e.source === "web" || e.category === "工具箱",
+          ).map((example) => (
+            <button
+              key={`strip-${example.id}`}
+              type="button"
+              aria-label={`功能模板：${example.title}`}
+              onClick={() => {
+                bumpView(example.id);
+                setApplyError("");
+                setDetail({ kind: "example", example });
+              }}
+              className="w-44 shrink-0 rounded-2xl border border-white/10 bg-white/[0.04] p-3 text-left transition hover:bg-white/[0.08]"
+            >
+              <span className={`text-[11px] font-medium ${example.source === "boli" ? "text-cyan-200" : example.source === "web" ? "text-violet-200" : "text-amber-200"}`}>
+                {sourceBadge(example)} · {example.category}
+              </span>
+              <span className="mt-1 block truncate text-sm font-semibold text-white">{example.title}</span>
+              <span className="mt-1 line-clamp-2 block text-xs leading-relaxed text-[#8b8f9a]">{example.desc}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-white/[0.07] pb-4">
           <nav
             className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
             aria-label="作品分类"
@@ -976,7 +1484,11 @@ export function HomePage({
                 type="button"
                 aria-label={`作品分类：${item}`}
                 aria-pressed={tab === item}
-                onClick={() => setTab(item)}
+                onClick={() => {
+                  setTab(item);
+                  if (item === "boli资源" || item === "工具箱") setMode("template");
+                  if (item === "我的") setMode("short");
+                }}
                 className={`min-h-9 shrink-0 rounded-lg px-3.5 py-1.5 text-sm transition ${
                   tab === item
                     ? "bg-white/[0.14] font-semibold text-white"
@@ -1272,15 +1784,15 @@ export function HomePage({
                     <h2 className="min-w-0 flex-1 text-xl font-bold">
                       {detail.example.title}
                     </h2>
-                    <span className="rounded-md bg-amber-300/15 px-2 py-0.5 text-[11px] font-medium text-amber-200">
-                      精选示例
+                    <span className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${detail.example.source === "boli" ? "bg-cyan-300/15 text-cyan-200" : detail.example.source === "web" ? "bg-violet-300/15 text-violet-200" : "bg-amber-300/15 text-amber-200"}`}>
+                      {sourceBadge(detail.example)}
                     </span>
                     <span className="rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white">
                       {detail.example.category}
                     </span>
                   </div>
                   <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-[#8b8f9a]">
-                    <span>精选示例</span>
+                    <span>{sourceAuthorLine(detail.example)}</span>
                     <span className="flex items-center gap-1" title="本机浏览次数">
                       <IconEye size={14} />
                       {views[detail.example.id] ?? 0}
@@ -1290,7 +1802,26 @@ export function HomePage({
                   <p className="mt-3 text-sm leading-relaxed text-[#c9cdd6]">
                     {detail.example.desc}
                   </p>
+                  {detail.example.sourceLabel && (
+                    <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#8b8f9a]">
+                      <span>{detail.example.sourceLabel}</span>
+                      {detail.example.sourceUrl && (
+                        <a
+                          href={detail.example.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label={`打开来源：${detail.example.title}`}
+                          className="rounded-full border border-white/15 px-2.5 py-1 font-medium text-cyan-200 transition hover:bg-white/10"
+                        >
+                          打开来源 ↗
+                        </a>
+                      )}
+                    </p>
+                  )}
 
+                  <p className="mt-3 rounded-2xl bg-white/[0.04] px-4 py-3 text-sm leading-relaxed text-[#a7abb8]">
+                    只读看制作过程，不会改动原作品。{inputConstraint(detail.example)}。点下面复制画布同款到你的新画布再改。
+                  </p>
                   <h3 className="mt-5 text-sm font-semibold text-white">
                     制作过程
                   </h3>
@@ -1322,7 +1853,7 @@ export function HomePage({
                     ))}
                   </div>
                   <p className="mt-4 rounded-2xl bg-white/[0.04] px-4 py-3 text-sm leading-relaxed text-[#a7abb8]">
-                    一句话 brief：{detail.example.brief}
+                    提示词摘要：{detail.example.brief}
                   </p>
 
                   {applyError && (
@@ -1338,8 +1869,8 @@ export function HomePage({
                     className="mt-5 min-h-12 w-full rounded-full bg-white px-5 py-3 text-[15px] font-semibold text-black transition hover:brightness-90 disabled:opacity-60"
                   >
                     {applyingId === detail.example.id
-                      ? "正在建同款画布…"
-                      : "用同款流程新建画布"}
+                      ? "正在复制同款画布…"
+                      : "复制画布同款（新建我的画布）"}
                   </button>
                   <p className="mt-2.5 text-center text-xs text-[#6d7180]">
                     新建后节点链已连好，改提示词先出样片验证，不会自动消耗生成额度。
@@ -1347,6 +1878,36 @@ export function HomePage({
                 </div>
               </>
             ) : null}
+          </div>
+        </div>
+      )}
+
+      {shortcutsOpen && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/65 p-4 backdrop-blur-sm" onClick={() => setShortcutsOpen(false)}>
+          <div className="sheet-up w-full max-w-md rounded-[24px] border border-white/10 bg-[#111318] p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="快捷键面板">
+            <div className="flex items-center gap-2">
+              <h2 className="flex-1 text-lg font-bold">快捷键</h2>
+              <button type="button" aria-label="关闭快捷键面板" onClick={() => setShortcutsOpen(false)} className="grid h-9 w-9 place-items-center rounded-full bg-white/[0.06] text-white"><IconX size={16} /></button>
+            </div>
+            <dl className="mt-4 space-y-2.5 text-sm">
+              {[
+                ["/", "广场：聚焦搜索作品"],
+                ["?", "打开/关闭快捷键面板"],
+                ["Esc", "关闭弹窗/面板/取消选中"],
+                ["A", "画布内：唤出 Agent 全自动"],
+                ["空格+拖动", "画布内：平移画布"],
+                ["Ctrl/⌘+Z", "画布内：撤销（+Shift 重做）"],
+                ["Ctrl/⌘+D", "画布内：复制选中节点"],
+                ["Ctrl/⌘+G", "画布内：打组/解组"],
+                ["Delete", "画布内：删除选中节点/连线"],
+              ].map(([key, desc]) => (
+                <div key={key} className="flex items-center gap-3">
+                  <dt className="w-24 shrink-0"><kbd className="rounded-md bg-white/10 px-2 py-1 font-mono text-xs text-white">{key}</kbd></dt>
+                  <dd className="text-[#c9cdd6]">{desc}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-4 text-xs leading-relaxed text-[#6d7180]">画布内还有迷你地图（右下角）和节点库搜索定位，进去就能用。</p>
           </div>
         </div>
       )}
