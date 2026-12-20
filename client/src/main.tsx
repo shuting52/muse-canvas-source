@@ -144,6 +144,7 @@ function waitForStylesheet(): Promise<void> {
 // hosting header/chrome offsets — dropping either breaks layout silently.
 (window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-20-white-screen-isolation";
 void waitForStylesheet().then(() => {
+  document.getElementById("boot-overlay")?.remove();
   createRoot(rootEl).render(
     <StrictMode>
       <QueryClientProvider client={spaceQueryClient}>
