@@ -32,12 +32,20 @@
 // 导演台/剪辑台 + 时间轴同屏 + 按目标时长精剪 live in
 // directorDesk.tsx.
 //
-//  7. 电商工坊 — upload one product photo + name/selling points/
-//     platform/price, tick the outputs wanted （白底图 / 场景图 /
-//     主图套图 / 详情页长图 / 模特上身 / 带货短视频脚本+生成 /
-//     直播切片标题）; builds 商品图 + 商品信息 → each output node
-//     and enqueues every ticked generation for real, product photo
-//     passed as the reference so appearance/logo/colour stay locked.
+//  7. 电商工坊 — multi-reference mode: upload up to 9 product
+//     photos, each tagged 主图 / 细节 / 场景， + name/selling
+//     points/platform/price, tick the outputs wanted （白底图 /
+//     场景图 / 主图套图 / 详情页长图 / 模特上身 / 带货短视频脚本+
+//     生成 / 直播切片标题）; builds 商品参考图（多参） + 商品信息 →
+//     each output node and enqueues every ticked generation for
+//     real, ALL reference photos passed into every generation
+//     （主图锁整体外观、细节锁材质做工、场景只作氛围参考）.
+//     No photo at all is fine too: pure-text mode takes a written
+//     商品外观描述， generates a 商品定版图 from it first, and every
+//     output embeds the same appearance spec so the product stays
+//     one consistent item across 白底/场景/套图/详情页. Either way,
+//     clicking 生成 builds the chain, auto-closes this dialog and
+//     locates the new nodes on the canvas — no manual close.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
@@ -86,7 +94,35 @@ export type CommerceOptions = {
   price: string;
   modelStyle: string;
   outputs: CommerceOutput[];
+  // Written appearance spec. Required in pure-text mode (no
+  // reference photo): the 定版图 and every output are generated
+  // from this description. Optional supplement when photos exist.
+  productDesc: string;
 };
+
+// 多参模式： each reference photo carries a role so generation
+// knows what to lock from it. 主图 locks the whole appearance,
+// 细节 locks material/structure/ports, 场景 is atmosphere only.
+export type CommerceRefRole = "main" | "detail" | "scene";
+
+export type CommerceRefImage = {
+  file: File;
+  role: CommerceRefRole;
+};
+
+export const COMMERCE_REF_ROLE_META: Array<{
+  key: CommerceRefRole;
+  label: string;
+  hint: string;
+}> = [
+  { key: "main", label: "主图", hint: "锁定整体款式/配色/Logo" },
+  { key: "detail", label: "细节", hint: "锁定材质/做工/接口特写" },
+  { key: "scene", label: "场景", hint: "只参考使用场景氛围" },
+];
+
+// Canvas-wide reference-image cap is 10 per generation; the
+// workshop keeps one slot of headroom.
+export const COMMERCE_REF_MAX = 9;
 
 export const COMMERCE_OUTPUT_META: Array<{
   key: CommerceOutput;
@@ -147,7 +183,7 @@ const COMMERCE_PLATFORMS = ["抖音", "小红书", "淘宝/天猫", "拼多多",
 const COMMERCE_MODEL_STYLES = ["女模特上身", "男模特上身", "手持展示", "手部特写"] as const;
 
 const TABS: Array<{ kind: PowerToolKind; label: string; desc: string }> = [
-  { kind: "commerce", label: "电商工坊", desc: "一张商品图 → 白底/场景/套图/详情/模特/带货视频/直播标题" },
+  { kind: "commerce", label: "电商工坊", desc: "多参商品图或纯文字描述 → 白底/场景/套图/详情/模特/带货视频/直播标题" },
   { kind: "benchmark", label: "对标反推", desc: "对标视频 → 剧情结构 / 剪辑逻辑 / 提示词模板" },
   { kind: "hotdance", label: "热舞导演", desc: "参考图 + 一句话 → 10秒竖屏热舞" },
   { kind: "style", label: "风格复刻", desc: "参考图 → 分析风格 → 同风格生成" },
@@ -432,7 +468,7 @@ export function PowerToolsPanel({
   canvasTitle: string;
   nodeCount: number;
   mediaCount: number;
-  onCommerce: (file: File, options: CommerceOptions) => Promise<void>;
+  onCommerce: (refs: CommerceRefImage[], options: CommerceOptions) => Promise<void>;
   onBenchmark: (file: File, direction: string) => Promise<void>;
   onHotDance: (file: File, bpm: number, style: string, idea: string) => Promise<void>;
   onStyleReplica: (file: File, subject: string, aspect: PowerAspect) => Promise<void>;
@@ -445,10 +481,21 @@ export function PowerToolsPanel({
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
 
-  // 电商工坊 form
-  const [commerceFile, setCommerceFile] = useState<File | null>(null);
-  const [commercePreview, setCommercePreview] = useState("");
+  // 电商工坊 form — 多参参考图： up to COMMERCE_REF_MAX photos,
+  // each tagged 主图/细节/场景. Zero photos = 纯文字模式 (the
+  // written 外观描述 drives 定版图 + every output).
+  type CommerceRefDraft = {
+    id: string;
+    file: File;
+    role: CommerceRefRole;
+    preview: string;
+  };
+  const [commerceRefs, setCommerceRefs] = useState<CommerceRefDraft[]>([]);
+  const commerceRefsRef = useRef<CommerceRefDraft[]>([]);
+  commerceRefsRef.current = commerceRefs;
+  const commerceRefInputRef = useRef<HTMLInputElement | null>(null);
   const [productName, setProductName] = useState("");
+  const [productDesc, setProductDesc] = useState("");
   const [sellingPoints, setSellingPoints] = useState("");
   const [commercePlatform, setCommercePlatform] = useState<string>("抖音");
   const [commercePrice, setCommercePrice] = useState("");
@@ -460,15 +507,62 @@ export function PowerToolsPanel({
     "video",
   ]);
 
-  useEffect(() => {
-    if (!commerceFile) {
-      setCommercePreview("");
+  // The 主图 (or first photo) drives auto-recognition.
+  const commerceFile =
+    commerceRefs.find((r) => r.role === "main")?.file ??
+    commerceRefs[0]?.file ??
+    null;
+
+  const addCommerceFiles = useCallback((picked: File[]) => {
+    const images = picked.filter((f) => f.type.startsWith("image/"));
+    if (!images.length) {
+      setError("选的不是图片文件，商品参考图请选 JPG/PNG 等图片。");
       return;
     }
-    const url = URL.createObjectURL(commerceFile);
-    setCommercePreview(url);
-    return () => URL.revokeObjectURL(url);
-  }, [commerceFile]);
+    setError("");
+    setCommerceRefs((cur) => {
+      const seen = new Set(
+        cur.map((r) => `${r.file.name}:${r.file.size}:${r.file.lastModified}`),
+      );
+      const next = [...cur];
+      for (const file of images) {
+        if (next.length >= COMMERCE_REF_MAX) break;
+        const key = `${file.name}:${file.size}:${file.lastModified}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        next.push({
+          id: `${key}:${Math.random().toString(36).slice(2, 8)}`,
+          file,
+          // First photo ever added is the 主图； later ones start
+          // as 细节 and the user re-tags as needed.
+          role: next.length === 0 ? "main" : "detail",
+          preview: URL.createObjectURL(file),
+        });
+      }
+      return next;
+    });
+  }, []);
+
+  const removeCommerceRef = useCallback((id: string) => {
+    setCommerceRefs((cur) => {
+      const gone = cur.find((r) => r.id === id);
+      if (gone) URL.revokeObjectURL(gone.preview);
+      return cur.filter((r) => r.id !== id);
+    });
+  }, []);
+
+  const setCommerceRefRole = useCallback((id: string, role: CommerceRefRole) => {
+    setCommerceRefs((cur) => cur.map((r) => (r.id === id ? { ...r, role } : r)));
+  }, []);
+
+  // Revoke preview URLs when the panel unmounts (incl. the
+  // auto-close right after 生成）.
+  useEffect(
+    () => () => {
+      commerceRefsRef.current.forEach((r) => URL.revokeObjectURL(r.preview));
+    },
+    [],
+  );
 
   // 自动识别： uploading a product photo vision-reads it and
   // drafts 商品名称/品类/核心卖点 (visible appearance and
@@ -554,9 +648,12 @@ export function PowerToolsPanel({
     setCommerceOutputs((cur) =>
       cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
     );
-  const commerceTaskCount = COMMERCE_OUTPUT_META.filter((m) =>
-    commerceOutputs.includes(m.key),
-  ).reduce((sum, m) => sum + m.tasks, 0);
+  // Pure-text mode adds one 商品定版图 task ahead of the outputs.
+  const commerceTaskCount =
+    COMMERCE_OUTPUT_META.filter((m) => commerceOutputs.includes(m.key)).reduce(
+      (sum, m) => sum + m.tasks,
+      0,
+    ) + (commerceRefs.length === 0 ? 1 : 0);
 
   // 对标反推 form
   const [benchmarkFile, setBenchmarkFile] = useState<File | null>(null);
@@ -743,26 +840,114 @@ export function PowerToolsPanel({
           {kind === "commerce" && (
             <div className="flex flex-col gap-3.5">
               <p className="text-[13px] leading-relaxed text-[var(--dim)]">
-                上传一张商品图，会自动识别商品名称和核心卖点填好（只写图上看得见的，不编参数功效），
-                核对修改后勾选要的产出。画布会建好「商品图 + 商品信息 →
-                各产出节点」并直接开始生成：每张图都拿你的商品图作参考，锁住外观、配色和
-                Logo 不变，只换背景、场景和版式。带货短视频会先出
-                15 秒口播脚本节点，再生成竖版视频。
+                两种玩法：①多参模式——上传多张商品参考图（最多 {COMMERCE_REF_MAX} 张），
+                每张标好主图/细节/场景，全部真实传给每一项生成，主图锁整体外观、细节锁材质做工、
+                场景只作氛围参考；主图还会自动识别商品名称和核心卖点填好（只写图上看得见的，不编参数功效）。
+                ②纯文字模式——没有商品图就写清外观描述，先按描述生成一张商品定版图，
+                白底/场景/套图/详情页都按同一份外观设定生成同一个商品。
+                点生成后弹窗会自动关闭并定位到新建的节点链，生成好了自动填回节点。
               </p>
-              <FilePick
-                label="商品图"
-                accept="image/*"
-                file={commerceFile}
-                onPick={setCommerceFile}
-                hint="商品实拍图最好，存进空间后作为参考真实传给每一项生成"
-              />
-              {commercePreview && (
-                <img
-                  src={commercePreview}
-                  alt="已选的商品图预览"
-                  className="max-h-44 w-full rounded-2xl object-contain bg-black/40"
+              <div>
+                <span className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  商品参考图（多参，可多选；不传就走纯文字生成）
+                  {commerceRefs.length > 0 && ` · 已选 ${commerceRefs.length}/${COMMERCE_REF_MAX} 张`}
+                </span>
+                <input
+                  ref={commerceRefInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  aria-label="添加商品参考图（可多选）"
+                  className="hidden"
+                  onChange={(e) => {
+                    addCommerceFiles(Array.from(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
                 />
-              )}
+                {commerceRefs.length > 0 && (
+                  <div className="mb-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {commerceRefs.map((ref, index) => (
+                      <div
+                        key={ref.id}
+                        className="overflow-hidden rounded-2xl border border-white/12 bg-black/30"
+                      >
+                        <div className="relative">
+                          <img
+                            src={ref.preview}
+                            alt={`商品参考图 ${index + 1}（${COMMERCE_REF_ROLE_META.find((m) => m.key === ref.role)?.label}）预览`}
+                            className="h-24 w-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            aria-label={`删除商品参考图 ${index + 1}`}
+                            onClick={() => removeCommerceRef(ref.id)}
+                            className="absolute right-1 top-1 grid h-8 w-8 place-items-center rounded-full bg-black/65 text-white backdrop-blur transition active:scale-95"
+                          >
+                            <IconX size={14} />
+                          </button>
+                        </div>
+                        <div
+                          className="flex gap-1 p-1.5"
+                          role="group"
+                          aria-label={`商品参考图 ${index + 1} 的标注`}
+                        >
+                          {COMMERCE_REF_ROLE_META.map((meta) => (
+                            <button
+                              key={meta.key}
+                              type="button"
+                              aria-label={`把参考图 ${index + 1} 标为${meta.label}（${meta.hint}）`}
+                              aria-pressed={ref.role === meta.key}
+                              title={meta.hint}
+                              onClick={() => setCommerceRefRole(ref.id, meta.key)}
+                              className={`min-h-9 flex-1 rounded-full px-1 py-1 text-xs transition active:scale-[0.97] ${
+                                ref.role === meta.key
+                                  ? "bg-amber-300 font-semibold text-[#2b1a04]"
+                                  : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                              }`}
+                            >
+                              {meta.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  aria-label={
+                    commerceRefs.length
+                      ? `继续添加商品参考图（已选 ${commerceRefs.length} 张，最多 ${COMMERCE_REF_MAX} 张）`
+                      : "上传商品参考图（可多选，不传走纯文字）"
+                  }
+                  disabled={commerceRefs.length >= COMMERCE_REF_MAX}
+                  onClick={() => commerceRefInputRef.current?.click()}
+                  className="flex min-h-12 w-full items-center gap-2.5 rounded-2xl border border-dashed border-white/20 bg-black/30 px-3.5 py-2.5 text-left text-sm transition hover:border-cyan-300/50 hover:bg-black/40 disabled:opacity-50"
+                >
+                  <span className="shrink-0 text-cyan-300">
+                    <IconUpload size={17} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium">
+                      {commerceRefs.length
+                        ? commerceRefs.length >= COMMERCE_REF_MAX
+                          ? `已达上限 ${COMMERCE_REF_MAX} 张`
+                          : "继续添加参考图"
+                        : "点击上传商品参考图（可一次多选）"}
+                    </span>
+                    <span className="block text-xs text-[var(--dim)]">
+                      {commerceRefs.length
+                        ? "主图锁外观、细节锁材质做工、场景作氛围参考，全部传入生成"
+                        : "没有商品图也可以不传：下面写清外观描述，纯文字生成定版图和详情页"}
+                    </span>
+                  </span>
+                  {commerceRefs.length > 0 && (
+                    <span className="shrink-0 text-emerald-300">
+                      <IconCheck size={16} />
+                    </span>
+                  )}
+                </button>
+              </div>
               {commerceFile && (
                 <div className="rounded-2xl border border-amber-300/25 bg-amber-300/8 px-3.5 py-3">
                   {recognizing ? (
@@ -833,6 +1018,24 @@ export function PowerToolsPanel({
                   onChange={(e) => setProductName(e.target.value)}
                   placeholder="例如：冰丝防晒衣 UPF50+"
                   className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="power-commerce-desc" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                  {commerceRefs.length
+                    ? "外观补充描述（可不写：图上看不清的材质/规格/配色写这里）"
+                    : "商品外观描述（没传参考图必填：按这段文字生成定版图、图片和详情页）"}
+                </label>
+                <textarea
+                  id="power-commerce-desc"
+                  aria-label="商品外观描述"
+                  value={productDesc}
+                  onChange={(e) => setProductDesc(e.target.value)}
+                  rows={3}
+                  placeholder={
+                    "写清长什么样，越具体越像同一件货：\n例如：雾霾蓝冰丝防晒衣，立领拉链款，袖口有拇指洞，帽檐可拆，面料带细密网眼透气孔，衣长到胯，无图案无Logo"
+                  }
+                  className={`${inputCls} resize-none`}
                 />
               </div>
               <div>
@@ -942,12 +1145,14 @@ export function PowerToolsPanel({
                 aria-label={`开始生成电商素材包（共 ${commerceTaskCount} 个生成任务）`}
                 disabled={busy}
                 onClick={() => {
-                  if (!commerceFile) {
-                    setError("先选一张商品图，再开始生成。");
-                    return;
-                  }
                   if (!productName.trim()) {
                     setError("写一下商品名称，图上和脚本里都要用。");
+                    return;
+                  }
+                  if (!commerceRefs.length && !productDesc.trim()) {
+                    setError(
+                      "没传商品参考图时，写一下商品外观描述（颜色/材质/款式/细节），生成会按这段文字先出定版图再出图片和详情页；或者上传参考图走多参模式。",
+                    );
                     return;
                   }
                   if (!sellingPoints.trim()) {
@@ -960,23 +1165,29 @@ export function PowerToolsPanel({
                   }
                   void run(
                     () =>
-                      onCommerce(commerceFile, {
-                        productName: productName.trim(),
-                        sellingPoints: sellingPoints.trim(),
-                        platform: commercePlatform,
-                        price: commercePrice.trim(),
-                        modelStyle,
-                        outputs: commerceOutputs,
-                      }),
-                    `已建好电商节点链并开始生成 ${commerceTaskCount} 个任务：白底/场景/套图/详情/模特/带货视频/直播标题好了会自动填回对应节点，关掉工具箱就能在画布上看。`,
+                      onCommerce(
+                        commerceRefs.map(({ file, role }) => ({ file, role })),
+                        {
+                          productName: productName.trim(),
+                          sellingPoints: sellingPoints.trim(),
+                          platform: commercePlatform,
+                          price: commercePrice.trim(),
+                          modelStyle,
+                          outputs: commerceOutputs,
+                          productDesc: productDesc.trim(),
+                        },
+                      ),
+                    `已建好电商节点链并开始生成 ${commerceTaskCount} 个任务，好了会自动填回对应节点。`,
                   );
                 }}
                 className={primaryCls}
               >
                 <IconCart size={17} />
                 {busy
-                  ? "正在上传商品图并建节点链…"
-                  : `生成电商素材包（${commerceTaskCount} 个任务）`}
+                  ? commerceRefs.length
+                    ? `正在上传 ${commerceRefs.length} 张参考图并建节点链…`
+                    : "正在按文字建节点链…"
+                  : `生成电商素材包（${commerceTaskCount} 个任务${commerceRefs.length ? ` · ${commerceRefs.length} 张参考图多参` : " · 纯文字含定版图"}）`}
               </button>
             </div>
           )}

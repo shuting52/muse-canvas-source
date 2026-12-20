@@ -718,6 +718,14 @@ function referenceRoleOf(node: CanvasNode): string {
   // locked, only the wording changes per image.
   if (/^头图锁定/.test(node.title) && node.type === "image") return "head-lock";
   if (/声音样本/.test(node.title) && node.type === "audio") return "voice-sample";
+  // 电商工坊多参参考图： 主图 locks the whole product appearance,
+  // 细节 locks material/structure/ports, 场景 is atmosphere only.
+  // The pure-text 商品定版图 (generated from the written spec) is
+  // the main appearance lock for its whole set.
+  if (/^商品参考·主图/.test(node.title) && node.type === "image") return "product-main";
+  if (/^商品定版图/.test(node.title) && node.type === "image") return "product-main";
+  if (/^商品参考·细节/.test(node.title) && node.type === "image") return "product-detail";
+  if (/^商品参考·场景/.test(node.title) && node.type === "image") return "product-scene";
   return "";
 }
 
@@ -731,6 +739,9 @@ const REFERENCE_ROLE_LABEL: Record<string, string> = {
   "style-reference": "风格参考图（复刻其画风/配色/光线/构图，主体按提示词换新）",
   "head-lock": "头图锁定（整批设计模板：版式/背景/字体风格/装饰/配色/光影/边框全按头图，只换主标题文字）",
   "voice-sample": "声音样本（贴近其音色/语速/语气配音）",
+  "product-main": "商品主图参考（锁定商品整体款式/配色/材质/Logo）",
+  "product-detail": "商品细节参考（锁定材质/做工/接口等细节）",
+  "product-scene": "商品场景参考（只参考使用场景与氛围，商品外观以主图为准）",
 };
 
 function isCharacterAsset(node: CanvasNode): boolean {
@@ -817,13 +828,19 @@ function mergeReferenceMedia(
           ? 2
           : role === "prop"
             ? 3
-            : role === "style-reference" || role === "voice-sample"
+            : role === "product-main"
               ? 4
-              : role === "benchmark-video"
+              : role === "product-detail"
                 ? 5
-                : role === "reference-video"
+                : role === "product-scene"
                   ? 6
-                  : 7;
+                  : role === "style-reference" || role === "voice-sample"
+                    ? 7
+                    : role === "benchmark-video"
+                      ? 8
+                      : role === "reference-video"
+                        ? 9
+                        : 10;
   return [...merged.values()]
     .sort((a, b) => rank(a.role) - rank(b.role))
     .slice(0, 20);
@@ -887,6 +904,14 @@ function generationTaskMessage(job: GenerationJob): string {
   const hasBenchmark = job.referenceMedia.some(
     (r) => r.role === "benchmark-video" && r.url,
   );
+  // 电商工坊多参： every product reference (主图/细节/场景， or the
+  // pure-text 定版图） must be fed into generation, each for what
+  // its role locks. A 定版图 ref without a URL yet means pure-text
+  // mode — the written appearance spec in the prompt is the lock.
+  const productRefs = job.referenceMedia.filter((r) =>
+    r.role.startsWith("product-"),
+  );
+  const hasProductRef = productRefs.length > 0;
   // 艺术字/海报类： locked on-image wording. The generating agent
   // must verify the actual characters on every generated image
   // before backfill; completeGeneration enforces the same gate
@@ -908,7 +933,14 @@ function generationTaskMessage(job: GenerationJob): string {
               ? `声音复刻锁定（最高优先级）：这是按声音样本配音。先下载参考媒体里标「声音样本」的音频并确认其音色/语速/语气，再生成配音尽量贴近；样本下载不下来就调用 failGeneration 说明，不要凭空配音冒充复刻。`
               : hasBenchmark && job.nodeType === "text"
                 ? `对标反推锁定（最高优先级）：这是对标视频反推。先下载参考媒体里标「对标视频」的视频，ffprobe 读时长、ffmpeg 抽帧逐帧看、有音轨转写台词，再按提示词拆结构/剪辑逻辑/模板；下载不下来就调用 failGeneration 说明，不要凭空编造。只拆方法，不照抄原台词与人物。`
-                : "";
+                : hasProductRef && (job.nodeType === "image" || job.nodeType === "video")
+                  ? `电商多参锁定（最高优先级）：参考媒体里有 ${productRefs.length} 张商品参考图（${productRefs
+                      .map(
+                        (r) =>
+                          `「${r.title}」${REFERENCE_ROLE_LABEL[r.role] ?? r.role}${r.url ? "" : "，还没生成好"}`,
+                      )
+                      .join("；")}）。有媒体链接的必须全部下载成本地文件、作为参考图真实传入生成工具（多参模式，一张都不能漏）：主图锁定商品整体款式/配色/材质/Logo，细节图锁定材质、做工与接口，场景图只参考使用场景与氛围、商品外观仍以主图为准。同一商品只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。参考图下载不下来就调用 failGeneration 说明，不要凭空画一个别的商品凑数。标「商品定版图」且还没生成好的，是纯文字模式：严格按提示词里的外观设定文字生成同一件商品（款式/配色/材质/细节逐项对齐，设定没写的 Logo/图案/配件不要自己加），保证全套素材是同一件货。`
+                  : "";
   return [
     `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
@@ -1257,7 +1289,7 @@ const SKILL_GUIDES: Record<string, string> = {
   剧情短片:
     "剧情短片：标准工作流——想法先扩成故事梗概文本节点，再角色三视图/场景资产图，再脚本节点分镜表，再逐镜分镜图（根据三视图+场景图参考生成），再镜头视频（以分镜图为首帧+三视图锁脸），最后配音/BGM 节点，左→右连线成片链路。",
   电商套图:
-    "电商套图：一张商品图出全套上架素材。先盘点用户 @引用/上传的商品图作定版资产（asset=true，没有就建骨架请用户补，不要凭空画商品），建商品信息文本节点（商品名/平台/价格/核心卖点逐条），再建白底图（纯白底、主体占80%、无文字水印）、场景图、主图套图（count=5：卖点/场景/细节/对比/规格）、细节特写、规格图节点，全部连线 商品图→各图、商品信息→各图，生成时 referenceMedia 真传商品图。商品外观/配色/Logo 严格锁定，只换背景场景版式；卖点只用用户给的，不编造功效销量，不用绝对化违禁词。",
+    "电商套图：商品图出全套上架素材，支持多参模式和纯文字模式。多参：盘点用户 @引用/上传的全部商品参考图作定版资产（asset=true，标题标「商品参考·主图/细节/场景」区分角色：主图锁整体款式配色Logo、细节锁材质做工接口、场景只作氛围参考），全部连线到各产出、enqueueGeneration 时 referenceMedia 全部真传（一张不能漏）。纯文字：用户没给图但给了商品外观描述时，先建「商品定版图」图片节点按描述生成定版（asset=true），各产出提示词都嵌入同一份外观设定文字保证同一件商品。图和描述都没有才建骨架请用户补，不要凭空画商品。建商品信息文本节点（商品名/平台/价格/核心卖点逐条），再建白底图（纯白底、主体占80%、无文字水印）、场景图、主图套图（count=5：卖点/场景/细节/对比/规格）、细节特写、规格图、详情页长图节点，全部连线 参考图→各图、商品信息→各图。商品外观/配色/Logo 严格锁定，只换背景场景版式；卖点只用用户给的，不编造功效销量，不用绝对化违禁词。",
   带货脚本:
     "带货脚本：为商品写 15-30 秒口播带货分镜并生成视频。提取商品名/卖点/价格/平台，盘点商品图作定版；建脚本节点（分镜表：0-3s 痛点钩子→展示演示→卖点逐条带画面证据→价格锚点→行动号召，台词口语化每句≤15字），再建 9:16 带货视频节点（duration=15）连线 商品图→视频、脚本→视频，生成时 referenceMedia 真传商品图。卖点价格只用用户给的，不编造功效/销量/库存/原价，不用违禁词，食品保健美妆不写医疗功效承诺。",
   详情页设计:
@@ -1362,7 +1394,7 @@ const COMMERCE_SKILL_NAMES = new Set([
 ]);
 const COMMERCE_GUIDE = [
   `【电商规则 — 本次运行按这个执行】`,
-  `商品定版：用户 @引用/上传的商品图就是定版资产（asset=true），下游每张图/每条视频都连线到它，enqueueGeneration 时 referenceMedia 必须真传商品图 {nodeId,title,type,url,content,role}（url 用真实 mediaUrl），prompt 写死「商品外观严格锁定参考图：款式/配色/材质/Logo 一模一样，只换背景/场景/版式」。没有商品图就先建节点骨架并在汇报里请用户补图，绝不凭空画一个商品冒充用户的货。`,
+  `商品定版（多参+纯文字）：用户 @引用/上传的商品参考图就是定版资产（asset=true），多张时按主图/细节/场景标注角色（标题「商品参考·主图/细节/场景」），下游每张图/每条视频都连线到全部参考图，enqueueGeneration 时 referenceMedia 必须全部真传 {nodeId,title,type,url,content,role}（url 用真实 mediaUrl，role 分别 product-main/product-detail/product-scene），prompt 写死「商品外观多参锁定：主图锁整体款式/配色/材质/Logo，细节锁材质做工接口，场景只参考氛围，只换背景/场景/版式」。没有商品图但用户给了外观描述：先建「商品定版图」节点按描述生成定版资产，各产出提示词嵌入同一份外观设定文字、referenceMedia 带定版图。图和描述都没有就先建节点骨架并在汇报里请用户补，绝不凭空画一个商品冒充用户的货。`,
   `商品信息节点：先建一个文本节点「商品信息」写清商品名/主推平台/价格/核心卖点逐条，下游产出都连线引用它；卖点、价格、规格、库存、销量、福利只用用户给的真实信息，没给的标待填/待核实，绝不编造功效、评价、资质、原价折扣和平台数据。`,
   `合规口径：不用绝对化违禁词（最/第一/国家级/全网最低等），食品/保健/美妆不写医疗功效承诺，不贬低具体竞品品牌，不做标题党欺骗。图上文字简短准确、无错别字；白底图纯白无文字无水印。`,
   `产出规格：白底图/主图 aspect=1:1（主图套图 count=5）、场景图/模特图/详情页长图 aspect=3:4、带货视频 aspect=9:16 duration=15。布局左→右：商品图+商品信息在左，产出节点在右竖排，带货脚本在视频左侧。`,
