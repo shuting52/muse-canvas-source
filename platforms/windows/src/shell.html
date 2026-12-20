@@ -105,9 +105,9 @@ const PROBE = `(function(){
       }
     }else return JSON.stringify({state:'waiting',step:'已点空间，等待画布打开…'});
     // 只点四宫格：第6个图标且 y 在窗口高 40%-65%
-    if(st.entryClicks>=1){
+    if(st.entryClicks>=3){
       if(now-st.entryAt<4000)return JSON.stringify({state:'waiting',step:'已点四宫格，等待空间面板出现…'});
-      st.stuck='点了四宫格但空间面板没出现/没找到空间名，已停下不乱点，请手动点四宫格再点「Muse画布大王」';
+      st.stuck='点了四宫格3次但空间面板没出现/没找到空间名，已停下不乱点，请手动点四宫格再点「Muse画布大王」';
       return JSON.stringify({state:'stuck',step:st.stuck});
     }
     var grid=dedup[5];

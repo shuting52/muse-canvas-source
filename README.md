@@ -14,8 +14,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.2.0/muse-canvas.apk) | v0.2.0 | 打开 App 登录 Muse，自动进原空间；支持上传参考素材、语音输入、下载成片。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.0/MuseCanvasWindows.exe) | v0.8.0 | 便携版免安装：登录 Muse 自动进原空间。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.3.0/muse-canvas.apk) | v0.3.0 | 打开 App 登录 Muse，自动进原空间；支持上传参考素材、语音输入、下载成片。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.1/MuseCanvasWindows.exe) | v0.8.1 | 便携版免安装：登录 Muse 自动进原空间。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse画布大王」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。

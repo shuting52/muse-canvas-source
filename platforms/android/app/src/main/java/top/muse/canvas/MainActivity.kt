@@ -24,12 +24,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * Muse画布大王 安卓端 v0.2.0
+ * Muse画布大王 安卓端 v0.3.0
  * 登录自己的 Muse 账号后，自动进入原画布空间「Muse画布大王」：
  * 与空间里一模一样的功能、原节点、真生成（用自己账号额度）。
  * 不再是本地画布壳子。
@@ -37,6 +39,8 @@ import android.widget.Toast
 class MainActivity : Activity() {
     private lateinit var web: WebView
     private lateinit var tip: TextView
+    private lateinit var mask: LinearLayout
+    private lateinit var maskText: TextView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private val handler = Handler(Looper.getMainLooper())
     private var autoDeadline = 0L
@@ -53,32 +57,55 @@ class MainActivity : Activity() {
     if(/login|signin|sign-in/i.test(url)||document.querySelector('input[type="password"]')) return 'login';
     function visible(el){if(!el)return false;var r=el.getBoundingClientRect();var cs=getComputedStyle(el);
       return r.width>0&&r.height>0&&cs.visibility!=='hidden'&&cs.display!=='none'&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;}
+    function realClick(el){
+      var r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0,buttons:1,pointerId:1,pointerType:'touch',isPrimary:true};
+      try{el.dispatchEvent(new PointerEvent('pointerdown',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('mousedown',opts));}catch(e){}
+      opts.buttons=0;
+      try{el.dispatchEvent(new PointerEvent('pointerup',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('mouseup',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('click',opts));}catch(e){}
+      if(el.click)try{el.click();}catch(e){}
+    }
     function clickable(el){var n=el;for(var k=0;k<8&&n;k++){var tag=(n.tagName||'').toLowerCase();
       var role=n.getAttribute&&n.getAttribute('role');
-      if(tag==='a'||tag==='button'||role==='button'||role==='link'||role==='option'||role==='menuitem'||n.onclick)return n;
+      if(tag==='a'||tag==='button'||role==='button'||role==='link'||role==='option'||role==='menuitem'||role==='tab'||n.onclick)return n;
       n=n.parentElement;}return el;}
-    var st=window.__mc=window.__mc||{spaceAt:0,entryAt:0};
+    var st=window.__mc=window.__mc||{spaceAt:0,entryAt:0,entryClicks:0};
     var now=Date.now();
+    // 1) 空间面板已开：找空间名（短文本列表项，排除聊天消息长文本）
     if(now-st.spaceAt>2500){
       var els=document.querySelectorAll('a,button,[role="button"],[role="link"],[role="option"],[role="menuitem"],li,div,span,p,h1,h2,h3');
       var best=null,bestScore=1e18;
       for(var j=0;j<els.length;j++){var e=els[j];var t=(e.innerText||e.textContent||'').trim();
-        if(t.indexOf('Muse画布大王')<0||t.indexOf('公开版')>=0)continue;
+        if(t.indexOf('Muse画布大王')<0||t.indexOf('公开版')>=0||t.length>60)continue;
         if(!visible(e))continue;
         var r=e.getBoundingClientRect();
-        if(r.width<40||r.height<14)continue;
+        if(r.width<40||r.height<14||r.height>140)continue;
+        if(r.top>innerHeight-110)continue;
         var score=t.length+(r.width>innerWidth*0.95?200:0);
         if(score<bestScore){best=e;bestScore=score;}}
-      if(best&&bestScore<800){st.spaceAt=now;var c=clickable(best);c.click&&c.click();return 'clicked-space';}
+      if(best){st.spaceAt=now;realClick(clickable(best));return 'clicked-space';}
     } else return 'waiting-space';
-    // 没找到空间名：只点 aria-label/title 明确写着空间/Spaces/Library 的入口
-    if(now-st.entryAt>4000){
-      var btns=document.querySelectorAll('a,button,[role="button"],[role="link"]');
-      for(var b=0;b<btns.length;b++){var lab=((btns[b].getAttribute('aria-label')||'')+' '+(btns[b].getAttribute('title')||'')).trim();
-        if(/^(空间|spaces?|library|我的空间)$/i.test(lab)&&visible(btns[b])){
-          st.entryAt=now;btns[b].click&&btns[b].click();return 'clicked-entry';}}
-    }
-    return 'waiting';
+    // 2) 点底部导航四宫格空间入口：底部栏图标按 x 排序第 5 个（真机截图确认位置）
+    if(st.entryClicks>=4) return 'stuck';
+    if(now-st.entryAt<4000) return 'waiting-entry';
+    var cand=[],btns=document.querySelectorAll('a,button,[role="button"],[role="link"],[role="tab"],[tabindex]');
+    for(var b=0;b<btns.length;b++){var br=btns[b].getBoundingClientRect();
+      if(!visible(btns[b]))continue;
+      if(br.top<innerHeight-130||br.bottom>innerHeight+4)continue;
+      if(br.width<28||br.width>110||br.height<28||br.height>110)continue;
+      cand.push({el:btns[b],x:br.left+br.width/2,
+        lab:((btns[b].getAttribute('aria-label')||'')+' '+(btns[b].getAttribute('title')||'')).trim()});}
+    cand.sort(function(a,b2){return a.x-b2.x;});
+    var dedup=[];for(var d=0;d<cand.length;d++){if(!dedup.length||Math.abs(cand[d].x-dedup[dedup.length-1].x)>24)dedup.push(cand[d]);}
+    var target=null;
+    for(var q=0;q<dedup.length;q++){if(/空间|spaces?|library/i.test(dedup[q].lab)){target=dedup[q];break;}}
+    if(!target&&dedup.length>=5)target=dedup[4];
+    if(!target)return 'waiting-nav-'+dedup.length;
+    st.entryClicks++;st.entryAt=now;realClick(target.el);
+    return 'clicked-entry';
   }catch(e){return 'error';}
 })()
 """.trimIndent()
@@ -87,7 +114,8 @@ class MainActivity : Activity() {
         override fun run() {
             if (autoDone) return
             if (System.currentTimeMillis() > autoDeadline) {
-                tip.text = "自动进入超时：请手动打开空间「Muse画布大王」，或点上方「自动进画布」重试"
+                mask.visibility = android.view.View.GONE
+                tip.text = "自动进入超时：请手动点底部四宫格→「Muse画布大王」，或点上方「自动进画布」重试"
                 return
             }
             web.evaluateJavascript(probe) { raw ->
@@ -95,12 +123,20 @@ class MainActivity : Activity() {
                 when (state) {
                     "in-canvas" -> {
                         autoDone = true
+                        mask.visibility = android.view.View.GONE
                         tip.text = "已进入原画布空间：原功能、原节点、真生成"
                     }
-                    "login" -> tip.text = "请登录你的 Muse 账号（只登录一次，保持登录），登录后自动进画布"
-                    "clicked-space" -> tip.text = "找到空间「Muse画布大王」，正在进入…"
-                    "clicked-entry" -> tip.text = "已打开空间入口，正在找「Muse画布大王」…"
-                    else -> tip.text = "正在自动进入原画布空间…"
+                    "login" -> {
+                        mask.visibility = android.view.View.GONE
+                        tip.text = "请登录你的 Muse 账号（只登录一次，保持登录），登录后自动进画布"
+                    }
+                    "stuck" -> {
+                        mask.visibility = android.view.View.GONE
+                        tip.text = "自动进入没找到空间：请手动点底部四宫格→「Muse画布大王」，或点「自动进画布」重试"
+                    }
+                    "clicked-space" -> { maskText.text = "找到空间「Muse画布大王」，正在进入…"; tip.text = maskText.text }
+                    "clicked-entry" -> { maskText.text = "已点底部四宫格空间入口，正在找「Muse画布大王」…"; tip.text = maskText.text }
+                    else -> { maskText.text = "正在自动进入原画布空间…"; tip.text = maskText.text }
                 }
             }
             handler.postDelayed(this, 1500)
@@ -109,7 +145,8 @@ class MainActivity : Activity() {
 
     private fun startAuto() {
         autoDone = false
-        autoDeadline = System.currentTimeMillis() + 90_000
+        autoDeadline = System.currentTimeMillis() + 60_000
+        mask.visibility = android.view.View.VISIBLE
         handler.removeCallbacks(autoTick)
         web.evaluateJavascript("window.__mc=null;true", null)
         handler.post(autoTick)
@@ -146,12 +183,59 @@ class MainActivity : Activity() {
         root.addView(bar)
 
         web = WebView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#0b0e14"))
         }
-        root.addView(web)
+        // 遮罩盖住聊天页，直到进画布才揭开
+        maskText = TextView(this).apply {
+            text = "正在自动进入原画布空间…"
+            setTextColor(Color.parseColor("#e8ecf4"))
+            textSize = 18f
+            gravity = Gravity.CENTER
+        }
+        mask = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(64, 64, 64, 64)
+            setBackgroundColor(Color.parseColor("#0b0e14"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(TextView(this@MainActivity).apply {
+                text = "👑 Muse画布大王"
+                setTextColor(Color.WHITE)
+                textSize = 26f
+                gravity = Gravity.CENTER
+            })
+            addView(ProgressBar(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 48; bottomMargin = 48; gravity = Gravity.CENTER_HORIZONTAL }
+            })
+            addView(maskText)
+            addView(Button(this@MainActivity).apply {
+                text = "手动操作（关遮罩）"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = 64; gravity = Gravity.CENTER_HORIZONTAL }
+                setOnClickListener {
+                    autoDone = true
+                    handler.removeCallbacks(autoTick)
+                    mask.visibility = android.view.View.GONE
+                    tip.text = "已关遮罩：手动点底部四宫格→「Muse画布大王」，或点「自动进画布」重试"
+                }
+            })
+        }
+        val frame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            addView(web)
+            addView(mask)
+        }
+        root.addView(frame)
         setContentView(root)
 
         val cm = CookieManager.getInstance()

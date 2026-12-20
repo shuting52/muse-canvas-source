@@ -1,6 +1,6 @@
-# Muse画布大王 · Windows 端 v0.8.0
+# Muse画布大王 · Windows 端 v0.8.1
 
-**下载（便携版 exe，免安装）**：https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.0/MuseCanvasWindows.exe
+**下载（便携版 exe，免安装）**：https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.1/MuseCanvasWindows.exe
 
 **与原画布空间一模一样**：打开 exe → 登录你自己的 Muse 账号（只登录一次，保持登录）→ 自动进入空间「Muse画布大王」。创作台首页、218 Skill、短剧工作室、Agent 全自动、电商工坊、艺术字助手、API Key 设置中心全部原样，原节点、真生成（用自己账号额度）。
 
