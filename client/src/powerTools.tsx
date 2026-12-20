@@ -52,8 +52,6 @@ import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
-
-const FIELDS = actionFields<typeof Actions>();
 import {
 IconAudio,
 IconBolt,
@@ -70,6 +68,8 @@ IconUpload,
 IconVolume,
 IconX,
 } from "./icons";
+
+const FIELDS = actionFields<typeof Actions>();
 
 export type PowerToolKind =
   | "commerce"

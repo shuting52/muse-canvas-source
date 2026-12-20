@@ -119,7 +119,7 @@ const DEFAULT_SETTINGS: Settings = {
   voice: "",
 };
 
-const PILLS = ["口播包装", "手绘知识动画", "资讯快报", "定格动画", "舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布"];
+const PILLS = ["口播包装", "手绘知识动画", "资讯快报", "万物定格动画", "舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布"];
 
 const MODE_LABEL: Record<Settings["mode"], string> = {
   fullauto: "全自动",

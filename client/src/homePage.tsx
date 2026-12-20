@@ -1,6 +1,6 @@
 // Home page = 创作台 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态
 // 按用户要求重写广场): 大标题 + 大输入框（上传/技能/音色/画幅/语音/
-// 发送，发送直达 Agent 全自动建画布），下方 9 张精选技能横卡（缩略图
+// 发送，发送直达 Agent 全自动建画布），下方 15 张精选技能横卡（缩略图
 // +标题+简介+标签+输入/产出/耗时/规格），再下推荐案例/我的作品双
 // 页签视频卡（做同款/查看制作）。保留：我的作品（打开/重命名/删除）、
 // 待发布、新建空白画布、推荐案例同款建链与制作详情。浏览数是本机
@@ -293,7 +293,7 @@ const PLAZA_EXAMPLES: PlazaExample[] = [
 ];
 
 // 精选技能横卡 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态重写
-// 广场为创作台): 9 张精选技能，缩略图+标题+简介+标签+输入/产出/
+// 广场为创作台): 15 张精选技能，缩略图+标题+简介+标签+输入/产出/
 // 耗时/规格，点卡把技能装进上方大输入框，发送直达 Agent 全自动
 // 建画布。技能本体在 skillCenter.tsx CORE_SKILLS + 服务端
 // SKILL_GUIDES，这里只放首页展示与示例句。
@@ -339,17 +339,17 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
     placeholder: "写一个知识点，手绘动画边画边讲…",
   },
   {
-    name: "推演讲解",
+    name: "推演讲解画板",
     desc: "假设→推演→结论，箭头图表一步步推给观众看",
     tags: ["推演", "逻辑"],
     input: "问题/事件/观点",
-    output: "推演讲解+封面",
+    output: "推演讲解画板+封面",
     duration: "60–120秒",
     spec: "16:9/9:16",
     cover: coverHistoryScholar,
-    coverAlt: "推演讲解技能封面：烛光下推演的历史人物",
-    example: "推演讲解：如果当年郑和下西洋没有停下来，会发生什么？",
-    placeholder: "抛一个问题或事件，推演讲解一步步推给你看…",
+    coverAlt: "推演讲解画板技能封面：烛光下推演的历史人物",
+    example: "推演讲解画板：如果当年郑和下西洋没有停下来，会发生什么？",
+    placeholder: "抛一个问题或事件，推演讲解画板一步步推给你看…",
   },
   {
     name: "资讯快报",
@@ -365,28 +365,28 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
     placeholder: "粘贴资讯原文或写一句热点，马上出快报…",
   },
   {
-    name: "定格动画",
+    name: "万物定格动画",
     desc: "黏土/纸片逐帧小剧场，手工感拉满的治愈短片",
     tags: ["定格", "治愈"],
     input: "小故事/产品图",
-    output: "定格动画+封面",
+    output: "万物定格动画+封面",
     duration: "15–40秒",
     spec: "9:16/1:1",
     cover: coverCatKitchen,
-    coverAlt: "定格动画技能封面：系围裙的橘猫在厨房",
-    example: "做一条定格动画：小橘猫第一次自己煎鸡蛋，煎糊了还偷偷藏起来。",
-    placeholder: "写一个小故事，定格动画逐帧演出来…",
+    coverAlt: "万物定格动画技能封面：系围裙的橘猫在厨房",
+    example: "做一条万物定格动画：小橘猫第一次自己煎鸡蛋，煎糊了还偷偷藏起来。",
+    placeholder: "写一个小故事，万物定格动画逐帧演出来…",
   },
   {
-    name: "知识口播",
+    name: "知识百大口播",
     desc: "讲解员口播+示意图穿插，知识号日更神器",
     tags: ["知识", "日更"],
     input: "知识点/讲解稿",
-    output: "知识口播+封面",
+    output: "知识百大口播+封面",
     duration: "40–90秒",
     spec: "9:16竖版",
     cover: coverCafeVlog,
-    coverAlt: "知识口播技能封面：窗边咖啡讲解氛围",
+    coverAlt: "知识百大口播技能封面：窗边咖啡讲解氛围",
     example: "讲一个职场知识：为什么开会越开越长？三招把会议砍到十五分钟。",
     placeholder: "写一个知识点，讲解员口播+示意图讲明白…",
   },
@@ -428,6 +428,84 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
     coverAlt: "舞蹈复刻技能封面：霓虹舞台上的舞者",
     example: "复刻一条街舞短视频：霓虹舞台、快节奏卡点，角色服装全程锁定。",
     placeholder: "上传参考舞蹈视频和角色图，说清风格节奏…",
+  },
+  {
+    name: "万物讲解师",
+    desc: "任何东西都能讲：拟人讲解员带你看懂原理和冷知识",
+    tags: ["讲解", "科普"],
+    input: "对象一句话/参考图",
+    output: "讲解成片+封面",
+    duration: "45–90秒",
+    spec: "9:16竖版",
+    cover: coverMechaMonster,
+    coverAlt: "万物讲解师技能封面：机甲怪兽讲解画面",
+    example: "讲解一下：为什么飞机翅膀尖要翘起来？",
+    placeholder: "写一个想被讲透的东西，万物讲解师开讲…",
+  },
+  {
+    name: "一键拍电影导演大师",
+    desc: "一句话拍成导演级短片：分镜、光影、镜头语言全包",
+    tags: ["电影", "导演"],
+    input: "一句话想法/梗概",
+    output: "电影短片+海报",
+    duration: "60–120秒",
+    spec: "16:9横版",
+    cover: coverTrailerDesert,
+    coverAlt: "一键拍电影导演大师技能封面：沙漠公路电影画面",
+    example: "拍一条短片：老邮递员最后一次送信，收信人等了四十年。",
+    placeholder: "一句话想法，导演大师拍成电影短片…",
+  },
+  {
+    name: "二游番剧动漫大师",
+    desc: "做一集你的番：角色设定、番剧分镜、高光一幕",
+    tags: ["二次元", "番剧"],
+    input: "角色/世界观一句话",
+    output: "番剧短片+封面",
+    duration: "45–90秒",
+    spec: "16:9/9:16",
+    cover: coverAnimeCity,
+    coverAlt: "二游番剧动漫大师技能封面：动漫城市夜景",
+    example: "做一集校园番：转学生第一天就撞见了天台上的秘密社团。",
+    placeholder: "写角色和世界观，番剧大师开播…",
+  },
+  {
+    name: "爆款带货营销",
+    desc: "3秒钩子+卖点爆破+价格锚点，一条冲转化",
+    tags: ["带货", "爆款"],
+    input: "商品名+卖点+价格",
+    output: "带货成片+封面",
+    duration: "25–45秒",
+    spec: "9:16竖版",
+    cover: coverBrandPerfume,
+    coverAlt: "爆款带货营销技能封面：香水商品特写",
+    example: "为我的保温杯做爆款带货：保温12小时、不漏水，卖39块9。",
+    placeholder: "写商品名、卖点和价格，爆款带货开拍…",
+  },
+  {
+    name: "从夯到拉",
+    desc: "梯队排行锐评：从夯排到拉，逐个点名有理有据",
+    tags: ["排行", "锐评"],
+    input: "一组对象/品类",
+    output: "排行成片+封面",
+    duration: "45–90秒",
+    spec: "9:16竖版",
+    cover: coverSuspenseDoor,
+    coverAlt: "从夯到拉技能封面：悬疑感门后画面",
+    example: "把常见的奶茶小料从夯到拉排个队，按口感和性价比。",
+    placeholder: "列一组东西，从夯到拉排给你看…",
+  },
+  {
+    name: "单人K歌MV",
+    desc: "一个人唱出故事感：舞台氛围+歌词字幕卡点",
+    tags: ["K歌", "MV"],
+    input: "歌名/歌词片段",
+    output: "K歌MV+封面",
+    duration: "30–60秒",
+    spec: "9:16/16:9",
+    cover: coverAncientGarden,
+    coverAlt: "单人K歌MV技能封面：古风园林氛围画面",
+    example: "做一条K歌MV：古风氛围，唱副歌最有情绪的那段。",
+    placeholder: "写歌名或贴歌词，K歌MV开唱…",
   },
 ];
 
