@@ -84,11 +84,15 @@ const NODE_TYPE_LABEL: Record<CanvasNode["type"], string> = {
   sequence: "序列",
 };
 export type StudioSettings = {
-  sourceKind: "idea" | "script" | "upload" | "ecommerce";
+  sourceKind: "idea" | "script" | "upload" | "ecommerce" | "generate" | "overseas";
   episodes: number;
   genres: string[];
   market: "domestic" | "overseas";
   episodeDuration: number;
+  dramaMaster?: boolean;
+  region?: string;
+  language?: string;
+  durationBand?: string;
 };
 
 type Settings = {

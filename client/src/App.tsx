@@ -59,6 +59,13 @@ type TimelineClip,
 } from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
 import {
+DramaMasterPanel,
+EcommerceMasterPanel,
+SUITE_PART_META,
+type EcommerceMasterOptions,
+type SuitePart,
+} from "./masters";
+import {
 PublishCenter,
 SUPPORTED_PLATFORM_IDS,
 platformName,
@@ -4892,6 +4899,10 @@ export function CanvasWorkspace({
   const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
   // 艺术字助手 (artText.tsx): top-bar button left of 短剧工作室.
   const [artTextOpen, setArtTextOpen] = useState(false);
+  // 电商大师 / 短剧大师 (masters.tsx): prominent entries in the
+  // 工具 dropdown + 更多 menu + start cards.
+  const [ecommerceMasterOpen, setEcommerceMasterOpen] = useState(false);
+  const [dramaMasterOpen, setDramaMasterOpen] = useState(false);
   // 锁头图批量 queue: up to 100 wording lines generated from one
   // locked head image, a few at a time so a big batch never floods
   // the generation queue at once. The ref holds the live queue;
@@ -9204,6 +9215,332 @@ export function CanvasWorkspace({
     },
     [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
   );
+  // 电商大师 (masters.tsx): five modes on one product brief —
+  // 套图 (composition 营销/细节/卖点/场景/人物， default 1/2/2/2/2=9,
+  // each its own node + generation), 主图视频 (script + video),
+  // 主图优化 （发散/稳定/混合 1-4 variants on the uploaded main
+  // image), 详情图， 白底图 (subject-ratio slider). Multi-reference
+  // lock and pure-text 定版图 work exactly like 电商工坊； clicking
+  // 开始生成 builds the chain, auto-closes the panel and locates
+  // the new nodes.
+  const runEcommerceMaster = useCallback(
+    async (refs: CommerceRefImage[], options: EcommerceMasterOptions) => {
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const points = options.sellingPoints
+        .split(/\n|；|;/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const desc = options.productDesc.trim();
+      const textMode = refs.length === 0;
+      const stepFor = (aspect: string) =>
+        aspect === "9:16"
+          ? 580
+          : aspect === "3:4" || aspect === "4:5"
+            ? 550
+            : aspect === "1:1"
+              ? 510
+              : aspect === "4:3"
+                ? 440
+                : 400;
+      const priceLine = options.price
+        ? `到手价：${options.price} 元（价格锚点，文案可提，不要编造原价/折扣）`
+        : "价格：没定，文案不要编造价格和折扣";
+      const modeLabel =
+        options.mode === "suite"
+          ? "套图"
+          : options.mode === "mainvideo"
+            ? "主图视频"
+            : options.mode === "optimize"
+              ? "主图优化"
+              : options.mode === "detail"
+                ? "详情图"
+                : "白底图";
+
+      const roleOrder: Record<CommerceRefRole, number> = { main: 0, detail: 1, scene: 2 };
+      const roleLabel: Record<CommerceRefRole, string> = {
+        main: "主图",
+        detail: "细节",
+        scene: "场景",
+      };
+      const roleDuty: Record<CommerceRefRole, string> = {
+        main: "锁定商品整体款式、配色、材质与 Logo",
+        detail: "锁定材质、做工与接口等细节",
+        scene: "只参考使用场景与氛围，商品外观仍以主图为准",
+      };
+      const sortedRefs = [...refs].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
+      const uploaded = await Promise.all(
+        sortedRefs.map(async (ref) => ({ ref, ...(await uploadToSpace(ref.file)) })),
+      );
+
+      const origin = toolChainOrigin();
+      const refCols = uploaded.length <= 1 ? 1 : 2;
+      const cellW = 340;
+      const cellH = 500;
+      const counters: Record<CommerceRefRole, number> = { main: 0, detail: 0, scene: 0 };
+      const refNodes = uploaded.map(({ ref, url, thumbUrl }, i) => {
+        counters[ref.role] += 1;
+        const sameRole = uploaded.filter((u) => u.ref.role === ref.role).length;
+        const suffix = sameRole > 1 ? `${counters[ref.role]}` : "";
+        return blankNode(
+          "image",
+          origin.x + (i % refCols) * cellW,
+          origin.y + Math.floor(i / refCols) * cellH,
+          {
+            title: `商品参考·${roleLabel[ref.role]}${suffix}·${options.productName.slice(0, 12)}`,
+            content: [
+              `用户上传的商品参考图（${roleLabel[ref.role]}）：${options.productName}。${roleDuty[ref.role]}。`,
+              `下游所有电商大师产出都以全部 ${uploaded.length} 张参考图多参锁定外观，一张都不能漏。`,
+              desc && ref.role === "main" ? `外观补充描述：${desc}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+            mediaUrl: url,
+            thumbUrl,
+            status: "done",
+            aspect: "1:1",
+            asset: true,
+          },
+        );
+      });
+      const refRows = Math.max(1, Math.ceil(refNodes.length / refCols));
+
+      const anchorNode = textMode
+        ? blankNode("image", origin.x, origin.y, {
+            title: `商品定版图·${options.productName.slice(0, 12)}·${stamp}`,
+            aspect: options.aspect,
+            asset: true,
+            content: [
+              `${options.productName} 商品定版图（纯文字生成，没有实拍图）：严格按外观设定画出这件商品——${desc}。`,
+              "纯白背景，商品居中占画面约 80%，完整不裁切，45 度角能看清整体款式与关键细节，光线均匀、色彩真实，底部一道柔和自然投影。",
+              "这是电商大师全套素材的定版基准：款式、配色、材质、细节以这张为准，下游所有产出都生成同一件商品。画面里不要文字、不要水印、不要人物和道具；外观设定里没写的 Logo、图案、配件不要自己加。",
+            ].join("\n"),
+          })
+        : null;
+      const lockNodes = anchorNode ? [anchorNode] : refNodes;
+
+      const suiteTotal = SUITE_PART_META.reduce((sum, part) => sum + options.suite[part.key], 0);
+      const briefNode = blankNode(
+        "text",
+        origin.x,
+        origin.y + (textMode ? cellH : refRows * cellH),
+        {
+          title: `商品信息·电商大师${modeLabel}·${stamp}`,
+          content: [
+            `商品：${options.productName}`,
+            `电商大师模式：${modeLabel}（比例 ${options.aspect}）`,
+            options.mode === "suite"
+              ? `套图构成：${SUITE_PART_META.map((part) => `${part.label}${options.suite[part.key]}`).join("·")}，共 ${suiteTotal} 张`
+              : options.mode === "optimize"
+                ? `优化策略：${options.optimizeStrategy === "diverge" ? "发散" : options.optimizeStrategy === "stable" ? "稳定" : "混合"}，${options.optimizeCount} 张`
+                : options.mode === "white"
+                  ? `白底图主体占比：${options.whiteRatio}%`
+                  : options.mode === "mainvideo"
+                    ? `主图视频时长：${options.videoDuration} 秒`
+                    : "",
+            `主推平台：${options.platform}`,
+            priceLine,
+            textMode
+              ? `外观设定（纯文字定版依据，所有产出按此生成同一件商品）：${desc}`
+              : desc
+                ? `外观补充描述：${desc}`
+                : "",
+            "核心卖点：",
+            ...points.map((p, i) => `${i + 1}. ${p}`),
+            options.autoDrafted
+              ? "注：核心卖点/外观为按商品名称自动补全的草稿（通用卖点），请核对与实物一致再上架。"
+              : "",
+            "文案口径：卖点只写上面这些，不要编造功效、销量、评价和资质；平台违禁词（最/第一/国家级等绝对化用语）不要用。",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          status: "done",
+        },
+      );
+
+      const lockLine = () =>
+        textMode
+          ? `商品外观严格按外观设定生成同一件商品（纯文字模式，没有实拍图）：${desc}。所有产出必须是同一款式、同一配色、同一材质与细节，只换背景/场景/版式；设定里没写的 Logo、图案、配件不要自己加，不要出现其他品牌。`
+          : `商品外观多参锁定（共 ${refNodes.length} 张参考图，生成时全部真实传入、一张不能漏）：${refNodes
+              .map((n) => {
+                const role: CommerceRefRole = n.title.includes("·细节")
+                  ? "detail"
+                  : n.title.includes("·场景")
+                    ? "scene"
+                    : "main";
+                return `@${n.title} ${roleDuty[role]}`;
+              })
+              .join("；")}。款式、配色、材质、Logo 与细节一模一样，只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。${
+              desc ? `外观补充描述：${desc}。` : ""
+            }`;
+
+      const colX = origin.x + (textMode ? 1 : refCols) * cellW + 100;
+      const outNodes: CanvasNode[] = [];
+      const outEdges: Array<{ id: string; from: string; to: string }> = anchorNode
+        ? [{ id: uid(), from: briefNode.id, to: anchorNode.id }]
+        : [];
+      const genQueue: Array<{ node: CanvasNode; refs: CanvasNode[] }> = anchorNode
+        ? [{ node: anchorNode, refs: [briefNode] }]
+        : [];
+      const place = (node: CanvasNode) => {
+        outNodes.push(node);
+        outEdges.push(
+          ...lockNodes.map((n) => ({ id: uid(), from: n.id, to: node.id })),
+          { id: uid(), from: briefNode.id, to: node.id },
+        );
+        genQueue.push({ node, refs: [...lockNodes, briefNode] });
+        return node;
+      };
+
+      if (options.mode === "suite") {
+        // One column per part so the 9-image composition reads at a
+        // glance: 营销 | 细节 | 卖点 | 场景 | 人物.
+        const partPrompt: Record<SuitePart, (index: number) => string> = {
+          marketing: () =>
+            `${options.productName} 电商营销头图（${options.platform}，画幅 ${options.aspect}）：海报感构图，商品大特写占画面主体，活动氛围背景（与商品配色协调的渐变/场景虚化），一句核心卖点大字「${points[0] ?? options.productName}」排在上方或侧边，字号大而清楚${options.price ? `，到手价 ${options.price} 元做价格角标` : ""}。`,
+          detail: (index) =>
+            `${options.productName} 细节特写图 ${index + 1}（画幅 ${options.aspect}）：微距近景拍材质纹理/做工/接口/关键结构，浅景深，商品局部占满画面，旁边一句小字标注这个细节的卖点（从核心卖点里选对应的一条：${points.join("；")}），光线把质感打出来。`,
+          selling: (index) =>
+            `${options.productName} 卖点图解图 ${index + 1}（画幅 ${options.aspect}）：只讲一条卖点「${points[index % Math.max(1, points.length)] ?? options.productName}」，商品主体 + 图解元素（标注线/对比小图/图标感排版）把这条卖点讲明白，标题大字就是这条卖点，版式干净留白舒服。`,
+          scene: (index) =>
+            `${options.productName} 场景图 ${index + 1}（${options.platform} 风格，画幅 ${options.aspect}）：把商品放进真实使用场景里${index > 0 ? "（换一个与上一张不同的场景/角度）" : ""}，环境干净明亮、生活气息强，商品是画面绝对主体、清晰锐利，氛围衬托卖点：${points.join("；")}。自然光、真实拍摄质感，不要文字水印。`,
+          person: (index) =>
+            `${options.productName} 人物展示图 ${index + 1}（${options.platform} 风格，画幅 ${options.aspect}）：真人${index % 2 === 0 ? "上身/使用" : "手持"}自然展示商品，姿态放松、表情自然，商品清晰完整、是画面主体，场景干净明亮衬托卖点：${points.join("；")}。真实拍摄质感，保留皮肤纹理，禁塑料磨皮；不要文字水印，不要复刻任何真人长相。`,
+        };
+        let partCol = 0;
+        for (const part of SUITE_PART_META) {
+          const count = options.suite[part.key];
+          if (count <= 0) continue;
+          for (let i = 0; i < count; i += 1) {
+            place(
+              blankNode("image", colX + partCol * cellW, origin.y + i * stepFor(options.aspect), {
+                title: `${part.label}${count > 1 ? i + 1 : ""}·${stamp}`,
+                aspect: options.aspect,
+                content: [
+                  partPrompt[part.key](i),
+                  lockLine(),
+                  "全套套图统一配色与光线、版式风格一致；图上文字简短准确、不要错别字、不要水印；卖点只写商品信息里有的，不要编造功效和参数。",
+                ].join("\n"),
+              }),
+            );
+          }
+          partCol += 1;
+        }
+      } else if (options.mode === "mainvideo") {
+        const scriptNode = blankNode("script", colX, origin.y, {
+          title: `主图视频脚本·${stamp}`,
+          aspect: options.aspect,
+          content: [
+            `为「${options.productName}」写 ${options.videoDuration} 秒电商主图视频分镜（${options.platform}，画幅 ${options.aspect}），拆成分镜表：镜号/时长/景别/画面提示词/口播台词。`,
+            `结构：0-3s 商品大特写+核心卖点钩子 → 中段上手演示+卖点逐条（${points.join("；")}）→ 结尾商品定格+${options.price ? `到手价 ${options.price} 元+` : ""}行动号召。主图视频没有真人口播也可以，用画面字幕感文案推进。`,
+            `画面提示词写清商品外观锁定（${
+              textMode
+                ? `按外观设定生成同一件商品：${desc}`
+                : `${lockNodes.map((n) => `@${n.title}`).join("、")} 多参参考`
+            }），商品全程清晰露出、不变形不换款。`,
+          ].join("\n"),
+        });
+        place(scriptNode);
+        const videoNode = blankNode("video", colX + nodeW(scriptNode) + 140, origin.y, {
+          title: `主图视频·${stamp}`,
+          aspect: options.aspect,
+          duration: options.videoDuration,
+          content: [
+            `${options.productName} ${options.videoDuration} 秒电商主图视频（${options.platform}，画幅 ${options.aspect}）：开场商品大特写推镜，中段上手演示与场景切换逐条展示卖点——${points.join("；")}，结尾商品定格${options.price ? `并露出到手价 ${options.price} 元` : ""}。分镜以 @${scriptNode.title} 脚本为准。`,
+            lockLine(),
+            "画面明亮干净、节奏明快，商品全程清晰完整不裁切；不要水印，不要其他品牌露出，图上文字简短准确无错别字。",
+          ].join("\n"),
+        });
+        outNodes.push(videoNode);
+        outEdges.push(
+          ...lockNodes.map((n) => ({ id: uid(), from: n.id, to: videoNode.id })),
+          { id: uid(), from: scriptNode.id, to: videoNode.id },
+        );
+        genQueue.push({ node: videoNode, refs: [...lockNodes, scriptNode] });
+      } else if (options.mode === "optimize") {
+        const strategyLine = (index: number) => {
+          const diverge =
+            "发散优化：大胆换构图/配色/背景场景探索新版式（换角度、换氛围、换排版层级），但商品本身一模一样；目标是点击率更高的新主图。";
+          const stable =
+            "稳定优化：保留原主图构图与背景，只修光影、清晰度、主体占比和卖点文字层级，让主体更突出、卖点一眼看清，不换版式。";
+          if (options.optimizeStrategy === "diverge") return diverge;
+          if (options.optimizeStrategy === "stable") return stable;
+          return index % 2 === 0 ? stable : diverge;
+        };
+        for (let i = 0; i < options.optimizeCount; i += 1) {
+          place(
+            blankNode("image", colX + i * cellW, origin.y, {
+              title: `主图优化${options.optimizeCount > 1 ? i + 1 : ""}·${stamp}`,
+              aspect: options.aspect,
+              content: [
+                `${options.productName} 电商主图优化版 ${i + 1}（${options.platform}，画幅 ${options.aspect}）：先真实查看参考主图，诊断主体占比/卖点可见度/配色对比/文字层级/背景干扰，再按策略改。`,
+                strategyLine(i),
+                `核心卖点大字只用这一句「${points[0] ?? options.productName}」，字号大、对比强、缩略图尺寸也读得清${options.price ? `；到手价 ${options.price} 元可做价格角标` : ""}。`,
+                lockLine(),
+                "图上文字简短准确、不要错别字、不要水印；卖点只写商品信息里有的，不要编造功效和参数。",
+              ].join("\n"),
+            }),
+          );
+        }
+      } else if (options.mode === "detail") {
+        place(
+          blankNode("image", colX, origin.y, {
+            title: `详情图·${stamp}`,
+            aspect: options.aspect,
+            content: [
+              `${options.productName} 电商详情页长图（${options.platform}，画幅 ${options.aspect}），从上到下分节排版：`,
+              `①头图区：商品大图 + 商品名「${options.productName}」+ 核心卖点一句；②痛点区：没用它时的麻烦（画面+短句）；③卖点图解区：逐条图解卖点——${points.join("；")}；④细节特写区：材质做工近景；⑤规格参数区：尺寸/材质/适用人群表格感排版（没给的参数标待填，不编造）；⑥场景收尾区：使用场景 + 行动号召${options.price ? `（到手价 ${options.price} 元）` : ""}。`,
+              lockLine(),
+              "整图版式统一、留白舒服、文字简短准确无错别字；卖点只写商品信息里有的，不要编造功效和参数。",
+            ].join("\n"),
+          }),
+        );
+      } else {
+        place(
+          blankNode("image", colX, origin.y, {
+            title: `白底图·${stamp}`,
+            aspect: options.aspect,
+            content: [
+              `${options.productName} 电商白底主图（画幅 ${options.aspect}）：纯白背景（#FFFFFF），商品居中占画面约 ${options.whiteRatio}%，完整不裁切，底部一道柔和自然投影，光线均匀无色偏，边缘干净无抠图毛边。`,
+              lockLine(),
+              "画面里不要文字、不要水印、不要道具、不要人物，符合平台白底图上架规范。",
+            ].join("\n"),
+          }),
+        );
+      }
+
+      addNodes([...lockNodes, briefNode, ...outNodes], outEdges, false);
+      const firstOut = outNodes[0];
+      if (firstOut) setSelectedIds([firstOut.id]);
+      setEcommerceMasterOpen(false);
+      const locateTarget = lockNodes[0] ?? briefNode;
+      window.setTimeout(() => locateNodeRef.current?.(locateTarget), 80);
+      try {
+        await withGenerateGate(
+          genQueue.length,
+          "生成前确认",
+          `将开始电商大师${modeLabel}生成，共 ${genQueue.length} 个生成任务（${
+            textMode
+              ? "按外观描述生成同一件商品"
+              : `${refNodes.length} 张参考图多参锁定外观`
+          }）。确认开始？`,
+          async () => {
+            for (const item of genQueue) {
+              await handleGenerate(item.node, item.refs);
+            }
+          },
+        );
+      } catch {
+        showToast("已建好电商大师节点链并定位，生成已取消：想生成时点节点上的「立即生成」就行");
+        return;
+      }
+      showToast(
+        `电商大师${modeLabel}已开始：${genQueue.length} 个任务，好了会自动填回节点${
+          textMode ? "（纯文字定版）" : `（${refNodes.length} 张参考图多参）`
+        }`,
+      );
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
+  );
   // 艺术字助手： category + exact wording + locked style (+ optional
   // reference image) → 文案与风格锁定 text node (+ 参考图 node) →
   // 艺术字成图 image node, enqueued for real right away; variants
@@ -11545,6 +11882,26 @@ export function CanvasWorkspace({
                       },
                     },
                     {
+                      label: "电商大师",
+                      desc: "套图9张构成·主图视频·主图优化·详情图·白底图，案例一键同款",
+                      icon: <IconCart size={26} />,
+                      color: "#fcd34d",
+                      action: () => {
+                        setStartCardsOpen(false);
+                        setEcommerceMasterOpen(true);
+                      },
+                    },
+                    {
+                      label: "短剧大师",
+                      desc: "上传剧本/生成剧本/短剧出海，28风格，5–30集先成第1集、其余建结构续跑",
+                      icon: <IconClapper size={26} />,
+                      color: "#fda4af",
+                      action: () => {
+                        setStartCardsOpen(false);
+                        setDramaMasterOpen(true);
+                      },
+                    },
+                    {
                       label: "从短剧开始",
                       desc: "短剧工作室：大纲→三视图→分镜图→成片",
                       icon: <IconClapper size={26} />,
@@ -12560,7 +12917,7 @@ export function CanvasWorkspace({
             title to a menu icon so every entry stays visible and
             tappable at 360px. The container is pointer-events-none
             so its transparent span never blocks canvas drags. ---- */}
-        {!agentOpen && !studioOpen && !dragActive && (
+        {!agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && !dragActive && (
           <>
             {quickToolsOpen && (
               <button type="button" aria-label="关闭工具菜单" onClick={() => setQuickToolsOpen(false)}
@@ -12568,7 +12925,7 @@ export function CanvasWorkspace({
             )}
             <div className="pointer-events-auto relative shrink-0">
               <button type="button" aria-label="打开工具菜单" aria-expanded={quickToolsOpen} aria-haspopup="menu"
-                title="工具：电商工坊 / 对标反推 / 故事脚本生成 / 角色三视图 / 首帧图生视频 / 批量生成视频"
+                title="工具：电商大师 / 短剧大师 / 电商工坊 / 对标反推 / 故事脚本生成 / 角色三视图 / 首帧图生视频 / 批量生成视频"
                 onClick={() => { setQuickToolsOpen((cur) => !cur); setMoreMenuOpen(false); setProjectMenu(false); }}
                 className={`glass flex min-h-11 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full py-2 pl-1 pr-0.5 text-xs font-medium transition hover:brightness-125 active:scale-[0.98] sm:gap-1 sm:pl-2.5 sm:pr-2 xl:gap-1.5 xl:pl-3.5 xl:pr-3 xl:text-sm ${quickToolsOpen ? "text-cyan-100" : "text-[var(--text)]"}`}>
                 <span className="text-amber-300 max-xl:hidden"><IconBolt size={16} /></span>
@@ -12578,6 +12935,18 @@ export function CanvasWorkspace({
               {quickToolsOpen && (
                 <div className="glass-strong glass-pop fixed inset-x-2 top-safe-offset-16 z-40 grid grid-cols-2 gap-1 rounded-[24px] p-2 sm:absolute sm:inset-x-auto sm:left-1/2 sm:top-full sm:mt-2 sm:w-[min(360px,calc(100vw-1rem))] sm:-translate-x-1/2"
                   role="menu" aria-label="工具菜单">
+                  <button type="button" role="menuitem" aria-label="打开电商大师" title="电商大师：套图9张构成/主图视频/主图优化/详情图/白底图，案例一键同款"
+                    onClick={() => { setQuickToolsOpen(false); setEcommerceMasterOpen(true); }}
+                    className="col-span-1 flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-amber-300 px-3 py-2 text-left text-sm font-semibold text-black transition hover:brightness-110">
+                    <IconCart size={16} />
+                    电商大师
+                  </button>
+                  <button type="button" role="menuitem" aria-label="打开短剧大师" title="短剧大师：上传剧本/生成剧本/短剧出海，28风格，5–30集"
+                    onClick={() => { setQuickToolsOpen(false); setDramaMasterOpen(true); }}
+                    className="col-span-1 flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-rose-300 px-3 py-2 text-left text-sm font-semibold text-black transition hover:brightness-110">
+                    <IconClapper size={16} />
+                    短剧大师
+                  </button>
                   {[
                     { label: "电商工坊", icon: <IconCart size={16} />, action: () => setPowerToolsKind("commerce") },
                     { label: "对标反推", icon: <IconTarget size={16} />, action: () => setPowerToolsKind("benchmark") },
@@ -12601,7 +12970,7 @@ export function CanvasWorkspace({
 
         {/* ---- top bar right group: 艺术字助手/短剧/Agent/Skill/待发布/更多；
             视图/工具/模式收进「更多」分组菜单，功能一个不少 ---- */}
-        {!agentOpen && !studioOpen && (
+        {!agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && (
           <>
             {moreMenuOpen && (
               <button type="button" aria-label="关闭更多菜单" onClick={() => setMoreMenuOpen(false)}
@@ -12659,6 +13028,23 @@ export function CanvasWorkspace({
                   <div className="glass-strong glass-pop absolute right-0 top-full z-40 mt-2 max-h-[78dvh] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-[24px] p-2.5"
                     role="menu" aria-label="更多功能">
                     {/* 工具 */}
+                    <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">大师</p>
+                    <button type="button" aria-label="打开电商大师" aria-pressed={ecommerceMasterOpen}
+                      title="电商大师：套图9张构成（营销1细节2卖点2场景2人物2可调）/主图视频/主图优化发散稳定混合/详情图/白底图主体占比，案例一键同款"
+                      onClick={() => { setMoreMenuOpen(false); setEcommerceMasterOpen(true); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl bg-amber-300/15 px-2.5 py-2 text-left text-sm font-medium text-amber-100 hover:bg-amber-300/25">
+                      <span className="text-amber-300"><IconCart size={16} /></span>
+                      <span className="flex-1">电商大师</span>
+                      <span className="text-xs text-amber-200/80">套图/主图视频/优化</span>
+                    </button>
+                    <button type="button" aria-label="打开短剧大师" aria-pressed={dramaMasterOpen}
+                      title="短剧大师：上传剧本（txt/md/doc/pdf≤10万字）/生成剧本/短剧出海地域语言，28风格，16:9/9:16，5/10/20/30集"
+                      onClick={() => { setMoreMenuOpen(false); setDramaMasterOpen(true); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl bg-rose-300/15 px-2.5 py-2 text-left text-sm font-medium text-rose-100 hover:bg-rose-300/25">
+                      <span className="text-rose-300"><IconClapper size={16} /></span>
+                      <span className="flex-1">短剧大师</span>
+                      <span className="text-xs text-rose-200/80">剧本/出海/28风格</span>
+                    </button>
                     <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">工具</p>
                     <button type="button" aria-label={`打开资产库（${assetNodes.length} 个资产）`} aria-pressed={railPanel === "assets"}
                       title="资产库：画布上的图片/视频/音频都在这，搜索、定位、加入画布"
@@ -13248,6 +13634,23 @@ export function CanvasWorkspace({
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
         onStarted={(sessionId) => openAgent({ sessionId })}
+        showToast={showToast}
+      />
+
+      <EcommerceMasterPanel
+        open={ecommerceMasterOpen}
+        onClose={() => setEcommerceMasterOpen(false)}
+        onRun={runEcommerceMaster}
+        showToast={showToast}
+      />
+      <DramaMasterPanel
+        canvasId={canvasId}
+        open={dramaMasterOpen}
+        onClose={() => setDramaMasterOpen(false)}
+        onStarted={(sessionId) => {
+          setDramaMasterOpen(false);
+          openAgent({ sessionId });
+        }}
         showToast={showToast}
       />
 
