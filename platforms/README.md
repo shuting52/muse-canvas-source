@@ -1,10 +1,10 @@
-# Muse画布大王 · 三端入口
+# Muse无限画布 · 三端入口
 
 安卓端已改**原生 App**（打开直接进画布，不靠空间）；Windows/网页仍是登录 Muse 自动进入原画布空间。
 
-## 🤖 安卓原生版（APK v0.5.0）
+## 🤖 安卓原生版（APK v0.5.1）
 
-- **下载**：[muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.0/muse-canvas.apk)
+- **下载**：[muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.1/muse-canvas.apk)
 - **打开直接用**：不用登录 Muse 账号、不用进空间。创作台首页、Skill 中心（218 个内置技能）、无限画布节点（文本/图片/视频/音频/剧本，拖动/缩放/连线/参考图）、Agent 全自动建节点生成，全部在 App 本地，画布本地保存。
 - **生成通道**：各大厂商 API Key（OpenAI/Claude/Gemini/DeepSeek/通义/豆包/智谱/Kimi/即梦·可灵中转/自定义，Key 只存本机）+ 卡密登录查余额；没填 Key 时走卡密后端，接口待接入如实提示不扣分。
 - **安装**：点开 APK 安装；未知来源提示时允许本次安装。v0.4.0 起统一固定签名 v1+v2+v3，可直接覆盖安装不用卸载。
@@ -20,12 +20,12 @@
 
 ## 🌐 网页版
 
-- 登录 [Muse](https://muse.ai) → 打开空间「Muse画布大王」，这就是原空间本身，手机与电脑同一套专业布局。
+- 登录 [Muse](https://muse.ai) → 打开空间「Muse无限画布」，这就是原空间本身，手机与电脑同一套专业布局。
 - 本仓库根目录（`client/` + `server/`）是它的完整源码；说明见 [`web/README.md`](web/README.md)。
 
 ## 自动进入说明
 
-三端自动进入只点空间入口与空间名「Muse画布大王」，找不到就停下提示手动打开，绝不乱点；安卓/Windows 顶部都有「自动进画布」重试按钮。登录态保存在本机，下次打开直接进画布。
+三端自动进入只点空间入口与空间名「Muse无限画布」，找不到就停下提示手动打开，绝不乱点；安卓/Windows 顶部都有「自动进画布」重试按钮。登录态保存在本机，下次打开直接进画布。
 
 ## 版本记录
 
