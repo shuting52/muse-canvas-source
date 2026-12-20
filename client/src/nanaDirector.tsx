@@ -3,7 +3,11 @@
 // nanaDirectorCore 的确定性拆镜，落节点走已有 applyCanvasOps，
 // 生成走已有 enqueueGeneration 队列，Agent 精修走 sendAgentMessage。
 import { useCallback, useEffect, useMemo, useRef, useState} from "react";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api} from "./api";
+
+const FIELDS = actionFields<typeof Actions>();
 import {
 NANA_SAMPLE_SCRIPT,
 NANA_STAGES,
@@ -20,6 +24,28 @@ plan: NanaPlan;
 assetNodeIds: Record<string, string>;
 sequenceNodeIds: Record<string, string>;
 placedAt: string;
+}
+
+// 交 Agent 精修的可见状态机。状态放在 Launcher 层：关掉面板再打开
+// 还在，悬浮按钮也会显示「精修中…」，用户不会因为看不到反馈而
+// 重复点击（2026-12-20 实测：精修其实成功跑了两次，面板里却
+// 没有任何提示，进度只写在 Agent 面板里）。
+type RefinePhase = "idle" | "sending" | "queued" | "running" | "done" | "failed";
+interface RefineState {
+phase: RefinePhase;
+text: string;
+canvasId: string;
+canvasTitle: string;
+sessionId: string;
+runId: string;
+beforeNodes: number | null;
+}
+const REFINE_IDLE: RefineState = {
+phase: "idle", text: "", canvasId: "", canvasTitle: "",
+sessionId: "", runId: "", beforeNodes: null,
+};
+function refineActive(r: RefineState): boolean {
+return r.phase === "sending" || r.phase === "queued" || r.phase === "running";
 }
 
 const AGENT_TEMPLATE = [
@@ -46,15 +72,53 @@ return null;
 
 export function NanaDirectorLauncher() {
 const [open, setOpen] = useState(false);
+const [refine, setRefine] = useState<RefineState>(REFINE_IDLE);
+
+// 轮询精修 run 状态，把进度/结果写回导演台面板（listAgentMessages
+// 与 Agent 面板同一数据源）。终态后停轮询。
+useEffect(() => {
+if ((refine.phase !== "queued" && refine.phase !== "running") || !refine.canvasId || !refine.sessionId || !refine.runId) return;
+let stopped = false;
+const poll = async () => {
+try {
+const res = await api.listAgentMessages({ canvasId: refine.canvasId, sessionId: refine.sessionId });
+if (stopped) return;
+const run = res.runs.find((r) => r.id === refine.runId);
+if (!run) return;
+if (run.status === "done") {
+let summary = "精修完成 ✓";
+try {
+const data = await api.getCanvas({ canvasId: refine.canvasId });
+const added = refine.beforeNodes === null ? null : data.nodes.length - refine.beforeNodes;
+summary = `精修完成 ✓ 画布现在 ${data.nodes.length} 个节点${added !== null && added > 0 ? `（Agent 新增 ${added} 个）` : ""}。`;
+} catch { /* 节点数读不到不影响完成结论 */ }
+const lastAgent = [...res.messages].reverse().find((m) => m.role === "agent" && m.content.trim());
+if (lastAgent) summary += ` Agent 回复：${lastAgent.content.trim().slice(0, 300)}`;
+if (!stopped) setRefine((prev) => prev.runId === refine.runId ? { ...prev, phase: "done", text: summary } : prev);
+} else if (run.status === "failed" || run.status === "cancelled") {
+if (!stopped) setRefine((prev) => prev.runId === refine.runId ? { ...prev, phase: "failed", text: `精修${run.status === "cancelled" ? "已停止" : "失败"}：${run.error || run.progress || run.status}` } : prev);
+} else {
+const phase: RefinePhase = run.status === "queued" ? "queued" : "running";
+const text = run.progress ? `精修中… ${run.progress}` : "精修中… Agent 正在规划节点，别重复点。";
+if (!stopped) setRefine((prev) => prev.runId === refine.runId && (prev.phase !== phase || prev.text !== text) ? { ...prev, phase, text } : prev);
+}
+} catch { /* 单次轮询失败不打断，下一轮再试 */ }
+};
+const timer = window.setInterval(() => void poll(), 4000);
+void poll();
+return () => { stopped = true; window.clearInterval(timer); };
+}, [refine.phase, refine.canvasId, refine.sessionId, refine.runId, refine.beforeNodes]);
+
 return (
 <>
 <button
 type="button"
+aria-label="打开 Nana 导演台"
 onClick={() => setOpen(true)}
+className="bottom-safe-offset-4"
 style={{
 position: "fixed",
 right: 16,
-bottom: "calc(16px + env(safe-area-inset-bottom))",
 zIndex: 9990,
 minHeight: 44,
 padding: "10px 18px",
@@ -68,14 +132,18 @@ boxShadow: "0 8px 28px rgba(0,0,0,.45)",
 cursor: "pointer",
 }}
 >
-Nana 导演台
+{refineActive(refine) ? "Nana 导演台 · 精修中…" : refine.phase === "done" ? "Nana 导演台 · 精修完成 ✓" : refine.phase === "failed" ? "Nana 导演台 · 精修失败" : "Nana 导演台"}
 </button>
-{open && <NanaDirectorPanel onClose={() => setOpen(false)} />}
+{open && <NanaDirectorPanel onClose={() => setOpen(false)} refine={refine} setRefine={setRefine} />}
 </>
 );
 }
 
-function NanaDirectorPanel({ onClose}: { onClose: () => void}) {
+function NanaDirectorPanel({ onClose, refine, setRefine}: {
+onClose: () => void;
+refine: RefineState;
+setRefine: React.Dispatch<React.SetStateAction<RefineState>>;
+}) {
 const [canvases, setCanvases] = useState<CanvasSummary[]>([]);
 const [canvasId, setCanvasId] = useState("");
 const [title, setTitle] = useState("Nana导演台项目");
@@ -87,6 +155,7 @@ const [bound, setBound] = useState<Map<string, string>>(new Map());
 const [busy, setBusy] = useState("");
 const [message, setMessage] = useState("");
 const stopRef = useRef(false);
+const [confirmGenerate, setConfirmGenerate] = useState(false);
 
 const refreshCanvases = useCallback(async () => {
 const res = await api.listCanvases({});
@@ -277,13 +346,22 @@ setBusy("");
 }
 
 async function agentRefine() {
+if (refineActive(refine)) return;
 if (!script.trim()) {
-setMessage("先粘贴剧本再交 Agent 精修。");
+setMessage("先粘贴剧本再交 Agent 精修（或点「填入样例剧本」试流程）。");
+setRefine({ ...REFINE_IDLE, phase: "failed", text: "先粘贴剧本再交 Agent 精修（或点「填入样例剧本」试流程）。" });
 return;
 }
-setBusy("交 Agent 中");
+// 点击当场给反馈：按钮立刻变「精修中…」并禁用，状态条同步显示，
+// 不等网络返回，杜绝「点了没反应」和重复触发。
+setRefine({ ...REFINE_IDLE, phase: "sending", text: "正在把剧本交给 Agent 精修…" });
 try {
 const id = await ensureCanvas();
+const canvasTitle = canvases.find((c) => c.id === id)?.title || title.trim() || "Nana导演台项目";
+let beforeNodes: number | null = null;
+try {
+beforeNodes = (await api.getCanvas({ canvasId: id })).nodes.length;
+} catch { /* 读不到节点数只影响完成摘要 */ }
 const res = await api.sendAgentMessage({
 canvasId: id,
 sessionId: null,
@@ -299,12 +377,50 @@ permission: "confirm-generate", studio: null, voice: "",
 attachments: [],
 references: [],
 });
-setMessage(res.spawned? "已交画布 Agent 精修，进度在画布 Agent 面板看。": `Agent 未启动：${res.error?? "未知原因"}`);
-} catch (e) {
-setMessage(`交 Agent 失败：${e instanceof Error? e.message: String(e)}`);
-} finally {
-setBusy("");
+if (res.spawned) {
+setRefine({
+phase: "running",
+text: "已交 Agent 精修，正在规划节点…进度会显示在这里，也可以去 Agent 面板看全过程。",
+canvasId: id, canvasTitle, sessionId: res.sessionId, runId: res.runId, beforeNodes,
+});
+} else if (res.queued) {
+setRefine({
+phase: "queued",
+text: `精修已排队（前面还有 ${res.queuePosition} 条任务），轮到它会自动执行，进度会显示在这里。`,
+canvasId: id, canvasTitle, sessionId: res.sessionId, runId: res.runId, beforeNodes,
+});
+} else {
+setRefine({
+phase: "failed",
+text: `Agent 没能启动：${res.error ?? "未知原因"}。再点一次「交 Agent 精修」重试。`,
+canvasId: id, canvasTitle, sessionId: res.sessionId, runId: res.runId, beforeNodes,
+});
 }
+} catch (e) {
+setRefine({
+...REFINE_IDLE, phase: "failed",
+text: `交 Agent 精修失败：${e instanceof Error? e.message: String(e)}`,
+});
+}
+}
+
+// 去 Agent 面板看：借 shell 既有的 history 状态切到目标画布并带上
+// 精修会话（原项目文件零改动）；若已在该画布内，再点既有的
+// 「打开 Agent 创作面板」按钮把面板打开（最新会话即精修会话）。
+function goAgentPanel() {
+const targetCanvasId = refine.canvasId || canvasId;
+if (!targetCanvasId) return;
+onClose();
+try {
+window.history.pushState(
+{ museCanvasScreen: { kind: "canvas", canvasId: targetCanvasId, title: refine.canvasTitle || title, agentSessionId: refine.sessionId || undefined } },
+"",
+);
+window.dispatchEvent(new PopStateEvent("popstate"));
+} catch { /* history 不可用时只关面板，画布入口仍在主页 */ }
+window.setTimeout(() => {
+document.querySelector<HTMLButtonElement>('button[aria-label="打开 Agent 创作面板"]')?.click();
+}, 400);
 }
 
 async function generateSerial() {
@@ -318,7 +434,12 @@ if (plan.issues.length > 0) {
 setMessage("校验未全过，已阻止生成。先修下方问题。");
 return;
 }
-if (!window.confirm(`将按顺序生成 ${plan.sequences.length} 条视频，会花生成额度。确认开始？`)) return;
+if (!confirmGenerate) {
+setConfirmGenerate(true);
+setMessage(`将按顺序生成 ${plan.sequences.length} 条视频，会花生成额度。再点一次「确认生成」开始，点别处不算。`);
+return;
+}
+setConfirmGenerate(false);
 stopRef.current = false;
 setBusy("串行生成中");
 try {
@@ -416,6 +537,33 @@ onClick={(e) => e.stopPropagation()}
 <p style={{ color: "#9aa7bd", fontSize: 13, lineHeight: 1.6}}>
 剧本拆镜六阶段：大纲/场景 → 资产 → 镜头 → 段落 → 提示词 → 审核。缺参考图不生成；没你确认不花额度。
 </p>
+{(refine.phase !== "idle" || busy || message) && (
+<div
+role="status"
+aria-live="polite"
+style={{
+position: "sticky", top: 8, zIndex: 5, marginTop: 10,
+borderRadius: 12, padding: "10px 12px", fontSize: 13, lineHeight: 1.7,
+background: refine.phase === "failed" ? "#3f1d1d" : refine.phase === "done" ? "#14532d" : "#1e1b4b",
+border: "1px solid rgba(255,255,255,.22)", color: "#fff",
+boxShadow: "0 10px 30px rgba(0,0,0,.45)",
+}}
+>
+{refine.phase !== "idle" && <div>{refineActive(refine) ? "⏳ " : ""}{refine.text}</div>}
+{busy && <div>⏳ {busy}…</div>}
+{message && message !== refine.text && <div>{message}</div>}
+{(refine.sessionId || refine.phase === "done" || refine.phase === "failed") && (
+<div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8}}>
+{refine.sessionId && (
+<button type="button" style={btnPrimary} onClick={goAgentPanel}>去 Agent 面板看</button>
+)}
+{(refine.phase === "done" || refine.phase === "failed") && (
+<button type="button" style={btnGhost} onClick={() => setRefine(REFINE_IDLE)}>知道了</button>
+)}
+</div>
+)}
+</div>
+)}
 <label style={labelStyle}>目标画布</label>
 <select value={canvasId} onChange={(e) => setCanvasId(e.target.value)} style={inputStyle}>
 <option value="">新建一张画布</option>
@@ -424,7 +572,7 @@ onClick={(e) => e.stopPropagation()}
 ))}
 </select>
 <label style={labelStyle}>项目名</label>
-<input value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} />
+<input {...FIELDS.createCanvas.title} value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} />
 <label style={labelStyle}>画幅</label>
 <select value={aspect} onChange={(e) => setAspect(e.target.value as Aspect)} style={inputStyle}>
 {(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"] as Aspect[]).map((a) => (
@@ -442,7 +590,14 @@ style={{...inputStyle, resize: "vertical", lineHeight: 1.6}}
 <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12}}>
 <button type="button" style={btnGhost} onClick={() => setScript(NANA_SAMPLE_SCRIPT)}>填入样例剧本</button>
 <button type="button" style={btnPrimary} onClick={doPlan}>本地拆镜规划</button>
-<button type="button" style={btnGhost} disabled={Boolean(busy)} onClick={() => void agentRefine()}>交 Agent 精修</button>
+<button
+type="button"
+style={{ ...btnGhost, opacity: refineActive(refine) ? 0.65 : 1 }}
+disabled={Boolean(busy) || refineActive(refine)}
+onClick={() => void agentRefine()}
+>
+{refineActive(refine) ? "精修中…（别重复点）" : "交 Agent 精修"}
+</button>
 </div>
 {plan && (
 <>
@@ -490,7 +645,7 @@ type="button" style={btnDanger}
 disabled={Boolean(busy) ||!run ||!gate?.pass || plan.issues.length > 0}
 onClick={() => void generateSerial()}
 >
-确认后串行生成
+{confirmGenerate ? "确认生成（花额度）" : "确认后串行生成"}
 </button>
 {busy === "串行生成中" && (
 <button type="button" style={btnGhost} onClick={() => { stopRef.current = true;}}>停止后续生成</button>
@@ -498,8 +653,6 @@ onClick={() => void generateSerial()}
 </div>
 </>
 )}
-{busy && <p style={{ color: "#fbbf24", fontSize: 13}}>{busy}…</p>}
-{message && <p style={{ color: "#a7f3d0", fontSize: 13, lineHeight: 1.7}}>{message}</p>}
 </div>
 </div>
 );
