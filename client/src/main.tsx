@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./shell";
+import { NanaDirectorLauncher } from "./nanaDirector";
 import { hardReopenCanvas } from "./reopen";
 import "./theme.css";
 
@@ -151,6 +152,7 @@ void waitForStylesheet().then(() => {
         <div className="hatch-space-root" data-hatch-space-root>
           <CanvasErrorBoundary>
             <App />
+            <NanaDirectorLauncher />
           </CanvasErrorBoundary>
         </div>
       </QueryClientProvider>
