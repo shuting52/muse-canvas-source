@@ -92,47 +92,36 @@
 
 ![待发布中心](docs/preview/publish-center.jpg)
 
-## 9. 支持 API Key 调用（卡密 + 积分后端）
+## 9. 支持 API Key 调用（各大厂商大模型）
 
-私有画布本体运行在 Muse 空间内，生成走空间服务端队列。**对外售卖/二次开发走独立的卡密+积分后端**（Cloudflare Worker + D1，部署于 `https://api.chengshuting.eu.cc`，卡密校验走 `https://license.chengshuting.eu.cc`），前端或自己的客户端用 **API Key（卡密）** 调用：
+画布内置 **API Key 设置中心**（首页顶栏「API Key」/ 画布「更多 → API Key」），支持市面上各大厂商 AI 大模型的 API，自己填 Key、选模型、用自有 API 生成：
 
-| 接口 | 方法 | 说明 |
+| 厂商预设 | 接口地址（预填，可改） | 类型 |
 |---|---|---|
-| `/api/pricing` | GET | 查询定价（图片 90 点/张；视频 720p 120 点/秒、1080p 180 点/秒；音频 5 点/句；文本 2 点/千字，1 点 = 1 分，暂定） |
-| `/api/login` | POST | `{key, machine}` 卡密登录 → 返回 token / 档位 / 到期 / 余额；首次登录按档位赠分（铂金 1 个月 30000 点、星耀 1 年 300000 点） |
-| `/api/balance` | GET | `Authorization: Bearer <token>` 查余额 + 积分流水 |
-| `/api/generate` | POST | `{type: image\|video\|audio\|text, prompt, image_url, duration, resolution, aspect_ratio, count}` 提交生成：扣分 → 提交生成 provider，失败自动退款 |
-| `/api/task/:id` | GET | 轮询生成任务状态，失败退款 |
-| `/api/admin/topup` | POST | `{password, key, points}` 管理员充值（密码只走安全输入，不进代码/聊天） |
+| OpenAI | `https://api.openai.com/v1` | 文本 / 图像 |
+| Claude（Anthropic） | `https://api.anthropic.com/v1` | 文本 |
+| Gemini（Google） | `https://generativelanguage.googleapis.com/v1beta/openai` | 文本 / 图像 |
+| DeepSeek | `https://api.deepseek.com/v1` | 文本 |
+| 通义千问（阿里云百炼） | `https://dashscope.aliyuncs.com/compatible-mode/v1` | 文本 / 图像 / 视频 |
+| 豆包（火山方舟） | `https://ark.cn-beijing.volces.com/api/v3` | 文本 / 图像 / 视频 |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 文本 / 图像 / 视频 |
+| Kimi（月之暗面） | `https://api.moonshot.cn/v1` | 文本 |
+| 即梦 / 可灵 | 需自备厂商或中转的 OpenAI 兼容地址（两家官方协议各异） | 图像 / 视频 |
+| 自定义 | 任意 OpenAI 兼容接口 | 任意 |
 
-调用示例：
+用法：选厂商 → 粘贴你在该厂商平台创建的 API Key → 选/填模型名 → 「测试连接」（真调厂商 `/models` 接口验证，成功后可从厂商模型列表里选）→ 「保存并启用」→ 面板内「用自有 API 生成」文本/图片，真走你的厂商余额出结果。
 
-```bash
-# 1) 卡密登录换 token
-curl -X POST https://api.chengshuting.eu.cc/api/login \
-  -H 'Content-Type: application/json' \
-  -d '{"key":"<你的卡密>","machine":"<设备标识>"}'
+安全与边界（说清）：
 
-# 2) 用 token 提交生成（图片）
-curl -X POST https://api.chengshuting.eu.cc/api/generate \
-  -H 'Content-Type: application/json' \
-  -H 'Authorization: Bearer <token>' \
-  -d '{"type":"image","prompt":"一只灰毛小兔子在森林草地上玩红球，3D动画","aspect_ratio":"16:9","count":1}'
+- **Key 只存你本机浏览器**（localStorage），服务端不落库、不记录；测试/生成时随请求转发一次到你选的厂商地址（浏览器直连多数厂商会被 CORS 拦，所以经服务端转发）。只允许 https 公网域名地址，内网/本机地址与跳转会被拦截。
+- 没填 Key 也能用画布自带生成；启用自有 Key 不会偷偷扣厂商余额，只有你点「用自有 API 生成」才调用。画布内 Agent 批量生成目前仍走画布自带通道。
+- Key 无效/余额不足/限流时，面板会原样显示厂商返回的错误，不假装成功。
 
-# 3) 轮询任务
-curl https://api.chengshuting.eu.cc/api/task/<task_id> \
-  -H 'Authorization: Bearer <token>'
-```
+### 附：对外售卖的卡密 + 积分后端
 
-**生成接口待接入自有 API**：后端生成走可插拔 provider 接口，当前未配置时 `POST /api/generate` 返回 503「生成接口待接入」，**不扣分、不假生成**。接入自己的生成 API 只需配置环境变量（不改扣分逻辑）：
+私有画布本体运行在 Muse 空间内。对外售卖/二次开发另有独立的卡密+积分后端（Cloudflare Worker + D1，`https://api.chengshuting.eu.cc`，卡密校验 `https://license.chengshuting.eu.cc`）：`GET /api/pricing` 查定价（图片 90 点/张；视频 720p 120 点/秒、1080p 180 点/秒；音频 5 点/句；文本 2 点/千字，1 点 = 1 分，暂定）；`POST /api/login` `{key, machine}` 卡密登录换 token（铂金 1 个月赠 30000 点、星耀 1 年赠 300000 点）；`GET /api/balance`（Bearer token）查余额流水；`POST /api/generate` 提交生成（扣分、失败自动退款）；`GET /api/task/:id` 轮询任务；`POST /api/admin/topup` 管理员充值。
 
-- `GENERATION_PROVIDER_BASE_URL`：自有 API 基地址，如 `https://api.example.com`
-- `GENERATION_PROVIDER_API_KEY`：自有 API 的 Key，走 secret 注入（如 `wrangler secret put GENERATION_PROVIDER_API_KEY`），不要写进代码或聊天
-- `GENERATION_IMAGE_MODEL` / `GENERATION_VIDEO_MODEL` / `GENERATION_AUDIO_MODEL` / `GENERATION_TEXT_MODEL`：各类型模型映射
-
-约定协议：后端以 `Authorization: Bearer <GENERATION_PROVIDER_API_KEY>` 调用 `POST {base}/generate`（body 含 `type/model/prompt/text/image_url/duration/resolution/aspect_ratio/count`），期望返回 `{task_id}`（异步）或 `{status:"done",result}`（同步完成）；再以 `GET {base}/tasks/{task_id}` 轮询 `{status:"running|done|failed",result,error}`。自有 API 协议不同时，在后端 `src/provider.js` 加适配器即可。明确不接 fal.ai。
-
-Windows exe 流程：先输卡密（走上述后端校验+积分），再登录自己的 Muse 账号，自动进入完整私有画布。
+该后端生成走可插拔 provider：未配置时 `/api/generate` 返回 503「生成接口待接入」，不扣分、不假生成。接入自有生成 API 只需配置 `GENERATION_PROVIDER_BASE_URL` / `GENERATION_PROVIDER_API_KEY`（secret 注入，不进代码/聊天）/ `GENERATION_{IMAGE,VIDEO,AUDIO,TEXT}_MODEL`；协议为 `POST {base}/generate`（Bearer 鉴权）→ `{task_id}` 或 `{status:"done",result}`，`GET {base}/tasks/{id}` 轮询。明确不接 fal.ai。Windows exe 流程：先输卡密校验积分，再登录自己的 Muse 账号，自动进入完整私有画布。
 
 ## 技术栈与目录
 
