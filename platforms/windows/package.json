@@ -1,0 +1,39 @@
+{
+  "author": "Muse大王",
+  "build": {
+    "appId": "top.muse.canvas.windows",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "portable": {
+      "artifactName": "MuseCanvasWindows.exe"
+    },
+    "productName": "Muse画布大王",
+    "win": {
+      "artifactName": "MuseCanvasWindows.exe",
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "portable"
+        }
+      ]
+    }
+  },
+  "description": "Muse画布大王 Windows 桌面版（先过卡密，再登录 Muse 用私有版画布）",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "MIT",
+  "main": "src/main.js",
+  "name": "muse-canvas-windows",
+  "scripts": {
+    "dist": "electron-builder --win portable --x64",
+    "start": "electron ."
+  },
+  "version": "0.7.2"
+}

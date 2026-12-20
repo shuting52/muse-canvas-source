@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Muse画布大王</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#0b0e14;color:#e8ecf4;font-family:"Microsoft YaHei","PingFang SC",sans-serif}
+button{font-family:inherit;cursor:pointer;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#e8ecf4;border-radius:10px;padding:7px 13px;font-size:13px}
+button:hover{background:rgba(255,255,255,.14)}
+button.primary{background:linear-gradient(135deg,#f472b6,#a855f7);border:none;color:#fff;font-weight:700}
+button.gold{background:linear-gradient(135deg,#d4af37,#b8860b);border:none;color:#1a1405;font-weight:700}
+button.pink{background:linear-gradient(135deg,#ec4899,#db2777);border:none;color:#fff;font-weight:700}
+input,textarea,select{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.15);color:#e8ecf4;border-radius:10px;padding:8px 11px;font-family:inherit;font-size:13px}
+.badge{background:#fff;color:#db2777;border-radius:99px;padding:0 7px;font-size:11px;font-weight:800;margin-left:5px}
+/* home */
+#home{height:100%;overflow:auto;padding:34px 44px;background:radial-gradient(900px 500px at 20% 0%,rgba(168,85,247,.18),transparent),radial-gradient(800px 500px at 90% 10%,rgba(56,189,248,.14),transparent),#0b0e14}
+#home h1{font-size:34px;margin:0}#home .sub{color:#94a3b8;margin:6px 0 24px}
+.homebar{display:flex;justify-content:space-between;align-items:center}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:18px;margin-top:22px}
+.card{background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);border-radius:18px;padding:18px;cursor:pointer}
+.card:hover{border-color:rgba(212,175,55,.6)}
+.card .thumb{height:130px;border-radius:12px;background:radial-gradient(circle at 30% 30%,rgba(244,114,182,.5),transparent 55%),radial-gradient(circle at 75% 70%,rgba(56,189,248,.5),transparent 55%),#141a29;display:flex;align-items:center;justify-content:center;font-size:34px;margin-bottom:12px}
+.card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;color:#94a3b8;font-size:12px}
+.card .ops{margin-top:12px;display:flex;gap:8px}
+/* canvas */
+#app{display:none;height:100%;flex-direction:column}
+#topbar{display:flex;align-items:center;gap:8px;padding:9px 12px;background:rgba(16,20,32,.92);border-bottom:1px solid rgba(255,255,255,.09);flex-wrap:wrap;z-index:30}
+#topbar .title{font-weight:800;font-size:15px;margin-right:4px}
+#topbar .sp{flex:1}
+#stage{flex:1;position:relative;overflow:hidden;background-image:radial-gradient(rgba(255,255,255,.13) 1.2px,transparent 1.2px);background-size:26px 26px;background-color:#0d1119;cursor:grab}
+#stage.panning{cursor:grabbing}
+#world{position:absolute;left:0;top:0;width:1px;height:1px;transform-origin:0 0}
+#edges{position:absolute;left:-5000px;top:-5000px;width:10000px;height:10000px;overflow:visible;pointer-events:none}
+.node{position:absolute;width:250px;background:rgba(22,28,44,.96);border:1.5px solid rgba(255,255,255,.16);border-radius:16px;padding:12px;box-shadow:0 12px 34px rgba(0,0,0,.45);user-select:none}
+.node.sel{border-color:#d4af37;box-shadow:0 0 0 2px rgba(212,175,55,.45),0 12px 34px rgba(0,0,0,.5)}
+.node.dim{opacity:.38}
+.node .hd{display:flex;align-items:center;gap:7px;margin-bottom:8px;cursor:move}
+.node .tag{font-size:11px;padding:2px 8px;border-radius:99px;color:#0b0e14;font-weight:800}
+.node .tt{font-weight:700;font-size:14px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.node .rv{font-size:11px;color:#fbbf24}.node .rv.ok{color:#34d399}.node .rv.no{color:#64748b;text-decoration:line-through}
+.node textarea{width:100%;min-height:64px;resize:vertical;font-size:12px;line-height:1.55}
+.node .media{height:150px;border-radius:11px;background:linear-gradient(135deg,#1e293b,#334155);display:flex;align-items:center;justify-content:center;font-size:40px;margin-bottom:8px;overflow:hidden}
+.node .media img,.node .media video{width:100%;height:100%;object-fit:cover}
+.node .port{position:absolute;right:-11px;top:50%;width:22px;height:22px;border-radius:50%;background:#d4af37;color:#1a1405;font-weight:900;display:flex;align-items:center;justify-content:center;cursor:crosshair;border:2px solid #0b0e14;z-index:5}
+.node .ft{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.node .ft button{padding:4px 9px;font-size:12px}
+#rail{position:absolute;left:12px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:7px;z-index:20;background:rgba(16,20,32,.9);padding:9px 7px;border-radius:16px;border:1px solid rgba(255,255,255,.1)}
+#rail button{width:44px;height:44px;font-size:17px;padding:0;border-radius:12px}
+#zoombar{position:absolute;right:14px;bottom:96px;z-index:20;display:flex;gap:6px;align-items:center;background:rgba(16,20,32,.92);padding:6px;border-radius:13px;border:1px solid rgba(255,255,255,.1)}
+#genbar{position:absolute;left:50%;transform:translateX(-50%);bottom:16px;width:min(880px,92%);z-index:25;background:rgba(18,23,38,.96);border:1px solid rgba(212,175,55,.35);border-radius:18px;padding:11px;display:flex;gap:9px;align-items:center;box-shadow:0 18px 44px rgba(0,0,0,.5)}
+#genbar textarea{flex:1;min-height:42px;resize:none}
+#genbar select{padding:8px 6px}
+#agent{position:absolute;right:0;top:0;bottom:0;width:380px;max-width:92vw;background:rgba(15,19,30,.98);border-left:1px solid rgba(255,255,255,.12);z-index:40;display:none;flex-direction:column}
+#agent.open{display:flex}
+#agent .ah{padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.09);display:flex;justify-content:space-between;align-items:center}
+#agent .skills{padding:10px 14px;display:flex;flex-wrap:wrap;gap:6px}
+#agent .skills button{font-size:12px;padding:5px 10px;border-radius:99px}
+#chat{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.msg{padding:10px 12px;border-radius:14px;font-size:13px;line-height:1.6;white-space:pre-wrap;max-width:92%}
+.msg.me{align-self:flex-end;background:linear-gradient(135deg,#7c3aed,#db2777);color:#fff}
+.msg.ai{align-self:flex-start;background:rgba(255,255,255,.07)}
+#agent .ai-in{padding:12px;border-top:1px solid rgba(255,255,255,.09);display:flex;gap:8px}
+#agent .ai-in textarea{flex:1;min-height:44px;resize:none}
+.modal{position:fixed;inset:0;background:rgba(3,5,10,.66);z-index:60;display:none;align-items:center;justify-content:center}
+.modal.open{display:flex}
+.sheet{width:min(760px,94vw);max-height:88vh;overflow:auto;background:#151b2c;border:1px solid rgba(255,255,255,.14);border-radius:20px;padding:20px}
+.sheet h2{margin:0 0 4px;font-size:20px}.sheet .hint{color:#94a3b8;font-size:12px;margin-bottom:14px;line-height:1.6}
+.row{display:flex;align-items:center;gap:10px;padding:10px;border:1px solid rgba(255,255,255,.1);border-radius:13px;margin-bottom:8px;background:rgba(255,255,255,.03)}
+.row .grow{flex:1}.row small{color:#94a3b8}
+.plats{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}
+.plats button.on{background:linear-gradient(135deg,#ec4899,#a855f7);border:none;color:#fff;font-weight:700}
+.plats button:disabled{opacity:.38;cursor:not-allowed}
+#menu{position:fixed;z-index:80;background:#1a2136;border:1px solid rgba(255,255,255,.16);border-radius:13px;padding:6px;display:none;min-width:190px;box-shadow:0 18px 40px rgba(0,0,0,.55)}
+#menu button{display:block;width:100%;text-align:left;border:none;background:none;padding:8px 11px;border-radius:9px}
+#menu button:hover{background:rgba(255,255,255,.1)}
+#toast{position:fixed;left:50%;bottom:96px;transform:translateX(-50%);background:#1f2937;border:1px solid rgba(212,175,55,.5);color:#fff;padding:11px 18px;border-radius:13px;z-index:90;display:none;font-size:13px;max-width:90vw;text-align:center;line-height:1.6}
+.empty{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);text-align:center;color:#94a3b8;z-index:5}
+.empty .big{font-size:44px;margin-bottom:8px}
+.slots{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px}.slots span{font-size:11px;background:rgba(251,146,60,.16);border:1px solid rgba(251,146,60,.45);padding:2px 8px;border-radius:99px}
+.slots.over span:nth-child(2){background:rgba(239,68,68,.25);border-color:#ef4444;color:#fecaca}
+.slotwarn{font-size:11px;color:#fca5a5;margin-bottom:6px}.params{font-size:11px;color:#94a3b8;margin-bottom:8px}
+.refbadge{font-size:11px;color:#c4b5fd;background:rgba(168,85,247,.18);border:1px solid rgba(168,85,247,.5);border-radius:8px;padding:4px 8px;margin-bottom:8px}
+#agentModes button.on{background:linear-gradient(135deg,#ec4899,#a855f7);border:none;color:#fff;font-weight:700}
+#assets{position:fixed;left:0;top:0;bottom:0;width:340px;max-width:92vw;background:rgba(15,19,30,.98);border-right:1px solid rgba(255,255,255,.12);z-index:40;display:none;flex-direction:column}
+#assets.open{display:flex}#assets .ah{padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.09);display:flex;justify-content:space-between;align-items:center}
+#assetList{flex:1;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:9px}
+.asset{display:flex;align-items:center;gap:9px;padding:9px;border:1px solid rgba(255,255,255,.1);border-radius:13px;background:rgba(255,255,255,.03);font-size:13px}
+.asset .grow{flex:1;min-width:0}.asset small{color:#94a3b8}
+.athumb{width:52px;height:52px;border-radius:9px;background:linear-gradient(135deg,#1e293b,#334155);display:flex;align-items:center;justify-content:center;font-size:22px;overflow:hidden;flex:none}
+.athumb img{width:100%;height:100%;object-fit:cover}
+</style></head>
+<body>
+<div id="home">
+  <div class="homebar">
+    <div><h1>👑 Muse画布大王</h1><div class="sub">Windows 桌面版 · 无限画布 / 短剧工作室 / Agent / 待发布</div></div>
+    <div style="display:flex;gap:10px">
+      <span class="authBox"></span><button class="pink" id="homePublish" style="padding:12px 20px;font-size:15px">待发布<span class="badge" id="homePubBadge">0</span></button>
+      <button class="gold" id="newCanvas" style="padding:12px 20px;font-size:15px">+ 新建画布</button>
+    </div>
+  </div>
+  <div class="cards" id="cards"></div>
+  <p style="color:#64748b;font-size:12px;margin-top:26px;line-height:1.7">说明：桌面版数据保存在本机。已接卡密积分后端（api.chengshuting.eu.cc）——顶部卡密登录后显示档位与积分，「立即生成」走后端扣分，生成接口待接入时如实提示不扣分，不会假生成；待发布只做队列与文案，不会假发布。真生成请用 Muse 里的私有画布。</p>
+</div>
+
+<div id="app">
+  <div id="topbar">
+    <button id="backHome">← 返回主页</button>
+    <span class="title" id="cvTitle"></span>
+    <button id="btnStudio">🎬 短剧工作室</button>
+    <button id="btnAgent" class="primary">Agent</button>
+    <button id="btnAssets">🗂 资产库</button>
+    <button id="btnPublish" class="pink">待发布<span class="badge" id="pubBadge">0</span></button>
+    <span class="sp"></span>
+    <button id="btnOrganize">一键整理</button>
+    <button id="btnUndoOrg" style="display:none">撤销整理</button>
+    <button id="btnLines">连线 开</button>
+    <button id="btnQuota">积分/定价</button><span class="authBox"></span>
+    <button id="btnAll">全部</button>
+    <button id="btnPending">待确认<span class="badge" id="pendBadge">0</span></button>
+    <button id="btnConfirmed">已确认<span class="badge" id="confBadge">0</span></button>
+  </div>
+  <div id="stage">
+    <div id="world"><svg id="edges"></svg><div id="nodes"></div></div>
+    <div class="empty" id="emptyTip" style="display:none"><div class="big">🎨</div>空白画布<br><small>双击空白新建节点 · 右键添加 · 拖文件进来 · 点 Agent 一句话建工作流</small></div>
+    <div id="rail"></div>
+    <div id="zoombar"><button id="zoomOut">−</button><span id="zoomPct" style="font-size:12px;min-width:44px;text-align:center">100%</span><button id="zoomIn">+</button><button id="zoomFit">适应</button></div>
+    <div id="genbar">
+      <select id="genKind"><option>图片</option><option>视频</option><option>音频</option><option>文本</option></select>
+      <textarea id="genPrompt" placeholder="描述你想生成的内容…（选中节点时提示词存入该节点）"></textarea>
+      <select id="genModel" title="模型（选哪个即默认并记住）"><option>Muse Video</option><option>Muse Image</option><option>Muse Audio</option></select>
+      <select id="genAspect"><option>9:16</option><option>16:9</option><option>1:1</option><option>3:4</option></select>
+      <select id="genRes" title="分辨率"><option selected>720P</option><option>1080P</option></select>
+      <select id="genDur" title="时长"><option>5s</option><option selected>10s</option><option>15s</option></select>
+      <button class="gold" id="btnGen" style="padding:12px 18px">立即生成</button>
+    </div>
+    <div id="agent">
+      <div class="ah"><b>🤖 Agent 创作</b><button id="agentClose">✕</button></div>
+      <div class="skills" id="agentModes"><button data-mode="fullauto">全自动</button><button data-mode="auto">自动</button><button data-mode="confirm">确认</button><span style="font-size:11px;color:#94a3b8;align-self:center">按 a 键唤出全自动</span></div>
+      <div class="skills" id="skills"></div>
+      <div id="chat"></div>
+      <div class="ai-in">
+        <textarea id="agentInput" placeholder="一句话下令，如：做一条60秒重生短剧…"></textarea>
+        <button class="primary" id="agentSend">发送</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="assets"><div class="ah"><b>🗂 资产库</b><button id="assetsClose">✕</button></div>
+<div style="padding:10px 14px"><input id="assetSearch" placeholder="搜索资产…" style="width:100%"></div>
+<div id="assetList"></div></div>
+<div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
+<div id="menu"></div>
+<div id="toast"></div>
+<input type="file" id="filePick" accept="image/*,video/*,audio/*" style="display:none">
+<script src="app.js"></script>
+</body></html>

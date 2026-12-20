@@ -1,4 +1,4 @@
-# Muse画布大王（私有画布原代码）
+# Muse画布大王（公开源码 · 安卓 / Windows / 网页三端）
 
 无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，**2026-12-20 同步空间当前最新源码**：创作台首页（打字机标语「淑婷画布」只要你有想法，我都能帮你搞定）、Skill 中心 **218 个技能**（全带预览图）、电商大师 / 短剧大师、艺术字助手（锁头图批量）、英语启蒙动画（默认 3D 萌宠森林故事）、电商工坊、工具箱、短剧工作室、Agent 全自动、待发布中心。此后画布每次更新同步本仓库。
 
@@ -8,6 +8,17 @@
 
 ---
 
+## 三端入口（安卓 / Windows / 网页）
+
+| 端 | 下载 / 打开 | 当前版本 | 说明 |
+|---|---|---|---|
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.1.0/muse-canvas.apk) | v0.1.0 | 原生画布形态版：节点、连线、本地保存；生成未接入，不假生成。源码 [`platforms/android/`](platforms/android/)，独立仓库 [https://github.com/shuting52/muse-canvas-android](https://github.com/shuting52/muse-canvas-android) |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.7.2/MuseCanvasWindows.exe) | v0.7.2 | 便携版免安装：先过卡密，再登录自己的 Muse 账号进私有画布真生成；另有本地画布页签。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 [https://github.com/shuting52/muse-canvas-windows](https://github.com/shuting52/muse-canvas-windows) |
+| 🌐 网页版 | [公开体验版](https://muse.ai/s/libtvshi-wu-xian-hua-bu-gong-kai-ban-lxr75xhxnxfxexuvxb/bHWreMPeRSXSTwNwsJ2nELylxtP0QmYHtSMCip_Jb5M) · 登录 [Muse](https://muse.ai) 打开自己的「Muse画布大王」空间 | 随空间更新 | 私有画布真生成在 Muse 空间里（本仓库即其源码）；公开体验版为本地形态，生成待接入。说明 [`platforms/web/`](platforms/web/) |
+
+三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
+
+---
 ## 使用方法（最快上手）
 
 1. **打开空间先到创作台首页**：顶部打字机标语下是大输入框——「一句话，做成一条视频」。在输入框写一句话想法（可上传参考图/视频/音频、点「技能」选技能、选配音音色与画幅 9:16 / 16:9 / 1:1、点麦克风语音输入），点「发送」即全自动建画布、生成画面、配音、合成成片再出封面。
