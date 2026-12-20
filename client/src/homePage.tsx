@@ -556,6 +556,68 @@ type PlazaCard =
   | { kind: "mine"; canvas: CanvasSummary }
   | { kind: "example"; example: PlazaExample };
 
+/* 顶部打字机标语（2026-12-20 用户指定位置：顶栏与大标题之间
+   居中）：逐字打出 → 停留 → 逐字删掉 → 再打，不间断循环，
+   光标常闪。不可见全文占位，起始位置固定不跳动。 */
+const SLOGAN = "「淑婷画布」只要你有想法，我都能帮你搞定。";
+const SLOGAN_BRAND_LEN = "「淑婷画布」".length;
+
+function TypewriterSlogan() {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    let timer = 0;
+    let i = 0;
+    let deleting = false;
+    const tick = () => {
+      if (cancelled) return;
+      if (!deleting) {
+        i += 1;
+        setCount(i);
+        if (i >= SLOGAN.length) {
+          deleting = true;
+          timer = window.setTimeout(tick, 2400);
+          return;
+        }
+        timer = window.setTimeout(tick, 115);
+      } else {
+        i -= 1;
+        setCount(i);
+        if (i <= 0) {
+          deleting = false;
+          timer = window.setTimeout(tick, 550);
+          return;
+        }
+        timer = window.setTimeout(tick, 42);
+      }
+    };
+    timer = window.setTimeout(tick, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+  const typed = SLOGAN.slice(0, count);
+  return (
+    <p
+      aria-label={SLOGAN}
+      className="mt-8 flex h-9 items-center justify-center text-center text-[clamp(12px,3.9vw,26px)] font-bold leading-none tracking-wide text-[#2b2118] sm:mt-10 sm:h-11"
+    >
+      <span aria-hidden="true" className="relative inline-block whitespace-nowrap">
+        <span className="invisible">
+          {SLOGAN}
+          <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
+        </span>
+        <span className="absolute left-0 top-0">
+          <span className="text-[#e86a17]">{typed.slice(0, SLOGAN_BRAND_LEN)}</span>
+          {typed.slice(SLOGAN_BRAND_LEN)}
+          <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#e86a17] align-[-0.14em]" />
+        </span>
+      </span>
+    </p>
+  );
+}
+
 export function HomePage({
   onOpenCanvas,
 }: {
@@ -1306,8 +1368,11 @@ export function HomePage({
           </button>
         </header>
 
+        {/* 打字机标语：顶栏下方居中，不间断循环 */}
+        <TypewriterSlogan />
+
         {/* 大标题 + 大输入框 */}
-        <section className="mx-auto mt-10 max-w-3xl text-center sm:mt-14" aria-label="创作台输入">
+        <section className="mx-auto mt-4 max-w-3xl text-center sm:mt-6" aria-label="创作台输入">
           <h1 className="text-[34px] font-extrabold leading-tight tracking-tight sm:text-[46px]">
             一句话，做成一条视频
           </h1>
