@@ -2,7 +2,7 @@
 // 64 张主题封面由 media.image_gen 生成 4 张 4x4 图集后裁切，
 // 字节自有（client/src/assets/skills/*.jpg，480px）。按技能名/说明
 // 关键词优先匹配贴合主题的封面，无关键词时按分类池确定性选取，
-// 同分类不同技能封面不全相同。217 个内置技能全覆盖，自定义技能
+// 同分类不同技能封面不全相同。218 个内置技能全覆盖，自定义技能
 // 走同一函数（按名称/说明匹配，兜底导演工作台）。
 import aerial from "./assets/skills/aerial.jpg";
 import anime from "./assets/skills/anime.jpg";
@@ -25,6 +25,7 @@ import director from "./assets/skills/director.jpg";
 import dramaancient from "./assets/skills/dramaancient.jpg";
 import dramacity from "./assets/skills/dramacity.jpg";
 import earbuds from "./assets/skills/earbuds.jpg";
+import englishKids from "./assets/skills/english-kids.jpg";
 import emoji from "./assets/skills/emoji.jpg";
 import factory from "./assets/skills/factory.jpg";
 import fashion from "./assets/skills/fashion.jpg";
@@ -91,6 +92,7 @@ const COVERS = {
   dramaancient,
   dramacity,
   earbuds,
+  englishKids,
   emoji,
   factory,
   fashion,
@@ -140,6 +142,7 @@ export type SkillCoverKey = keyof typeof COVERS;
 
 // 关键词规则：顺序即优先级，先命中先用。匹配「名称 + 说明」。
 const KEYWORD_RULES: Array<[RegExp, SkillCoverKey]> = [
+  [/英语启蒙|英语动画|单词卡|跟读/, "englishKids"],
   [/舞蹈|热舞|编舞/, "dance"],
   [/K歌|MV|音乐|歌曲/, "mvstage"],
   [/猫|动物/, "cat"],
@@ -233,6 +236,7 @@ const CATEGORY_POOLS: Record<string, SkillCoverKey[]> = {
   "视频创作": ["filmset", "travel", "cat", "martial", "aerial", "mvstage"],
   "人像封面": ["portrait", "fashion"],
   "工具箱": ["director", "canvasnodes"],
+  "英语启蒙": ["englishKids", "storybook"],
 };
 
 const NAME_OVERRIDES: Record<string, SkillCoverKey> = {
@@ -241,6 +245,7 @@ const NAME_OVERRIDES: Record<string, SkillCoverKey> = {
   "脑洞造物局": "mecha",
   "舞蹈复刻": "dance",
   "热舞导演": "dance",
+  "英语启蒙动画": "englishKids",
 };
 
 function hashOf(text: string): number {

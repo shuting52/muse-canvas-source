@@ -1,6 +1,6 @@
 // Home page = 创作台 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态
 // 按用户要求重写广场): 大标题 + 大输入框（上传/技能/音色/画幅/语音/
-// 发送，发送直达 Agent 全自动建画布），下方 15 张精选技能横卡（缩略图
+// 发送，发送直达 Agent 全自动建画布），下方 16 张精选技能横卡（缩略图
 // +标题+简介+标签+输入/产出/耗时/规格），再下推荐案例/我的作品双
 // 页签视频卡（做同款/查看制作）。保留：我的作品（打开/重命名/删除）、
 // 待发布、新建空白画布、推荐案例同款建链与制作详情。浏览数是本机
@@ -42,6 +42,7 @@ import coverBrandPerfume from "./assets/plaza/brand-perfume.jpg";
 import coverCafeVlog from "./assets/plaza/cafe-vlog.jpg";
 import coverCatKitchen from "./assets/plaza/cat-kitchen.jpg";
 import coverDanceStage from "./assets/plaza/dance-stage.jpg";
+import coverEnglishKids from "./assets/skills/english-kids.jpg";
 import coverFactory1980 from "./assets/plaza/factory-1980.jpg";
 import coverHeadphones from "./assets/plaza/headphones.jpg";
 import coverHistoryScholar from "./assets/plaza/history-scholar.jpg";
@@ -293,7 +294,7 @@ const PLAZA_EXAMPLES: PlazaExample[] = [
 ];
 
 // 精选技能横卡 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态重写
-// 广场为创作台): 15 张精选技能，缩略图+标题+简介+标签+输入/产出/
+// 广场为创作台): 16 张精选技能，缩略图+标题+简介+标签+输入/产出/
 // 耗时/规格，点卡把技能装进上方大输入框，发送直达 Agent 全自动
 // 建画布。技能本体在 skillCenter.tsx CORE_SKILLS + 服务端
 // SKILL_GUIDES，这里只放首页展示与示例句。
@@ -312,6 +313,19 @@ type FeaturedSkill = {
 };
 
 const FEATURED_SKILLS: FeaturedSkill[] = [
+  {
+    name: "英语启蒙动画",
+    desc: "3–6岁跟读动画/单词卡视频/成语寓言英语，三模式全自动成片",
+    tags: ["英语启蒙", "儿童动画"],
+    input: "主题/句型/单词/成语",
+    output: "启蒙动画成片+单词卡+封面",
+    duration: "跟读2–3分钟",
+    spec: "9:16 · 英音跟读",
+    cover: coverEnglishKids,
+    coverAlt: "英语启蒙动画技能封面：狐狸老师带兔子熊猫学生学ABC",
+    example: "用英语启蒙动画做一条3–6岁跟读：主题颜色，句型 What color is it? It is red.，2D扁平画风，儿歌律动音乐，带单词卡和答题互动。",
+    placeholder: "写主题、句型、单词列表或成语，英语启蒙动画全自动出片…",
+  },
   {
     name: "口播包装",
     desc: "一段稿子变口播视频：大字标题、关键词贴纸、配音一条龙",
