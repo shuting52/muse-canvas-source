@@ -1,4 +1,4 @@
-// Muse画布大王 · 安卓原生版（v0.5.0 起）
+// Muse无限画布 · 安卓原生版（v0.5.0 起）
 //
 // 打开即进原生创作台，不再登录 Muse 账号、不再跳转空间：
 // 创作台首页 / Skill 中心（218 个内置技能）/ 无限画布节点 /
@@ -491,7 +491,7 @@ class MainActivity : Activity() {
     // ---------- 创作台首页 ----------
     private fun buildHomeScreen(): View {
         val box = vbox(18)
-        box.addView(tv("👑 Muse画布大王", 24f, cText, bold = true))
+        box.addView(tv("👑 Muse无限画布", 24f, cText, bold = true))
         box.addView(gap(4))
         box.addView(tv("原生版 · 打开直接创作，不用进空间。填好厂商 API Key 或卡密就能真生成。", 13f, cDim))
         box.addView(gap(16))
@@ -2186,7 +2186,7 @@ class MainActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("需要允许安装")
                 .setMessage(
-                    "新版已下载好。点「去开启」后，在系统设置里允许「Muse画布大王」" +
+                    "新版已下载好。点「去开启」后，在系统设置里允许「Muse无限画布」" +
                         "安装未知应用，返回本应用会自动继续安装。"
                 )
                 .setPositiveButton("去开启") { _, _ ->
