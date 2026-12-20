@@ -6,7 +6,7 @@
 // 待发布、新建空白画布、推荐案例同款建链与制作详情。浏览数是本机
 // 打开次数，本地存储从 0 开始，不编造作者与播放量。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import { fileToBase64 } from "@hatch/space-sdk/client";
 import type { Actions } from "../../server/src/actions";
@@ -36,7 +36,7 @@ IconWand,
 IconX,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
-import { ApiKeysPanel } from "./apiKeys";
+const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
 import coverBrandPerfume from "./assets/plaza/brand-perfume.jpg";
@@ -2215,7 +2215,7 @@ export function HomePage({
           </div>
         </div>
       )}
-      {apiKeysOpen && <ApiKeysPanel onClose={() => setApiKeysOpen(false)} />}
+      {apiKeysOpen && (<Suspense fallback={null}><ApiKeysPanel onClose={() => setApiKeysOpen(false)} /></Suspense>)}
     </div>
   );
 }

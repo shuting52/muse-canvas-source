@@ -13,6 +13,8 @@
 // status and merges results in place — no copy-to-chat step.
 
 import {
+Suspense,
+lazy,
 useCallback,
 useEffect,
 useMemo,
@@ -71,7 +73,7 @@ SUPPORTED_PLATFORM_IDS,
 platformName,
 type PublishItem,
 } from "./publishCenter";
-import { ApiKeysPanel } from "./apiKeys";
+const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import { hardReopenCanvas } from "./reopen";
 import { TIER_LABEL, TIER_LAYOUT, tierForWidth } from "./adaptive";
 import {
@@ -13707,7 +13709,7 @@ export function CanvasWorkspace({
         </div>
       )}
 
-      {apiKeysOpen && <ApiKeysPanel onClose={() => setApiKeysOpen(false)} />}
+      {apiKeysOpen && (<Suspense fallback={null}><ApiKeysPanel onClose={() => setApiKeysOpen(false)} /></Suspense>)}
       {powerToolsKind && (
         <PowerToolsPanel
           kind={powerToolsKind}
