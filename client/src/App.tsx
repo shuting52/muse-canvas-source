@@ -11825,7 +11825,7 @@ export function CanvasWorkspace({
                 // this IS the empty state).
                 if (nodes.length > 0 && e.target === e.currentTarget) setStartCardsOpen(false);
               }}>
-              <div className="w-full max-w-5xl">
+              <div className="w-full max-w-2xl">
                 <div className="relative text-center">
                   <p className="text-[15px] text-[#c9c9d1]">
                     双击画布
@@ -11842,12 +11842,14 @@ export function CanvasWorkspace({
                     </button>
                   )}
                 </div>
-                <div className="mt-10 grid grid-cols-2 gap-3 lg:grid-cols-5">
+                {/* 开始入口统一小卡管理：一个面板内小尺寸网格，
+                    图标+标题+一行说明，不占大片画布 */}
+                <div className="glass-soft mx-auto mt-6 grid max-w-xl grid-cols-2 gap-1.5 rounded-[24px] border border-white/10 p-2 sm:grid-cols-3">
                   {[
                     {
                       label: "从素材开始",
-                      desc: "上传本地素材，开启创作",
-                      icon: <IconFolder size={26} />,
+                      desc: "上传本地素材",
+                      icon: <IconFolder size={18} />,
                       color: "#38bdf8",
                       action: () => {
                         uploadTargetRef.current = null;
@@ -11856,8 +11858,8 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "从模板开始",
-                      desc: "挑选心仪的模板，自由编辑",
-                      icon: <IconTemplate size={26} />,
+                      desc: "挑模板自由编辑",
+                      icon: <IconTemplate size={18} />,
                       color: "#a78bfa",
                       action: () => {
                         setStartCardsOpen(false);
@@ -11866,15 +11868,15 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "从角色开始",
-                      desc: "设计角色形象，展开创作",
-                      icon: <IconCharacter size={26} />,
+                      desc: "设计角色形象",
+                      icon: <IconCharacter size={18} />,
                       color: "#fb7185",
                       action: startFromCharacter,
                     },
                     {
                       label: "从灵感开始",
-                      desc: "灵感库分类流程卡，一键套用",
-                      icon: <IconBulb size={26} />,
+                      desc: "流程卡一键套用",
+                      icon: <IconBulb size={18} />,
                       color: "#22d3ee",
                       action: () => {
                         setStartCardsOpen(false);
@@ -11883,8 +11885,8 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "电商大师",
-                      desc: "套图9张构成·主图视频·主图优化·详情图·白底图，案例一键同款",
-                      icon: <IconCart size={26} />,
+                      desc: "套图9张·主图视频·优化",
+                      icon: <IconCart size={18} />,
                       color: "#fcd34d",
                       action: () => {
                         setStartCardsOpen(false);
@@ -11893,8 +11895,8 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "短剧大师",
-                      desc: "上传剧本/生成剧本/短剧出海，28风格，5–30集先成第1集、其余建结构续跑",
-                      icon: <IconClapper size={26} />,
+                      desc: "剧本/出海·28风格·5–30集",
+                      icon: <IconClapper size={18} />,
                       color: "#fda4af",
                       action: () => {
                         setStartCardsOpen(false);
@@ -11903,24 +11905,26 @@ export function CanvasWorkspace({
                     },
                     {
                       label: "从短剧开始",
-                      desc: "短剧工作室：大纲→三视图→分镜图→成片",
-                      icon: <IconClapper size={26} />,
+                      desc: "大纲→三视图→成片",
+                      icon: <IconClapper size={18} />,
                       color: "#fb7185",
                       action: openStudio,
                     },
                   ].map((card) => (
-                    <button key={card.label} type="button" aria-label={card.label} onClick={card.action}
+                    <button key={card.label} type="button" aria-label={card.label} title={`${card.label}：${card.desc}`} onClick={card.action}
                       onPointerDown={(e) => e.stopPropagation()}
-                      className={`glass-soft rounded-[28px] border border-white/10 p-5 text-left transition hover:brightness-125 active:scale-[0.99] ${card.label === "从短剧开始" ? "col-span-2 lg:col-span-1" : ""}`}>
-                      <span className="grid h-12 w-12 place-items-center rounded-2xl bg-white/5" style={{ color: card.color }}>
+                      className="flex min-h-14 items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left transition hover:bg-white/6 active:scale-[0.99]">
+                      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/5" style={{ color: card.color }}>
                         {card.icon}
                       </span>
-                      <span className="mt-4 block text-[15px] font-semibold">{card.label}</span>
-                      <span className="mt-1 block text-[13px] leading-relaxed text-[var(--dim)]">{card.desc}</span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[13px] font-semibold leading-tight">{card.label}</span>
+                        <span className="mt-0.5 block truncate text-[11px] leading-tight text-[var(--dim)]">{card.desc}</span>
+                      </span>
                     </button>
                   ))}
                 </div>
-                <p className="mt-6 text-center text-xs text-[var(--dim)]">
+                <p className="mt-4 text-center text-xs text-[var(--dim)]">
                   双击或长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 把文件拖进画布，或点右上角 Agent 直接说想法。
                 </p>
               </div>
