@@ -1,24 +1,14 @@
-// Home page = 作品广场 (2026-12-19, user asked for the works-plaza
-// effect from his reference screenshot): title + search, category
-// tabs （精选画布 / 我的 / 商业广告 / 专业影视 / 短剧漫剧 / 动漫游戏 /
-// 教育生活 / 工具箱 / 全部）, and a waterfall of work cards — cover,
-// title, local browse count, 查看制作. Only cards with a real cover
-// or a real canvas behind them stay (2026-12-19, user: coverless
-// text cards have no practical use — the toolbox/web-reference text
-// cards and their horizontal strip were removed). His real canvases
-// are the 我的/精选 works (cover = the canvas's own thumbnail,
-// clicking enters the canvas, 查看制作 shows its production summary
-// and enters it); 精选示例 cards are labelled as examples, carry a
-// real cover photo + step-by-step production process + node plan
-// (reused from the 灵感库 INSPIRATIONS where one exists), and
-// 用同款流程新建画布 creates a new canvas with that node chain
-// already built. No fake authors or view counts: browse counts are
-// this device's own opens, stored locally, starting at 0. 新建画布
-// still creates a truly blank canvas; rename/delete live on 我的
-// cards and in the detail sheet.
+// Home page = 创作台 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态
+// 按用户要求重写广场): 大标题 + 大输入框（上传/技能/音色/画幅/语音/
+// 发送，发送直达 Agent 全自动建画布），下方 9 张精选技能横卡（缩略图
+// +标题+简介+标签+输入/产出/耗时/规格），再下推荐案例/我的作品双
+// 页签视频卡（做同款/查看制作）。保留：我的作品（打开/重命名/删除）、
+// 待发布、新建空白画布、推荐案例同款建链与制作详情。浏览数是本机
+// 打开次数，本地存储从 0 开始，不编造作者与播放量。
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { fileToBase64 } from "@hatch/space-sdk/client";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { useDeviceTier } from "./adaptive";
@@ -28,17 +18,24 @@ type Inspiration,
 type InspirationPlanNode,
 } from "./creationFlow";
 import {
+IconArrowUp,
 IconCanvasTab,
 IconCheck,
 IconEye,
 IconFilm,
 IconLayers,
 IconPencil,
+IconPlay,
 IconPlus,
 IconSearch,
+IconSparkles,
 IconTrash,
+IconUpload,
+IconVolume,
+IconWand,
 IconX,
 } from "./icons";
+import { VoiceInputButton } from "./voiceInput";
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
 import coverBrandPerfume from "./assets/plaza/brand-perfume.jpg";
@@ -135,19 +132,13 @@ function formatUpdated(iso: string): string {
 
 /* ---------------- 精选示例 ---------------- */
 
-const PLAZA_TABS = [
-  "精选画布",
-  "我的",
-  "商业广告",
-  "专业影视",
-  "短剧漫剧",
-  "动漫游戏",
-  "教育生活",
-  "工具箱",
-  "全部",
-] as const;
-type PlazaTab = (typeof PLAZA_TABS)[number];
-type PlazaCategory = Exclude<PlazaTab, "精选画布" | "我的" | "全部">;
+type PlazaCategory =
+  | "商业广告"
+  | "专业影视"
+  | "短剧漫剧"
+  | "动漫游戏"
+  | "教育生活"
+  | "工具箱";
 
 type PlazaExample = {
   id: string;
@@ -301,37 +292,172 @@ const PLAZA_EXAMPLES: PlazaExample[] = [
   fromInspiration("daily-vlog", "教育生活", coverCafeVlog, "治愈日常示例封面：窗边咖啡与绿植"),
 ];
 
-// Waterfall rhythm: cover heights vary deterministically per card.
-const ASPECTS = [
-  "aspect-[16/10]",
-  "aspect-[4/5]",
-  "aspect-[16/11]",
-  "aspect-square",
-  "aspect-[3/4]",
-  "aspect-[16/9]",
-  "aspect-[5/4]",
+// 精选技能横卡 (2026-12-20, 参考 huasheng.cn 花生 AI 首页形态重写
+// 广场为创作台): 9 张精选技能，缩略图+标题+简介+标签+输入/产出/
+// 耗时/规格，点卡把技能装进上方大输入框，发送直达 Agent 全自动
+// 建画布。技能本体在 skillCenter.tsx CORE_SKILLS + 服务端
+// SKILL_GUIDES，这里只放首页展示与示例句。
+type FeaturedSkill = {
+  name: string;
+  desc: string;
+  tags: string[];
+  input: string;
+  output: string;
+  duration: string;
+  spec: string;
+  cover: string;
+  coverAlt: string;
+  example: string;
+  placeholder: string;
+};
+
+const FEATURED_SKILLS: FeaturedSkill[] = [
+  {
+    name: "口播包装",
+    desc: "一段稿子变口播视频：大字标题、关键词贴纸、配音一条龙",
+    tags: ["口播", "带货"],
+    input: "口播稿/一句话主题",
+    output: "口播成片+封面",
+    duration: "30–60秒",
+    spec: "9:16竖版",
+    cover: coverUgcSkincare,
+    coverAlt: "口播包装技能封面：主播手持护肤品口播",
+    example: "把这段话做成口播视频：每天喝够八杯水，皮肤真的会变好，坚持一周就能看出来。",
+    placeholder: "粘贴口播稿，或写一句话主题，口播包装帮你做成视频…",
+  },
+  {
+    name: "手绘知识动画",
+    desc: "白板手绘逐笔长出来，边画边讲一个知识点",
+    tags: ["手绘", "科普"],
+    input: "知识点/讲解稿",
+    output: "手绘动画+封面",
+    duration: "45–90秒",
+    spec: "9:16/16:9",
+    cover: coverSciencePlanets,
+    coverAlt: "手绘知识动画技能封面：行星轨道讲解画面",
+    example: "用手绘动画讲讲：为什么月亮看起来总跟着人走？",
+    placeholder: "写一个知识点，手绘动画边画边讲…",
+  },
+  {
+    name: "推演讲解",
+    desc: "假设→推演→结论，箭头图表一步步推给观众看",
+    tags: ["推演", "逻辑"],
+    input: "问题/事件/观点",
+    output: "推演讲解+封面",
+    duration: "60–120秒",
+    spec: "16:9/9:16",
+    cover: coverHistoryScholar,
+    coverAlt: "推演讲解技能封面：烛光下推演的历史人物",
+    example: "推演讲解：如果当年郑和下西洋没有停下来，会发生什么？",
+    placeholder: "抛一个问题或事件，推演讲解一步步推给你看…",
+  },
+  {
+    name: "资讯快报",
+    desc: "一条热点变快讯：标题条+要点字幕+快讯配音",
+    tags: ["资讯", "热点"],
+    input: "资讯原文/热点一句话",
+    output: "快报成片+封面",
+    duration: "20–45秒",
+    spec: "9:16竖版",
+    cover: coverPosterStage,
+    coverAlt: "资讯快报技能封面：彩色舞台快讯画面",
+    example: "把这条资讯做成快报：本地新地铁线下月开通，首班车提前到五点半。",
+    placeholder: "粘贴资讯原文或写一句热点，马上出快报…",
+  },
+  {
+    name: "定格动画",
+    desc: "黏土/纸片逐帧小剧场，手工感拉满的治愈短片",
+    tags: ["定格", "治愈"],
+    input: "小故事/产品图",
+    output: "定格动画+封面",
+    duration: "15–40秒",
+    spec: "9:16/1:1",
+    cover: coverCatKitchen,
+    coverAlt: "定格动画技能封面：系围裙的橘猫在厨房",
+    example: "做一条定格动画：小橘猫第一次自己煎鸡蛋，煎糊了还偷偷藏起来。",
+    placeholder: "写一个小故事，定格动画逐帧演出来…",
+  },
+  {
+    name: "知识口播",
+    desc: "讲解员口播+示意图穿插，知识号日更神器",
+    tags: ["知识", "日更"],
+    input: "知识点/讲解稿",
+    output: "知识口播+封面",
+    duration: "40–90秒",
+    spec: "9:16竖版",
+    cover: coverCafeVlog,
+    coverAlt: "知识口播技能封面：窗边咖啡讲解氛围",
+    example: "讲一个职场知识：为什么开会越开越长？三招把会议砍到十五分钟。",
+    placeholder: "写一个知识点，讲解员口播+示意图讲明白…",
+  },
+  {
+    name: "短剧工作室",
+    desc: "一句话成剧：三视图锁脸→分镜图→镜头→配音成片",
+    tags: ["短剧", "锁脸"],
+    input: "一句话/剧本/小说",
+    output: "一集短剧+封面",
+    duration: "约60秒/集",
+    spec: "9:16竖版",
+    cover: coverFactory1980,
+    coverAlt: "短剧工作室技能封面：八十年代工厂女主角",
+    example: "做一集短剧：女主重生回1980年，退亲后重启倒闭的农机厂，第一集结尾留钩子。",
+    placeholder: "一句话想法、粘贴剧本或小说，短剧工作室全自动成集…",
+  },
+  {
+    name: "电商套图",
+    desc: "一张商品图出全套：白底图、主图5张、详情页",
+    tags: ["电商", "上架"],
+    input: "商品图+卖点（可纯文字）",
+    output: "套图+详情页",
+    duration: "5–8张图",
+    spec: "1:1/3:4",
+    cover: coverHeadphones,
+    coverAlt: "电商套图技能封面：橙色背景耳机商品图",
+    example: "为我的降噪耳机做电商套图：卖点是40小时续航、主动降噪、佩戴不夹头，主推抖音。",
+    placeholder: "写商品名和卖点（可上传商品图），出全套上架图…",
+  },
+  {
+    name: "舞蹈复刻",
+    desc: "参考舞蹈视频复刻动作节奏，锁脸锁服装出片",
+    tags: ["舞蹈", "复刻"],
+    input: "参考视频+角色图",
+    output: "舞蹈成片+封面",
+    duration: "10–30秒",
+    spec: "9:16竖版",
+    cover: coverDanceStage,
+    coverAlt: "舞蹈复刻技能封面：霓虹舞台上的舞者",
+    example: "复刻一条街舞短视频：霓虹舞台、快节奏卡点，角色服装全程锁定。",
+    placeholder: "上传参考舞蹈视频和角色图，说清风格节奏…",
+  },
+];
+
+const VOICE_PRESETS = [
+  "智能音色",
+  "沉稳男声",
+  "亲切女声",
+  "活力青年声",
+  "温柔旁白声",
+  "新闻主播声",
+  "故事童声",
 ] as const;
 
-function aspectFor(seed: string, index: number): string {
-  let hash = index * 7;
-  for (let i = 0; i < seed.length; i++) hash += seed.charCodeAt(i);
-  return ASPECTS[hash % ASPECTS.length] ?? ASPECTS[0];
-}
+const QUICK_PROMPTS = [
+  "做一条30秒口播：普通人怎么开始存钱",
+  "手绘讲讲黑洞是什么",
+  "一集古风短剧：她在园林等一个不会来的人",
+  "给我的水杯做电商套图，卖点是保温12小时",
+] as const;
 
 type PlazaCard =
   | { kind: "mine"; canvas: CanvasSummary }
   | { kind: "example"; example: PlazaExample };
-
-function cardKey(card: PlazaCard): string {
-  return card.kind === "mine" ? `mine-${card.canvas.id}` : card.example.id;
-}
 
 export function HomePage({
   onOpenCanvas,
 }: {
   onOpenCanvas: (
     canvas: CanvasSummary,
-    opts?: { openPublish?: boolean },
+    opts?: { openPublish?: boolean; agentSessionId?: string },
   ) => void;
 }) {
   // 自动适配： same phone/tablet/desktop tiers as the canvas.
@@ -353,18 +479,26 @@ export function HomePage({
   const [deleteError, setDeleteError] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
-  const [tab, setTab] = useState<PlazaTab>("精选画布");
-  // 京东灵境式双页签：短片（成片向）/ 画布模板（流程向）
-  const [mode, setMode] = useState<"short" | "template">("short");
-  const [directoryOpen, setDirectoryOpen] = useState(false);
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [locatedKey, setLocatedKey] = useState("");
+  const [worksTab, setWorksTab] = useState<"recommended" | "mine">(
+    "recommended",
+  );
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState("");
   const [views, setViews] = useState<Record<string, number>>(readViews);
   const [detail, setDetail] = useState<PlazaCard | null>(null);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [applyError, setApplyError] = useState("");
+  // 创作台输入框：想法 + 技能 + 音色 + 画幅 + 参考素材
+  const [prompt, setPrompt] = useState("");
+  const [skill, setSkill] = useState("");
+  const [voice, setVoice] = useState<string>("智能音色");
+  const [aspect, setAspect] = useState<"9:16" | "16:9" | "1:1">("9:16");
+  const [files, setFiles] = useState<File[]>([]);
+  const [menu, setMenu] = useState<"skill" | "voice" | null>(null);
+  const [sending, setSending] = useState(false);
+  const [composerError, setComposerError] = useState("");
+  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
 
   const bumpView = useCallback((key: string) => {
     setViews((current) => {
@@ -438,17 +572,13 @@ export function HomePage({
         target?.closest("input, textarea, select, [contenteditable]"),
       );
       if (e.key === "Escape") {
-        setShortcutsOpen(false);
-        setDirectoryOpen(false);
+        setMenu(null);
         return;
       }
       if (editing) return;
       if (e.key === "/") {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if (e.key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((v) => !v);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -539,7 +669,7 @@ export function HomePage({
   }, [deleteBusy, deleting]);
 
   const openMine = useCallback(
-    (canvas: CanvasSummary, opts?: { openPublish?: boolean }) => {
+    (canvas: CanvasSummary, opts?: { openPublish?: boolean; agentSessionId?: string }) => {
       bumpView(`mine-${canvas.id}`);
       setOpeningId(canvas.id);
       onOpenCanvas(canvas, opts);
@@ -659,92 +789,140 @@ export function HomePage({
   const publishPendingTotal =
     canvases?.reduce((sum, c) => sum + c.publishPendingCount, 0) ?? 0;
 
-  const allCards = useMemo<PlazaCard[]>(() => {
-    const mine = canvases ?? [];
+  const filteredMine = useMemo<CanvasSummary[]>(() => {
     const q = query.trim().toLowerCase();
-    const mineCards: PlazaCard[] = mine
-      .filter((c) => !q || c.title.toLowerCase().includes(q))
-      .map((canvas) => ({ kind: "mine", canvas }));
-    const exampleCards: PlazaCard[] = PLAZA_EXAMPLES.filter(
+    return (canvases ?? []).filter(
+      (c) => !q || c.title.toLowerCase().includes(q),
+    );
+  }, [canvases, query]);
+
+  const filteredExamples = useMemo<PlazaExample[]>(() => {
+    const q = query.trim().toLowerCase();
+    return PLAZA_EXAMPLES.filter(
       (e) =>
         !q ||
         e.title.toLowerCase().includes(q) ||
         e.desc.toLowerCase().includes(q) ||
-        e.category.includes(q) ||
-        "精选示例".includes(q),
-    ).map((example) => ({ kind: "example", example }));
-
-    if (tab === "我的") return mineCards;
-    if (tab === "全部") return [...mineCards, ...exampleCards];
-    if (tab !== "精选画布") {
-      const inCategory = exampleCards.filter(
-        (c) => c.kind === "example" && c.example.category === tab,
-      );
-      // Searching inside a category also surfaces matching own works.
-      return q ? [...mineCards, ...inCategory] : inCategory;
-    }
-    // 精选画布： his works with real content first, interleaved with
-    // examples so the waterfall reads like a plaza, not a file list.
-    const featuredMine = mineCards.filter(
-      (c) => c.kind === "mine" && c.canvas.nodeCount > 0,
+        e.category.includes(q),
     );
-    const out: PlazaCard[] = [];
-    let mi = 0;
-    let ei = 0;
-    while (mi < featuredMine.length || ei < exampleCards.length) {
-      const mineCard = featuredMine[mi];
-      if (mineCard) {
-        out.push(mineCard);
-        mi++;
-      }
-      for (let k = 0; k < 2 && ei < exampleCards.length; k++) {
-        const ex = exampleCards[ei];
-        if (ex) out.push(ex);
-        ei++;
-      }
+  }, [query]);
+
+  const featuredSkill = FEATURED_SKILLS.find((s) => s.name === skill);
+
+  const pickSkill = useCallback(
+    (item: FeaturedSkill) => {
+      setSkill(item.name);
+      setMenu(null);
+      setComposerError("");
+      setPrompt((cur) => (cur.trim() ? cur : item.example));
+      document
+        .getElementById("home-composer")
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      window.setTimeout(() => promptRef.current?.focus(), 350);
+    },
+    [],
+  );
+
+  const addFiles = useCallback((picked: File[]) => {
+    const media = picked.filter((f) => /^(image|video|audio)\//.test(f.type));
+    if (!media.length) {
+      setComposerError("只能上传图片、视频或音频作参考素材。");
+      return;
     }
-    return out;
-  }, [canvases, query, tab]);
-
-  const cards = useMemo<PlazaCard[]>(() => {
-    if (mode === "template")
-      return allCards.filter((c) => c.kind === "example");
-    return allCards.filter(
-      (c) =>
-        c.kind === "mine" ||
-        c.example.plan.some((n) => n.type === "video" || n.type === "compose"),
-    );
-  }, [allCards, mode]);
-
-  const locateCard = useCallback((card: PlazaCard) => {
-    const key = cardKey(card);
-    setLocatedKey(key);
-    setDirectoryOpen(false);
-    document
-      .getElementById(`plaza-card-${key}`)
-      ?.scrollIntoView({ behavior: "smooth", block: "center" });
-    window.setTimeout(() => setLocatedKey(""), 2400);
+    const tooBig = media.find((f) => f.size > 18 * 1024 * 1024);
+    if (tooBig) {
+      setComposerError(`「${tooBig.name}」超过 18MB，换个小一点的文件。`);
+      return;
+    }
+    setComposerError("");
+    setFiles((list) => [...list, ...media].slice(0, 8));
   }, []);
+
+  // 创作台发送：新建画布 → 上传参考素材 → sendAgentMessage 全自动
+  // → 进画布并打开 Agent 面板看它建节点生成。输入不丢：失败留在
+  // 首页报错，画布已建好也会出现在「我的作品」里。
+  const sendComposer = useCallback(async () => {
+    const text = prompt.trim();
+    if (sending) return;
+    if (!text && !files.length) {
+      setComposerError("先写一句话想法，或点一张精选技能卡，再发送。");
+      promptRef.current?.focus();
+      return;
+    }
+    setSending(true);
+    setComposerError("");
+    try {
+      const title =
+        (text.replace(/\s+/g, " ").slice(0, 24) || skill || "新创作").trim() ||
+        "新创作";
+      const created = await api.createCanvas({ title });
+      const attachments: Array<{
+        name: string;
+        type: string;
+        url: string;
+        nodeId: null;
+      }> = [];
+      for (const file of files) {
+        const { dataBase64, mimeType } = await fileToBase64(file);
+        const res = await api.uploadMedia({
+          dataBase64,
+          mimeType,
+          filename: file.name,
+        });
+        attachments.push({
+          name: file.name,
+          type: mimeType,
+          url: res.url,
+          nodeId: null,
+        });
+      }
+      const content = skill
+        ? `/${skill} ${text || featuredSkill?.example || "按这个技能开始创作"}`
+        : text || "根据我上传的参考素材开始创作，先盘点素材再规划成片。";
+      const res = await api.sendAgentMessage({
+        canvasId: created.canvas.id,
+        sessionId: null,
+        content,
+        skillName: skill,
+        skillTemplate: "",
+        settings: {
+          mode: "fullauto",
+          mediaKind: "video",
+          aspect,
+          voice: voice === "智能音色" ? "" : voice,
+        },
+        attachments,
+        references: [],
+      });
+      onOpenCanvas(created.canvas, { agentSessionId: res.sessionId });
+    } catch (e) {
+      setComposerError(
+        e instanceof Error
+          ? `发送失败：${e.message}。输入还在，检查网络再点发送。`
+          : "发送失败，输入还在，再点一次发送。",
+      );
+      setSending(false);
+    }
+  }, [aspect, featuredSkill, files, onOpenCanvas, prompt, sending, skill, voice]);
 
   const detailCanvas =
     detail?.kind === "mine"
       ? (canvases?.find((c) => c.id === detail.canvas.id) ?? detail.canvas)
       : null;
 
-  const renderMineCard = (canvas: CanvasSummary, index: number) => (
+  const renderMineCard = (canvas: CanvasSummary) => (
     <article
       key={canvas.id}
-      id={`plaza-card-mine-${canvas.id}`}
-      className={`mb-5 scroll-mt-24 break-inside-avoid rounded-2xl ${locatedKey === `mine-${canvas.id}` ? "ring-2 ring-cyan-300" : ""}`}
+      className="overflow-hidden rounded-3xl bg-white shadow-[0_2px_16px_rgba(80,55,20,0.08)] ring-1 ring-black/[0.04]"
       aria-label={`我的作品：${canvas.title}`}
     >
       <button
         type="button"
         aria-label={`打开画布：${canvas.title}，${canvas.nodeCount} 个节点`}
         onClick={() => openMine(canvas)}
-        className="group relative block w-full overflow-hidden rounded-2xl bg-[#14161c] text-left ring-1 ring-white/5 transition hover:ring-white/20"
+        className="group relative block w-full text-left"
       >
-        <span className={`relative block w-full ${aspectFor(canvas.id, index)}`}>
+        <span className="relative block aspect-video w-full overflow-hidden bg-[#efe7d8]">
           {canvas.thumbnailUrl ? (
             <img
               src={canvas.thumbnailUrl}
@@ -755,15 +933,15 @@ export function HomePage({
             />
           ) : (
             <span
-              className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-cyan-300/80"
+              className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[#b98a4e]"
               style={{
                 backgroundImage:
-                  "radial-gradient(circle, rgba(148,197,255,0.22) 1.1px, transparent 1.3px)",
+                  "radial-gradient(circle, rgba(185,138,78,0.35) 1.1px, transparent 1.3px)",
                 backgroundSize: "22px 22px",
               }}
             >
               <IconCanvasTab size={34} />
-              <span className="text-xs text-[var(--dim)]">
+              <span className="text-xs text-[#8a7a63]">
                 {canvas.nodeCount === 0 ? "空白画布" : "暂无封面"}
               </span>
             </span>
@@ -774,6 +952,11 @@ export function HomePage({
           <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
             {canvas.nodeCount} 个节点
           </span>
+          {canvas.publishPendingCount > 0 && (
+            <span className="absolute bottom-2.5 left-2.5 rounded-md bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white">
+              待发布 {canvas.publishPendingCount}
+            </span>
+          )}
           {openingId === canvas.id && (
             <span className="absolute inset-0 grid place-items-center bg-black/55 text-sm font-semibold text-white">
               正在打开…
@@ -781,37 +964,21 @@ export function HomePage({
           )}
         </span>
       </button>
-      <h3 className="mt-2.5 truncate text-[15px] font-medium leading-snug">
-        {canvas.title}
-      </h3>
-      <div className="mt-1 flex items-center gap-2 text-[13px] text-[#8b8f9a]">
-        <span className="shrink-0">我的画布</span>
-        <span
-          className="flex shrink-0 items-center gap-1"
-          title="本机浏览次数"
-        >
-          <IconEye size={14} />
-          {views[`mine-${canvas.id}`] ?? 0}
-        </span>
-        <span className="min-w-0 flex-1 truncate">
-          更新于 {formatUpdated(canvas.updatedAt)}
-        </span>
-        <button
-          type="button"
-          aria-label={`查看制作过程：${canvas.title}`}
-          onClick={() => {
-            bumpView(`mine-${canvas.id}`);
-            setDetail({ kind: "mine", canvas });
-          }}
-          className="flex min-h-8 shrink-0 items-center gap-1 rounded-full px-1.5 text-[13px] text-[#c9cdd6] transition hover:text-white"
-        >
-          <IconLayers size={14} />
-          查看制作
-        </button>
-      </div>
-      {tab === "我的" &&
-        (renamingId === canvas.id ? (
-          <div className="mt-2">
+      <div className="p-4">
+        <h3 className="truncate text-[15px] font-semibold leading-snug text-[#2b2118]">
+          {canvas.title}
+        </h3>
+        <p className="mt-1 flex items-center gap-2 text-[13px] text-[#8a7a63]">
+          <span className="flex shrink-0 items-center gap-1" title="本机浏览次数">
+            <IconEye size={14} />
+            {views[`mine-${canvas.id}`] ?? 0}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            更新于 {formatUpdated(canvas.updatedAt)}
+          </span>
+        </p>
+        {renamingId === canvas.id ? (
+          <div className="mt-3">
             <div className="flex items-center gap-2">
               <input
                 ref={renameInputRef}
@@ -824,14 +991,14 @@ export function HomePage({
                   if (e.key === "Enter") void saveRename(canvas);
                   if (e.key === "Escape") setRenamingId(null);
                 }}
-                className="min-h-10 min-w-0 flex-1 rounded-full border border-cyan-300/35 bg-black/40 px-3.5 text-sm outline-none focus:border-cyan-300/60"
+                className="min-h-10 min-w-0 flex-1 rounded-full border border-orange-300 bg-orange-50 px-3.5 text-sm text-[#2b2118] outline-none focus:border-orange-400"
               />
               <button
                 type="button"
                 aria-label={`保存画布名称：${canvas.title}`}
                 disabled={renameBusy}
                 onClick={() => void saveRename(canvas)}
-                className="flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-white px-3.5 text-sm font-semibold text-black transition hover:brightness-90 disabled:opacity-60"
+                className="flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-[#2b2118] px-3.5 text-sm font-semibold text-white transition hover:brightness-125 disabled:opacity-60"
               >
                 <IconCheck size={15} />
                 保存
@@ -841,27 +1008,46 @@ export function HomePage({
                 aria-label="取消改名"
                 disabled={renameBusy}
                 onClick={() => setRenamingId(null)}
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 text-[var(--dim)] transition hover:bg-white/5 hover:text-white disabled:opacity-60"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-black/10 text-[#8a7a63] transition hover:bg-black/[0.04] disabled:opacity-60"
               >
                 <IconX size={16} />
               </button>
             </div>
             {renameError && (
-              <p role="alert" className="px-1.5 pt-2 text-xs leading-relaxed text-rose-300">
+              <p role="alert" className="px-1.5 pt-2 text-xs leading-relaxed text-rose-600">
                 {renameError}
               </p>
             )}
           </div>
         ) : (
-          <div className="mt-2 flex items-center gap-2">
+          <div className="mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={`进入画布：${canvas.title}`}
+              onClick={() => openMine(canvas)}
+              className="min-h-10 flex-1 rounded-full bg-[#e86a17] px-3 text-sm font-semibold text-white transition hover:brightness-110 active:scale-[0.98]"
+            >
+              打开画布
+            </button>
+            <button
+              type="button"
+              aria-label={`查看制作过程：${canvas.title}`}
+              onClick={() => {
+                bumpView(`mine-${canvas.id}`);
+                setDetail({ kind: "mine", canvas });
+              }}
+              className="flex min-h-10 shrink-0 items-center gap-1 rounded-full border border-black/10 px-3 text-[13px] text-[#5c4d3a] transition hover:bg-black/[0.04]"
+            >
+              <IconLayers size={14} />
+              查看制作
+            </button>
             <button
               type="button"
               aria-label={`重命名画布：${canvas.title}`}
               onClick={() => startRename(canvas)}
-              className="flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-full border border-white/10 px-3 text-[13px] text-[#d8d8de] transition hover:bg-white/5 hover:text-white"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-black/10 text-[#5c4d3a] transition hover:bg-black/[0.04]"
             >
-              <IconPencil size={14} />
-              重命名
+              <IconPencil size={15} />
             </button>
             <button
               type="button"
@@ -870,34 +1056,33 @@ export function HomePage({
                 setDeleting(canvas);
                 setDeleteError("");
               }}
-              className="flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-full border border-white/10 px-3 text-[13px] text-[#d8d8de] transition hover:bg-rose-500/15 hover:text-rose-200"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-black/10 text-[#5c4d3a] transition hover:bg-rose-50 hover:text-rose-600"
             >
-              <IconTrash size={14} />
-              删除
+              <IconTrash size={15} />
             </button>
           </div>
-        ))}
+        )}
+      </div>
     </article>
   );
 
-  const renderExampleCard = (example: PlazaExample, index: number) => (
+  const renderExampleCard = (example: PlazaExample) => (
     <article
       key={example.id}
-      id={`plaza-card-${example.id}`}
-      className={`mb-5 scroll-mt-24 break-inside-avoid rounded-2xl ${locatedKey === example.id ? "ring-2 ring-cyan-300" : ""}`}
-      aria-label={`精选示例：${example.title}`}
+      className="overflow-hidden rounded-3xl bg-white shadow-[0_2px_16px_rgba(80,55,20,0.08)] ring-1 ring-black/[0.04]"
+      aria-label={`推荐案例：${example.title}`}
     >
       <button
         type="button"
-        aria-label={`查看制作过程：${example.title}（精选示例）`}
+        aria-label={`查看制作过程：${example.title}（推荐案例）`}
         onClick={() => {
           bumpView(example.id);
           setApplyError("");
           setDetail({ kind: "example", example });
         }}
-        className="group relative block w-full overflow-hidden rounded-2xl bg-[#14161c] text-left ring-1 ring-white/5 transition hover:ring-white/20"
+        className="group relative block w-full text-left"
       >
-        <span className={`relative block w-full ${aspectFor(example.id, index)}`}>
+        <span className="relative block aspect-video w-full overflow-hidden bg-[#efe7d8]">
           <img
             src={example.cover}
             alt={example.coverAlt}
@@ -905,325 +1090,668 @@ export function HomePage({
             decoding="async"
             className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
           />
+          <span className="absolute inset-0 grid place-items-center">
+            <span className="grid h-12 w-12 place-items-center rounded-full bg-black/45 text-white backdrop-blur-sm transition group-hover:scale-110">
+              <IconPlay size={20} />
+            </span>
+          </span>
           <span className="absolute left-2.5 top-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-amber-200 backdrop-blur-sm">
-            精选示例
+            推荐案例
           </span>
           <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
-            {example.category}
-          </span>
-          <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-3 pb-9 pt-8 text-[13px] font-semibold text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
-            查看创作画布
+            {example.category} · {example.plan.length} 节点
           </span>
         </span>
       </button>
-      <div className="mt-2 flex items-center gap-2">
-        <button
-          type="button"
-          aria-label={`一键同款新建：${example.title}`}
-          disabled={applyingId !== null}
-          onClick={() => void applyExample(example)}
-          className="min-h-9 shrink-0 rounded-full bg-white px-3.5 text-[13px] font-semibold text-black transition hover:brightness-90 disabled:opacity-60"
-        >
-          {applyingId === example.id ? "正在建…" : "一键同款"}
-        </button>
-        <p className="min-w-0 flex-1 truncate text-xs text-[#8b8f9a]" title={inputConstraint(example)}>
-          {inputConstraint(example)}
+      <div className="p-4">
+        <h3 className="truncate text-[15px] font-semibold leading-snug text-[#2b2118]">
+          {example.title}
+        </h3>
+        <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-[13px] leading-relaxed text-[#8a7a63]">
+          {example.desc}
         </p>
-      </div>
-      <h3 className="mt-2.5 truncate text-[15px] font-medium leading-snug">
-        {example.title}
-      </h3>
-      <div className="mt-1 flex items-center gap-2 text-[13px] text-[#8b8f9a]">
-        <span className="min-w-0 flex-1 truncate">精选示例</span>
-        <span className="flex shrink-0 items-center gap-1" title="本机浏览次数">
-          <IconEye size={14} />
-          {views[example.id] ?? 0}
-        </span>
-        <span className="hidden shrink-0 sm:block">{example.plan.length} 个节点流程</span>
-        <button
-          type="button"
-          aria-label={`查看制作：${example.title}`}
-          onClick={() => {
-            bumpView(example.id);
-            setApplyError("");
-            setDetail({ kind: "example", example });
-          }}
-          className="flex min-h-8 shrink-0 items-center gap-1 rounded-full px-1.5 text-[13px] text-[#c9cdd6] transition hover:text-white"
-        >
-          <IconLayers size={14} />
-          查看制作
-        </button>
+        <p className="mt-1 flex items-center gap-2 text-[13px] text-[#8a7a63]">
+          <span className="flex shrink-0 items-center gap-1" title="本机浏览次数">
+            <IconEye size={14} />
+            {views[example.id] ?? 0}
+          </span>
+          <span className="min-w-0 flex-1 truncate">{inputConstraint(example)}</span>
+        </p>
+        <div className="mt-3 flex items-center gap-2">
+          <button
+            type="button"
+            aria-label={`做同款新建画布：${example.title}`}
+            disabled={applyingId !== null}
+            onClick={() => void applyExample(example)}
+            className="min-h-10 flex-1 rounded-full bg-[#e86a17] px-3 text-sm font-semibold text-white transition hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
+          >
+            {applyingId === example.id ? "正在建同款…" : "做同款"}
+          </button>
+          <button
+            type="button"
+            aria-label={`查看制作：${example.title}`}
+            onClick={() => {
+              bumpView(example.id);
+              setApplyError("");
+              setDetail({ kind: "example", example });
+            }}
+            className="flex min-h-10 shrink-0 items-center gap-1 rounded-full border border-black/10 px-3 text-[13px] text-[#5c4d3a] transition hover:bg-black/[0.04]"
+          >
+            <IconLayers size={14} />
+            查看制作
+          </button>
+        </div>
       </div>
     </article>
   );
 
   return (
-    <div className="h-dvh overflow-y-auto overflow-x-hidden bg-[#09090c] text-[var(--text)]" data-device-tier={tier}>
-      <div className="mx-auto w-full max-w-[1520px] px-4 pb-16 pt-safe-offset-5 sm:px-6">
-        <header className="flex flex-wrap items-start gap-4">
-          <div className="min-w-0 flex-1">
-            <h1 className="text-[26px] font-bold leading-tight tracking-tight sm:text-[30px]">
-              作品广场
-            </h1>
-            <p className="mt-1 text-sm text-[#8b8f9a]">
-              你的作品 + 精选示例，点开看制作过程可一键同款
-              {canvases ? ` · 我的画布 ${canvases.length} 个` : ""}
-              {refreshing && canvases
-                ? loadAttempt > 1
-                  ? ` · 正在重新连接（第 ${loadAttempt} 次）…`
-                  : " · 正在刷新…"
-                : ""}
-            </p>
-          </div>
-          <label className="relative block w-full shrink-0 sm:w-[340px]">
-            <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#8b8f9a]">
-              <IconSearch size={17} />
+    <div
+      className="h-dvh overflow-y-auto overflow-x-hidden text-[#2b2118]"
+      data-device-tier={tier}
+      style={{
+        background:
+          "radial-gradient(90% 480px at 50% -80px, #ffe3c2 0%, transparent 60%), linear-gradient(180deg, #faf5ec 0%, #f6efe3 100%)",
+      }}
+    >
+      <div className="mx-auto w-full max-w-[1240px] px-4 pb-16 pt-safe-offset-4 sm:px-6">
+        {/* 顶栏：待发布 / 新建画布保留在手边 */}
+        <header className="flex items-center gap-2">
+          <span className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-white/80 py-1.5 pl-2 pr-3.5 text-sm font-semibold shadow-sm ring-1 ring-black/[0.04]">
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-[#e86a17] text-white">
+              <IconSparkles size={15} />
             </span>
-            <input
-              ref={searchRef}
-              aria-label="搜索作品"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索作品"
-              className="min-h-11 w-full rounded-xl border border-white/10 bg-white/[0.04] pl-10 pr-9 text-sm text-white outline-none transition placeholder:text-[#6d7180] focus:border-white/30 focus:bg-white/[0.06]"
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="清空搜索"
-                onClick={() => setQuery("")}
-                className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-[#8b8f9a] transition hover:bg-white/10 hover:text-white"
-              >
-                <IconX size={15} />
-              </button>
-            )}
-          </label>
+            <span className="max-sm:hidden">创作台</span>
+          </span>
+          <span className="min-w-0 flex-1 truncate text-[13px] text-[#8a7a63] max-sm:hidden">
+            {canvases ? `我的画布 ${canvases.length} 个` : ""}
+            {refreshing && canvases
+              ? loadAttempt > 1
+                ? ` · 正在重新连接（第 ${loadAttempt} 次）…`
+                : " · 正在刷新…"
+              : ""}
+          </span>
+          <span className="flex-1 sm:hidden" />
+          <button
+            type="button"
+            aria-label={`打开待发布中心（共 ${publishPendingTotal} 条待发）`}
+            disabled={!canvases || canvases.length === 0}
+            onClick={() => {
+              if (!canvases || canvases.length === 0) return;
+              const target =
+                canvases.find((c) => c.publishPendingCount > 0) ?? canvases[0];
+              if (target) openMine(target, { openPublish: true });
+            }}
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] disabled:opacity-50"
+          >
+            <IconFilm size={16} />
+            待发布
+            <span className="rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold leading-none text-white">
+              {publishPendingTotal}
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="新建空白画布"
+            disabled={creating}
+            onClick={() => void createBlank()}
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-[#2b2118] px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:brightness-125 active:scale-[0.98] disabled:opacity-60"
+          >
+            <IconPlus size={16} />
+            {creating ? "正在新建…" : "新建画布"}
+          </button>
         </header>
 
-        <div className="mt-5 flex flex-wrap items-center gap-2">
-          <div className="flex rounded-full border border-white/10 bg-white/[0.04] p-1" role="tablist" aria-label="广场双页签">
-            {(
-              [
-                ["short", "短片"],
-                ["template", "画布模板"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={mode === value}
-                aria-label={`广场页签：${label}`}
-                onClick={() => setMode(value)}
-                className={`min-h-9 rounded-full px-5 text-sm transition ${mode === value ? "bg-white font-semibold text-black" : "text-[#a7abb8] hover:text-white"}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            aria-label="打开画布目录搜索定位"
-            aria-expanded={directoryOpen}
-            onClick={() => setDirectoryOpen((v) => !v)}
-            className="min-h-10 rounded-full border border-white/10 px-4 text-sm text-[#d8d8de] transition hover:bg-white/5"
-          >
-            目录定位
-          </button>
-          <button
-            type="button"
-            aria-label="打开快捷键面板"
-            onClick={() => setShortcutsOpen(true)}
-            className="min-h-10 rounded-full border border-white/10 px-4 text-sm text-[#d8d8de] transition hover:bg-white/5"
-          >
-            快捷键 ?
-          </button>
-          <span className="text-xs text-[#6d7180]">
-            {mode === "short" ? "成片与可成片的流程" : "模板卡：看输入约束，一键复制同款"}
-          </span>
-        </div>
+        {/* 大标题 + 大输入框 */}
+        <section className="mx-auto mt-10 max-w-3xl text-center sm:mt-14" aria-label="创作台输入">
+          <h1 className="text-[34px] font-extrabold leading-tight tracking-tight sm:text-[46px]">
+            一句话，做成一条视频
+          </h1>
+          <p className="mx-auto mt-3 max-w-xl text-[15px] leading-relaxed text-[#7a6a55]">
+            选个技能、说清想法，Agent 全自动建画布、生成画面、配音、合成成片再出封面，你只管看结果。
+          </p>
 
-        {directoryOpen && (
-          <nav aria-label="画布目录" className="mt-3 max-h-64 overflow-y-auto rounded-2xl border border-white/10 bg-white/[0.03] p-2">
-            {cards.length === 0 ? (
-              <p className="px-3 py-2 text-sm text-[#8b8f9a]">当前列表没有可定位的卡片，换分类或清空搜索。</p>
-            ) : (
-              cards.map((card) => (
+          <div
+            id="home-composer"
+            className="relative mt-7 scroll-mt-24 rounded-[28px] bg-white p-3 text-left shadow-[0_18px_50px_rgba(120,72,20,0.16)] ring-1 ring-black/[0.05] sm:p-4"
+          >
+            {skill && (
+              <p className="mb-2 flex items-center gap-2 px-1.5">
+                <span className="flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-[13px] font-semibold text-[#b44d08]">
+                  <IconWand size={13} /> /{skill}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs text-[#8a7a63]">
+                  {featuredSkill
+                    ? `输入：${featuredSkill.input} · 产出：${featuredSkill.output} · ${featuredSkill.duration} · ${featuredSkill.spec}`
+                    : ""}
+                </span>
                 <button
-                  key={cardKey(card)}
                   type="button"
-                  aria-label={`定位到：${card.kind === "mine" ? card.canvas.title : card.example.title}`}
-                  onClick={() => locateCard(card)}
-                  className="flex min-h-10 w-full items-center gap-2 rounded-xl px-3 text-left text-sm text-[#d8dbe3] transition hover:bg-white/[0.06]"
+                  aria-label="取消已选技能"
+                  onClick={() => setSkill("")}
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[#8a7a63] transition hover:bg-black/[0.05]"
                 >
-                  <span className="shrink-0 rounded-md bg-white/10 px-1.5 py-0.5 text-[11px]">
-                    {card.kind === "mine" ? "我的" : "精选示例"}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {card.kind === "mine" ? card.canvas.title : card.example.title}
-                  </span>
-                  <span className="shrink-0 text-xs text-[#6d7180]">定位</span>
+                  <IconX size={15} />
                 </button>
-              ))
+              </p>
             )}
-          </nav>
-        )}
+            <label className="sr-only" htmlFor="home-prompt">
+              创作想法输入框
+            </label>
+            <textarea
+              id="home-prompt"
+              ref={promptRef}
+              aria-label="创作想法输入框"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                  e.preventDefault();
+                  void sendComposer();
+                }
+              }}
+              rows={3}
+              placeholder={
+                featuredSkill?.placeholder ??
+                "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行"
+              }
+              className="w-full resize-none rounded-2xl bg-transparent px-2 py-1.5 text-base leading-relaxed text-[#2b2118] outline-none placeholder:text-[#b3a48d]"
+            />
+            {files.length > 0 && (
+              <ul className="mt-1 flex flex-wrap gap-1.5 px-1" aria-label="已选参考素材">
+                {files.map((file, i) => (
+                  <li
+                    key={`${file.name}-${i}`}
+                    className="flex max-w-[220px] items-center gap-1.5 rounded-full bg-orange-50 py-1 pl-3 pr-1 text-xs text-[#7a4a1e] ring-1 ring-orange-200"
+                  >
+                    <span className="truncate">{file.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除参考素材：${file.name}`}
+                      onClick={() =>
+                        setFiles((list) => list.filter((_, j) => j !== i))
+                      }
+                      className="grid h-6 w-6 shrink-0 place-items-center rounded-full transition hover:bg-orange-100"
+                    >
+                      <IconX size={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {composerError && (
+              <p role="alert" className="mx-1 mt-2 rounded-2xl bg-rose-50 px-3.5 py-2.5 text-[13px] leading-relaxed text-rose-700 ring-1 ring-rose-200">
+                {composerError}
+              </p>
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="上传参考素材（图片/视频/音频）"
+                onClick={() => fileRef.current?.click()}
+                className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 px-3.5 text-sm text-[#5c4d3a] transition hover:bg-orange-50"
+              >
+                <IconUpload size={15} />
+                上传
+                {files.length > 0 && (
+                  <span className="rounded-full bg-[#e86a17] px-1.5 text-[11px] font-bold leading-4 text-white">
+                    {files.length}
+                  </span>
+                )}
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*,video/*,audio/*"
+                multiple
+                aria-label="选择参考素材文件"
+                className="hidden"
+                onChange={(e) => {
+                  addFiles(e.target.files ? Array.from(e.target.files) : []);
+                  e.target.value = "";
+                }}
+              />
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={skill ? `已选技能：${skill}，点击更换` : "选择技能"}
+                  aria-expanded={menu === "skill"}
+                  onClick={() => setMenu(menu === "skill" ? null : "skill")}
+                  className={`flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 text-sm transition ${
+                    skill
+                      ? "border-orange-300 bg-orange-100 font-semibold text-[#b44d08]"
+                      : "border-black/10 text-[#5c4d3a] hover:bg-orange-50"
+                  }`}
+                >
+                  <IconWand size={15} />
+                  {skill || "技能"}
+                </button>
+                {menu === "skill" && (
+                  <div
+                    className="absolute bottom-full left-0 z-30 mb-2 max-h-[320px] w-[280px] overflow-y-auto rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06]"
+                    role="menu"
+                    aria-label="精选技能菜单"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="不用技能，自由创作"
+                      onClick={() => {
+                        setSkill("");
+                        setMenu(null);
+                        promptRef.current?.focus();
+                      }}
+                      className="flex min-h-11 w-full items-center gap-2 rounded-2xl px-3 text-left text-sm text-[#5c4d3a] transition hover:bg-orange-50"
+                    >
+                      <IconSparkles size={15} />
+                      不用技能，自由创作
+                    </button>
+                    {FEATURED_SKILLS.map((item) => (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="menuitem"
+                        aria-label={`选择技能：${item.name}`}
+                        onClick={() => pickSkill(item)}
+                        className={`flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 text-left transition hover:bg-orange-50 ${
+                          skill === item.name ? "bg-orange-100" : ""
+                        }`}
+                      >
+                        <img
+                          src={item.cover}
+                          alt=""
+                          loading="lazy"
+                          className="h-9 w-12 shrink-0 rounded-lg object-cover"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm font-semibold text-[#2b2118]">
+                            /{item.name}
+                          </span>
+                          <span className="block truncate text-xs text-[#8a7a63]">
+                            {item.output} · {item.duration}
+                          </span>
+                        </span>
+                        {skill === item.name && (
+                          <span className="shrink-0 text-[#e86a17]">
+                            <IconCheck size={16} />
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                    <p className="px-3 py-2 text-xs leading-relaxed text-[#8a7a63]">
+                      更多技能在画布顶栏「Skill」中心里，一百多个都能一键运行。
+                    </p>
+                  </div>
+                )}
+              </div>
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label={`配音音色：${voice}，点击更换`}
+                  aria-expanded={menu === "voice"}
+                  onClick={() => setMenu(menu === "voice" ? null : "voice")}
+                  className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 px-3.5 text-sm text-[#5c4d3a] transition hover:bg-orange-50"
+                >
+                  <IconVolume size={15} />
+                  {voice}
+                </button>
+                {menu === "voice" && (
+                  <div
+                    className="absolute bottom-full left-0 z-30 mb-2 w-[200px] rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06]"
+                    role="menu"
+                    aria-label="配音音色菜单"
+                  >
+                    {VOICE_PRESETS.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        role="menuitem"
+                        aria-label={`选择音色：${item}`}
+                        onClick={() => {
+                          setVoice(item);
+                          setMenu(null);
+                          promptRef.current?.focus();
+                        }}
+                        className={`flex min-h-11 w-full items-center gap-2 rounded-2xl px-3 text-left text-sm transition hover:bg-orange-50 ${
+                          voice === item
+                            ? "bg-orange-100 font-semibold text-[#b44d08]"
+                            : "text-[#5c4d3a]"
+                        }`}
+                      >
+                        <IconVolume size={14} />
+                        <span className="flex-1">{item}</span>
+                        {voice === item && <IconCheck size={15} />}
+                      </button>
+                    ))}
+                    <p className="px-3 py-2 text-xs leading-relaxed text-[#8a7a63]">
+                      想用自己的声音：点「上传」传一段录音，Agent 按它贴近配音。
+                    </p>
+                  </div>
+                )}
+              </div>
+              <div
+                className="flex rounded-full border border-black/10 p-0.5"
+                role="group"
+                aria-label="成片画幅"
+              >
+                {(["9:16", "16:9", "1:1"] as const).map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-label={`画幅：${item}`}
+                    aria-pressed={aspect === item}
+                    onClick={() => setAspect(item)}
+                    className={`min-h-9 rounded-full px-3 text-[13px] transition ${
+                      aspect === item
+                        ? "bg-[#2b2118] font-semibold text-white"
+                        : "text-[#8a7a63] hover:text-[#2b2118]"
+                    }`}
+                  >
+                    {item}
+                  </button>
+                ))}
+              </div>
+              <span className="flex-1" />
+              <VoiceInputButton
+                value={prompt}
+                onChange={setPrompt}
+                showToast={(msg) => setComposerError(msg)}
+                label="语音输入想法"
+              />
+              <button
+                type="button"
+                aria-label={sending ? "正在发送并建画布" : "发送，全自动建画布生成"}
+                disabled={sending}
+                onClick={() => void sendComposer()}
+                className="flex min-h-11 items-center gap-1.5 rounded-full bg-[#e86a17] px-5 text-sm font-bold text-white shadow-[0_8px_24px_rgba(232,106,23,0.4)] transition hover:brightness-110 active:scale-[0.97] disabled:opacity-60"
+              >
+                {sending ? "正在建画布…" : "发送"}
+                {!sending && <IconArrowUp size={16} />}
+              </button>
+            </div>
+          </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-b border-white/[0.07] pb-4">
-          <nav
-            className="flex min-w-0 flex-1 flex-wrap items-center gap-1"
-            aria-label="作品分类"
-          >
-            {PLAZA_TABS.map((item) => (
+          <div className="mt-4 flex flex-wrap justify-center gap-1.5" aria-label="快捷想法">
+            {QUICK_PROMPTS.map((item) => (
               <button
                 key={item}
                 type="button"
-                aria-label={`作品分类：${item}`}
-                aria-pressed={tab === item}
+                aria-label={`填入快捷想法：${item}`}
                 onClick={() => {
-                  setTab(item);
-                  if (item === "工具箱") setMode("template");
-                  if (item === "我的") setMode("short");
+                  setPrompt(item);
+                  promptRef.current?.focus();
                 }}
-                className={`min-h-9 shrink-0 rounded-lg px-3.5 py-1.5 text-sm transition ${
-                  tab === item
-                    ? "bg-white/[0.14] font-semibold text-white"
-                    : "text-[#a7abb8] hover:bg-white/[0.06] hover:text-white"
-                }`}
+                className="min-h-9 rounded-full bg-white/70 px-3.5 text-[13px] text-[#7a6a55] ring-1 ring-black/[0.05] transition hover:bg-white hover:text-[#2b2118]"
               >
                 {item}
               </button>
             ))}
-          </nav>
-          <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
-            <button
-              type="button"
-              aria-label={`打开待发布中心（共 ${publishPendingTotal} 条待发）`}
-              disabled={!canvases || canvases.length === 0}
-              onClick={() => {
-                if (!canvases || canvases.length === 0) return;
-                const target =
-                  canvases.find((c) => c.publishPendingCount > 0) ??
-                  canvases[0];
-                if (target) openMine(target, { openPublish: true });
-              }}
-              className="flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-rose-400 px-4 py-2 text-sm font-semibold text-black transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50 max-sm:flex-1"
-            >
-              <IconFilm size={16} />
-              待发布
-              <span className="rounded-full bg-black px-2 py-0.5 text-xs font-bold leading-none text-rose-200">
-                {publishPendingTotal}
-              </span>
-            </button>
-            <button
-              type="button"
-              aria-label="新建空白画布"
-              disabled={creating}
-              onClick={() => void createBlank()}
-              className="flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-black transition hover:brightness-90 active:scale-[0.98] disabled:opacity-60 max-sm:flex-1"
-            >
-              <IconPlus size={16} />
-              {creating ? "正在新建…" : "新建画布"}
-            </button>
           </div>
-        </div>
-
-        {actionError && (
-          <p role="alert" className="mt-4 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">
-            {actionError}
-          </p>
-        )}
-
-        {canvases === null && !loadError && (
-          <>
-            <p className="mt-6 text-sm text-[var(--dim)]" role="status">
-              {loadAttempt > 1
-                ? `连接有点慢，正在自动重试（第 ${loadAttempt} 次）…`
-                : "正在打开你的作品…"}
+          {actionError && (
+            <p role="alert" className="mt-4 rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200">
+              {actionError}
             </p>
-            <div className="mt-4 columns-2 gap-5 min-[640px]:columns-3 min-[1100px]:columns-4" aria-label="正在加载作品列表">
-              {[0, 1, 2, 3, 4, 5].map((i) => (
-                <div key={i} className="mb-5 break-inside-avoid animate-pulse">
-                  <div className={`rounded-2xl bg-white/5 ${ASPECTS[i % ASPECTS.length]}`} />
-                  <div className="mt-3 h-4 w-2/3 rounded bg-white/10" />
-                  <div className="mt-2 h-3 w-1/3 rounded bg-white/5" />
-                </div>
+          )}
+        </section>
+
+        {/* 精选技能横卡 */}
+        <section className="mt-12" aria-label="精选技能">
+          <div className="flex flex-wrap items-end gap-2">
+            <h2 className="text-xl font-bold tracking-tight">精选技能</h2>
+            <p className="pb-0.5 text-[13px] text-[#8a7a63]">
+              点一张装进输入框，改一句话就能发送；输入、产出、成片时长、规格都写在卡上
+            </p>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {FEATURED_SKILLS.map((item) => {
+              const selected = skill === item.name;
+              return (
+                <article
+                  key={item.name}
+                  className={`flex gap-3.5 rounded-3xl bg-white p-3.5 shadow-[0_2px_16px_rgba(80,55,20,0.08)] transition ${
+                    selected
+                      ? "ring-2 ring-[#e86a17]"
+                      : "ring-1 ring-black/[0.04] hover:ring-orange-200"
+                  }`}
+                  aria-label={`精选技能：${item.name}`}
+                >
+                  <img
+                    src={item.cover}
+                    alt={item.coverAlt}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-[104px] w-[88px] shrink-0 rounded-2xl object-cover"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <h3 className="truncate text-[15px] font-bold text-[#2b2118]">
+                      {item.name}
+                    </h3>
+                    <p className="mt-0.5 line-clamp-2 text-[13px] leading-relaxed text-[#7a6a55]">
+                      {item.desc}
+                    </p>
+                    <p className="mt-1.5 flex flex-wrap gap-1">
+                      {item.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-full bg-orange-50 px-2 py-0.5 text-[11px] font-medium text-[#b44d08] ring-1 ring-orange-100"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                      <span className="rounded-full bg-black/[0.04] px-2 py-0.5 text-[11px] text-[#7a6a55]">
+                        {item.duration} · {item.spec}
+                      </span>
+                    </p>
+                    <p className="mt-1.5 truncate text-xs text-[#8a7a63]" title={`输入：${item.input}；产出：${item.output}`}>
+                      输入：{item.input} → {item.output}
+                    </p>
+                    <button
+                      type="button"
+                      aria-label={selected ? `技能已装入输入框：${item.name}` : `用这个技能：${item.name}`}
+                      aria-pressed={selected}
+                      onClick={() => pickSkill(item)}
+                      className={`mt-2 flex min-h-9 items-center justify-center gap-1 self-start rounded-full px-4 text-[13px] font-semibold transition active:scale-[0.97] ${
+                        selected
+                          ? "bg-orange-100 text-[#b44d08]"
+                          : "bg-[#2b2118] text-white hover:brightness-125"
+                      }`}
+                    >
+                      {selected ? (
+                        <>
+                          <IconCheck size={14} /> 已装入输入框
+                        </>
+                      ) : (
+                        "用这个技能"
+                      )}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 推荐案例 / 我的作品 */}
+        <section className="mt-12" aria-label="作品区">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              className="flex rounded-full bg-white p-1 shadow-sm ring-1 ring-black/[0.05]"
+              role="tablist"
+              aria-label="推荐案例与我的作品页签"
+            >
+              {(
+                [
+                  ["recommended", "推荐案例"],
+                  ["mine", "我的作品"],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={worksTab === value}
+                  aria-label={`页签：${label}`}
+                  onClick={() => setWorksTab(value)}
+                  className={`min-h-10 rounded-full px-5 text-sm transition ${
+                    worksTab === value
+                      ? "bg-[#2b2118] font-bold text-white"
+                      : "text-[#7a6a55] hover:text-[#2b2118]"
+                  }`}
+                >
+                  {label}
+                  {value === "mine" && canvases ? ` ${canvases.length}` : ""}
+                </button>
               ))}
             </div>
-          </>
-        )}
-
-        {loadError && (
-          <div className="mt-8 rounded-[28px] border border-white/10 bg-white/[0.03] px-5 py-8 text-center">
-            <p className="text-sm leading-relaxed text-[var(--dim)]">
-              作品列表没打开：{loadError}
-              <br />
-              你的画布和节点都还在，点下面重新加载。
+            <label className="relative block min-w-[200px] flex-1 sm:max-w-[320px]">
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#b3a48d]">
+                <IconSearch size={16} />
+              </span>
+              <input
+                ref={searchRef}
+                aria-label="搜索作品"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="搜索作品"
+                className="min-h-11 w-full rounded-full border border-black/[0.06] bg-white pl-10 pr-9 text-sm text-[#2b2118] shadow-sm outline-none transition placeholder:text-[#b3a48d] focus:border-orange-300"
+              />
+              {query && (
+                <button
+                  type="button"
+                  aria-label="清空搜索"
+                  onClick={() => setQuery("")}
+                  className="absolute right-1.5 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-[#8a7a63] transition hover:bg-black/[0.05]"
+                >
+                  <IconX size={15} />
+                </button>
+              )}
+            </label>
+            <p className="text-[13px] text-[#8a7a63] max-sm:hidden">
+              {worksTab === "recommended"
+                ? "看中哪个点「做同款」，节点链直接建进你的新画布"
+                : "你的全部画布，点开接着做"}
             </p>
-            <button
-              type="button"
-              aria-label="重新加载画布列表"
-              onClick={() => void load()}
-              className="mt-4 min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
-            >
-              重新加载
-            </button>
           </div>
-        )}
 
-        {canvases !== null && !loadError && cards.length === 0 && (
-          <div className="mt-8 rounded-[28px] border border-white/10 bg-white/[0.03] px-5 py-12 text-center">
-            <span className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-cyan-300/10 text-cyan-300">
-              <IconCanvasTab size={30} />
-            </span>
-            <p className="mt-4 text-base font-semibold">
-              {query
-                ? `没找到「${query}」相关的作品`
-                : tab === "我的"
-                  ? "还没有画布"
-                  : "这个分类暂时没有作品"}
+          {applyError && (
+            <p role="alert" className="mt-4 rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200">
+              {applyError}
             </p>
-            <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-[var(--dim)]">
-              {query
-                ? "换个关键词试试，或清空搜索看全部作品。"
-                : "点「新建画布」开一张全新空白画布，或从精选示例一键同款开始创作。"}
-            </p>
-            {query ? (
+          )}
+
+          {canvases === null && !loadError && (
+            <>
+              <p className="mt-6 text-sm text-[#8a7a63]" role="status">
+                {loadAttempt > 1
+                  ? `连接有点慢，正在自动重试（第 ${loadAttempt} 次）…`
+                  : "正在打开你的作品…"}
+              </p>
+              <div
+                className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                aria-label="正在加载作品列表"
+              >
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="animate-pulse overflow-hidden rounded-3xl bg-white">
+                    <div className="aspect-video bg-orange-100/70" />
+                    <div className="p-4">
+                      <div className="h-4 w-2/3 rounded bg-black/10" />
+                      <div className="mt-2 h-3 w-1/3 rounded bg-black/[0.06]" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {loadError && (
+            <div className="mt-8 rounded-[28px] bg-white px-5 py-8 text-center shadow-sm ring-1 ring-black/[0.05]">
+              <p className="text-sm leading-relaxed text-[#7a6a55]">
+                作品列表没打开：{loadError}
+                <br />
+                你的画布和节点都还在，点下面重新加载。
+              </p>
               <button
                 type="button"
-                aria-label="清空搜索看全部作品"
-                onClick={() => setQuery("")}
-                className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black transition hover:brightness-90"
+                aria-label="重新加载画布列表"
+                onClick={() => void load()}
+                className="mt-4 min-h-11 rounded-full bg-[#e86a17] px-6 py-2.5 text-sm font-bold text-white transition hover:brightness-110 active:scale-[0.98]"
               >
-                清空搜索
+                重新加载
               </button>
+            </div>
+          )}
+
+          {canvases !== null &&
+            !loadError &&
+            worksTab === "recommended" &&
+            (filteredExamples.length === 0 ? (
+              <div className="mt-8 rounded-[28px] bg-white px-5 py-12 text-center shadow-sm ring-1 ring-black/[0.05]">
+                <p className="text-base font-semibold">没找到「{query}」相关的案例</p>
+                <button
+                  type="button"
+                  aria-label="清空搜索看全部推荐案例"
+                  onClick={() => setQuery("")}
+                  className="mt-5 min-h-11 rounded-full bg-[#2b2118] px-6 py-2.5 text-sm font-semibold text-white transition hover:brightness-125"
+                >
+                  清空搜索
+                </button>
+              </div>
             ) : (
-              <button
-                type="button"
-                aria-label="新建第一张空白画布"
-                disabled={creating}
-                onClick={() => void createBlank()}
-                className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black transition hover:brightness-90 disabled:opacity-60"
+              <main
+                className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                aria-label="推荐案例列表"
               >
-                <IconPlus size={16} />
-                {creating ? "正在新建…" : "新建画布"}
-              </button>
-            )}
-          </div>
-        )}
+                {filteredExamples.map((example) => renderExampleCard(example))}
+              </main>
+            ))}
 
-        {canvases !== null && cards.length > 0 && (
-          <main
-            className="mt-6 columns-2 gap-5 min-[640px]:columns-3 min-[1100px]:columns-4"
-            aria-label="作品广场列表"
-          >
-            {cards.map((card, index) =>
-              card.kind === "mine"
-                ? renderMineCard(card.canvas, index)
-                : renderExampleCard(card.example, index),
-            )}
-          </main>
-        )}
+          {canvases !== null &&
+            !loadError &&
+            worksTab === "mine" &&
+            (filteredMine.length === 0 ? (
+              <div className="mt-8 rounded-[28px] bg-white px-5 py-12 text-center shadow-sm ring-1 ring-black/[0.05]">
+                <span className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-orange-100 text-[#e86a17]">
+                  <IconCanvasTab size={30} />
+                </span>
+                <p className="mt-4 text-base font-semibold">
+                  {query ? `没找到「${query}」相关的作品` : "还没有画布"}
+                </p>
+                <p className="mx-auto mt-1.5 max-w-sm text-sm leading-relaxed text-[#7a6a55]">
+                  {query
+                    ? "换个关键词试试，或清空搜索看全部作品。"
+                    : "在上方输入框写一句话发送，或点「新建画布」开一张空白画布。"}
+                </p>
+                {query ? (
+                  <button
+                    type="button"
+                    aria-label="清空搜索看全部作品"
+                    onClick={() => setQuery("")}
+                    className="mt-5 min-h-11 rounded-full bg-[#2b2118] px-6 py-2.5 text-sm font-semibold text-white transition hover:brightness-125"
+                  >
+                    清空搜索
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label="新建第一张空白画布"
+                    disabled={creating}
+                    onClick={() => void createBlank()}
+                    className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-[#e86a17] px-6 py-2.5 text-sm font-bold text-white transition hover:brightness-110 disabled:opacity-60"
+                  >
+                    <IconPlus size={16} />
+                    {creating ? "正在新建…" : "新建画布"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <main
+                className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                aria-label="我的作品列表"
+              >
+                {filteredMine.map((canvas) => renderMineCard(canvas))}
+              </main>
+            ))}
+        </section>
       </div>
 
       {detail && (
@@ -1324,7 +1852,7 @@ export function HomePage({
                       aria-label={`重命名画布：${detailCanvas.title}`}
                       onClick={() => {
                         setDetail(null);
-                        setTab("我的");
+                        setWorksTab("mine");
                         startRename(detailCanvas);
                       }}
                       className="flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-white/10 px-3 text-sm text-[#d8d8de] transition hover:bg-white/5"
@@ -1447,36 +1975,6 @@ export function HomePage({
                 </div>
               </>
             ) : null}
-          </div>
-        </div>
-      )}
-
-      {shortcutsOpen && (
-        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/65 p-4 backdrop-blur-sm" onClick={() => setShortcutsOpen(false)}>
-          <div className="sheet-up w-full max-w-md rounded-[24px] border border-white/10 bg-[#111318] p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="快捷键面板">
-            <div className="flex items-center gap-2">
-              <h2 className="flex-1 text-lg font-bold">快捷键</h2>
-              <button type="button" aria-label="关闭快捷键面板" onClick={() => setShortcutsOpen(false)} className="grid h-9 w-9 place-items-center rounded-full bg-white/[0.06] text-white"><IconX size={16} /></button>
-            </div>
-            <dl className="mt-4 space-y-2.5 text-sm">
-              {[
-                ["/", "广场：聚焦搜索作品"],
-                ["?", "打开/关闭快捷键面板"],
-                ["Esc", "关闭弹窗/面板/取消选中"],
-                ["A", "画布内：唤出 Agent 全自动"],
-                ["空格+拖动", "画布内：平移画布"],
-                ["Ctrl/⌘+Z", "画布内：撤销（+Shift 重做）"],
-                ["Ctrl/⌘+D", "画布内：复制选中节点"],
-                ["Ctrl/⌘+G", "画布内：打组/解组"],
-                ["Delete", "画布内：删除选中节点/连线"],
-              ].map(([key, desc]) => (
-                <div key={key} className="flex items-center gap-3">
-                  <dt className="w-24 shrink-0"><kbd className="rounded-md bg-white/10 px-2 py-1 font-mono text-xs text-white">{key}</kbd></dt>
-                  <dd className="text-[#c9cdd6]">{desc}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-4 text-xs leading-relaxed text-[#6d7180]">画布内还有迷你地图（右下角）和节点库搜索定位，进去就能用。</p>
           </div>
         </div>
       )}

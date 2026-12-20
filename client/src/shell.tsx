@@ -114,7 +114,7 @@ function CanvasChunkFallback({ onBackHome }: { onBackHome: () => void }) {
 
 type Screen =
   | { kind: "home" }
-  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean };
+  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean; agentSessionId?: string };
 
 type HistoryState = { museCanvasScreen?: Screen } | null;
 
@@ -148,12 +148,16 @@ export function App() {
   }, []);
 
   const openCanvas = useCallback(
-    (canvas: CanvasSummary, opts?: { openPublish?: boolean }) => {
+    (
+      canvas: CanvasSummary,
+      opts?: { openPublish?: boolean; agentSessionId?: string },
+    ) => {
       const next: Screen = {
         kind: "canvas",
         canvasId: canvas.id,
         title: canvas.title,
         openPublish: opts?.openPublish,
+        agentSessionId: opts?.agentSessionId,
       };
       pushHistory(next);
       rememberCurrentCanvas({ canvasId: canvas.id, title: canvas.title });
@@ -259,6 +263,7 @@ export function App() {
         key={screen.canvasId}
         canvasId={screen.canvasId}
         initialPublishOpen={screen.openPublish}
+        initialAgentSessionId={screen.agentSessionId}
         onBackHome={backHome}
         onRegisterFlush={registerFlush}
       />

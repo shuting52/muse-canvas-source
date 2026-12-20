@@ -4770,6 +4770,9 @@ export type CanvasWorkspaceProps = {
   // True when entered from the home page's 待发布 button: land
   // straight in the 待发布中心 instead of making the user hunt.
   initialPublishOpen?: boolean;
+  // 首页创作台发送后直达： land with the Agent panel open on the
+  // session the home composer just started (full-auto building).
+  initialAgentSessionId?: string;
   onBackHome: () => Promise<boolean>;
   onRegisterFlush: (flush: (() => Promise<boolean>) | null) => void;
 };
@@ -4779,6 +4782,7 @@ export type CanvasWorkspaceProps = {
 export function CanvasWorkspace({
   canvasId,
   initialPublishOpen,
+  initialAgentSessionId,
   onBackHome,
   onRegisterFlush,
 }: CanvasWorkspaceProps) {
@@ -4862,8 +4866,12 @@ export function CanvasWorkspace({
   const [confirmClear, setConfirmClear] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
-  const [agentOpen, setAgentOpen] = useState(false);
-  const [agentSignal, setAgentSignal] = useState<AgentSignal>(null);
+  const [agentOpen, setAgentOpen] = useState(Boolean(initialAgentSessionId));
+  const [agentSignal, setAgentSignal] = useState<AgentSignal>(
+    initialAgentSessionId
+      ? { seq: Date.now(), sessionId: initialAgentSessionId }
+      : null,
+  );
   const [agentActive, setAgentActive] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   // 待确认/已确认 buttons only open the list modal. They must NOT

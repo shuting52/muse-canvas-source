@@ -102,6 +102,7 @@ type Settings = {
   style: string;
   count: number;
   studio: StudioSettings | null;
+  voice: string;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -115,9 +116,10 @@ const DEFAULT_SETTINGS: Settings = {
   style: "",
   count: 1,
   studio: null,
+  voice: "",
 };
 
-const PILLS = ["舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布", "视频反解", "剧本资产一站成片", "电影广告全能导演", "角色四视图"];
+const PILLS = ["口播包装", "手绘知识动画", "资讯快报", "定格动画", "舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布"];
 
 const MODE_LABEL: Record<Settings["mode"], string> = {
   fullauto: "全自动",
