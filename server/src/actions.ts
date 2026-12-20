@@ -713,6 +713,10 @@ function referenceRoleOf(node: CanvasNode): string {
   if (node.studioRole === "prop" || /^道具[-·]/.test(node.title)) return "prop";
   // 工具箱一键入口： 参考图复刻风格的参考图、声音复刻的声音样本。
   if (/风格参考/.test(node.title) && node.type === "image") return "style-reference";
+  // 锁头图批量： the head image is the design template for the
+  // whole batch — layout/background/lettering/decorations/palette
+  // locked, only the wording changes per image.
+  if (/^头图锁定/.test(node.title) && node.type === "image") return "head-lock";
   if (/声音样本/.test(node.title) && node.type === "audio") return "voice-sample";
   return "";
 }
@@ -725,6 +729,7 @@ const REFERENCE_ROLE_LABEL: Record<string, string> = {
   "reference-video": "参考视频（参考其动作/运镜/节奏/风格生成新视频）",
   "benchmark-video": "对标视频（反推其剧情结构/剪辑逻辑/提示词模板，只拆方法不照抄内容）",
   "style-reference": "风格参考图（复刻其画风/配色/光线/构图，主体按提示词换新）",
+  "head-lock": "头图锁定（整批设计模板：版式/背景/字体风格/装饰/配色/光影/边框全按头图，只换主标题文字）",
   "voice-sample": "声音样本（贴近其音色/语速/语气配音）",
 };
 
@@ -872,6 +877,9 @@ function generationTaskMessage(job: GenerationJob): string {
   );
   const hasStyleRef = job.referenceMedia.some(
     (r) => r.role === "style-reference" && r.url,
+  );
+  const hasHeadLock = job.referenceMedia.some(
+    (r) => r.role === "head-lock" && r.url,
   );
   const hasVoiceSample = job.referenceMedia.some(
     (r) => r.role === "voice-sample" && r.url,
@@ -1376,6 +1384,7 @@ const ART_TEXT_SKILL_NAMES = new Set([
   "节日贺卡艺术字",
   "店铺招牌Logo字",
   "表情包改字",
+  "锁头图批量",
 ]);
 const ART_TEXT_GUIDE = [
   `【艺术字规则 — 本次运行按这个执行】`,
@@ -1383,6 +1392,7 @@ const ART_TEXT_GUIDE = [
   `风格锁定：只锁一种字效（霓虹发光/金属质感/书法笔意/童趣圆润/甜心奶油/国潮纹样/黑金高级/冰晶透亮/火焰炽热/水墨晕染/像素游戏/3D立体），提示词写清材质、配色、光影与装饰元素，整图统一不混搭；装饰不遮挡笔画，字形完整、层级清楚（主标题最大、副标题小一号排齐）、安全边距足够、缩略图也读得清。`,
   `参考图锁定：用户 @引用/上传的产品图/角色图/样式图是定版资产（asset=true），连入成图节点，enqueueGeneration 时 referenceMedia 真传，提示词写死主体外观/配色/细节不变、只加字换背景，参考图原有文字不照抄。产品类同时遵守电商规则（卖点价格不编造、不用违禁词）；没有参考图不凭空编主体冒充。`,
   `小样多版与定稿：成图节点 count=2（用户要更多就 4）一次出多版小样——同文案、同风格锁定，每版换构图/配色细节；用户挑中一版后在同一节点重生成定稿（count=1、高清），绝不另建「定稿」重复节点。布局左→右：文案与风格锁定（+参考图）在左，成图在右。`,
+  `锁头图批量：用户给一张头图（或指定画布上已生成的一张）+多条文字时，按头图锁定批量做——头图建/标为「头图锁定」图片节点（asset=true）作设计模板，每条文字一个图片节点连线引用头图，提示词写死头图锁定铁律（版式/背景/字体风格/装饰/配色/光影/边框全按头图，只换主标题文字、逐字锁定、旧文字不照抄），enqueue 时 referenceMedia 真传头图（role=head-lock）且 params 带 textLock 逐张验字；一次最多 100 张，超过就分批并在汇报里说明。面板版入口在艺术字助手「锁头图批量」模式（队列进度/暂停/继续）。`,
   `验字交付（错字不许交付）：enqueueGeneration 成图时 params 必须带 textLock={"main":"<主标题原文>","subtitle":"<副标题原文，没有填空字符串>"}，提示词里把主标题逐字拆开写（共N字、第1字「x」、第2字「y」…）并声明标准字形、禁止自创伪字。生成任务会自动逐字验字：图上文字和锁定文案对不上就拒绝回填、自动修字/重生成（最多3次），验不过节点会如实失败而不是交付乱码图。海报/贺卡/招牌/封面等一切图上带标题文字的图片同理带 textLock。汇报时写明验字结果（主标题逐字通过/重生成了几次/未通过原因）。`,
   `分类版式：姓氏头像壁纸=姓氏大字居中55%–65%、副标题下方（1:1/9:16）；艺术字海报=标题主视觉+主题元素入笔画（3:4）；产品详情=卖点大字+产品完整露出（3:4）；直播展台=大字上部/两侧、正中留主播位（16:9）；婚庆=名字居中+花艺环绕+日期小字（3:4）；节日贺卡=祝福大字+节日元素+底部落款区（3:4）；招牌Logo=店名横排正面平视+品类小字（16:9）；表情包=角色主体+描边大字不挡脸（1:1）。`,
 ].join("\n");

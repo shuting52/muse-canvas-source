@@ -41,7 +41,10 @@ ArtTextPanel,
 artTextCategoryMeta,
 artTextStyleRecipe,
 buildArtTextPrompt,
+buildHeadLockPrompt,
+HEAD_LOCK_MAX,
 type ArtTextOptions,
+type HeadLockOptions,
 } from "./artText";
 import {
 TimelineDock,
@@ -367,6 +370,9 @@ function referenceRoleOf(node: CanvasNode): string {
   // 工具箱一键入口 (mirrors the server): style-replica reference
   // image and voice-clone sample travel with explicit roles.
   if (/风格参考/.test(node.title) && node.type === "image") return "style-reference";
+  // 锁头图批量： the head image locks the whole design, only the
+  // wording changes (mirrors the server).
+  if (/^头图锁定/.test(node.title) && node.type === "image") return "head-lock";
   if (/声音样本/.test(node.title) && node.type === "audio") return "voice-sample";
   return "";
 }
@@ -380,13 +386,15 @@ function referenceRoleRank(role: string): number {
         ? 2
         : role === "prop"
           ? 3
-          : role === "style-reference" || role === "voice-sample"
+          : role === "head-lock"
             ? 4
-            : role === "benchmark-video"
+            : role === "style-reference" || role === "voice-sample"
               ? 5
-              : role === "reference-video"
+              : role === "benchmark-video"
                 ? 6
-                : 7;
+                : role === "reference-video"
+                  ? 7
+                  : 8;
 }
 
 /* ------------------------------------------------------------------ */
@@ -4858,6 +4866,27 @@ export function CanvasWorkspace({
   const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
   // 艺术字助手 (artText.tsx): top-bar button left of 短剧工作室.
   const [artTextOpen, setArtTextOpen] = useState(false);
+  // 锁头图批量 queue: up to 100 wording lines generated from one
+  // locked head image, a few at a time so a big batch never floods
+  // the generation queue at once. The ref holds the live queue;
+  // the state mirrors progress for the floating pill （暂停/继续/
+  // 取消剩余）. Completion is observed from node statuses below.
+  const headLockBatchRef = useRef<{
+    queue: Array<{ node: CanvasNode; head: CanvasNode }>;
+    active: Map<string, "starting" | "generating">;
+    paused: boolean;
+    total: number;
+    finished: number;
+    failed: number;
+  } | null>(null);
+  const [headLockBatch, setHeadLockBatch] = useState<{
+    total: number;
+    finished: number;
+    failed: number;
+    active: number;
+    queued: number;
+    paused: boolean;
+  } | null>(null);
   // 导演台 / 剪辑台分工： director = plan & generate on the canvas;
   // editor = timeline expanded under the same canvas for fine-cut +
   // compose. The dock always opens as a slim bar by default (user:
@@ -9049,6 +9078,169 @@ export function CanvasWorkspace({
     [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
   );
 
+  // 锁头图批量 queue pump: at most 4 batch images generating at
+  // once; the rest wait in line. Pause stops starting new ones
+  // (in-flight ones finish), resume continues, cancel drops the
+  // remaining queue. Progress pill mirrors the ref.
+  const syncHeadLockBatch = useCallback(() => {
+    const batch = headLockBatchRef.current;
+    if (!batch) return;
+    setHeadLockBatch({
+      total: batch.total,
+      finished: batch.finished,
+      failed: batch.failed,
+      active: batch.active.size,
+      queued: batch.queue.length,
+      paused: batch.paused,
+    });
+  }, []);
+
+  const pumpHeadLockBatch = useCallback(() => {
+    const batch = headLockBatchRef.current;
+    if (!batch || batch.paused) return;
+    while (batch.active.size < 4 && batch.queue.length) {
+      const item = batch.queue.shift();
+      if (!item) break;
+      batch.active.set(item.node.id, "starting");
+      void handleGenerate(item.node, [item.head]).then((ok) => {
+        const current = headLockBatchRef.current;
+        if (!current || ok) return;
+        // Enqueue refused (locked/full): count it finished-failed
+        // and keep the queue moving instead of stalling.
+        if (current.active.delete(item.node.id)) {
+          current.finished += 1;
+          current.failed += 1;
+          syncHeadLockBatch();
+          pumpHeadLockBatch();
+        }
+      });
+    }
+    syncHeadLockBatch();
+  }, [handleGenerate, syncHeadLockBatch]);
+
+  // Batch completion is observed from node statuses (the same
+  // poll that backfills results), so progress stays truthful
+  // across pause/resume and per-node 停止生成.
+  useEffect(() => {
+    const batch = headLockBatchRef.current;
+    if (!batch || !batch.active.size) return;
+    let changed = false;
+    for (const [nodeId, phase] of [...batch.active.entries()]) {
+      const node = nodes.find((n) => n.id === nodeId);
+      if (!node) {
+        batch.active.delete(nodeId);
+        batch.finished += 1;
+        changed = true;
+      } else if (node.status === "generating") {
+        if (phase !== "generating") {
+          batch.active.set(nodeId, "generating");
+          changed = true;
+        }
+      } else if (node.status === "done" || node.status === "failed") {
+        batch.active.delete(nodeId);
+        batch.finished += 1;
+        if (node.status === "failed") batch.failed += 1;
+        changed = true;
+      } else if (node.status === "draft" && phase === "generating") {
+        // User stopped this one mid-flight.
+        batch.active.delete(nodeId);
+        batch.finished += 1;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (!batch.queue.length && !batch.active.size) {
+      const { total, finished, failed } = batch;
+      headLockBatchRef.current = null;
+      setHeadLockBatch({ total, finished, failed, active: 0, queued: 0, paused: false });
+      showToast(
+        failed
+          ? `锁头图批量完成 ${finished}/${total}，其中 ${failed} 张失败（节点上有原因，可单独重试）`
+          : `锁头图批量全部完成 ${finished}/${total} 张，已按头图设计逐张回填`,
+      );
+      return;
+    }
+    syncHeadLockBatch();
+    pumpHeadLockBatch();
+  }, [nodes, pumpHeadLockBatch, showToast, syncHeadLockBatch]);
+
+  // 锁头图批量： head image node （头图锁定， design template) + one
+  // image node per wording line in a grid, each wired to the head
+  // and generated from it as reference — only the text changes.
+  // Max 100 lines; queued 4 at a time with pause/resume.
+  const runArtTextBatch = useCallback(
+    async (file: File, options: HeadLockOptions) => {
+      const lines = options.lines.map((line) => line.trim()).filter(Boolean);
+      if (!lines.length) throw new Error("先写要批量生成的文字，每行一条。");
+      if (lines.length > HEAD_LOCK_MAX) {
+        throw new Error(`一次最多批量 ${HEAD_LOCK_MAX} 张，你写了 ${lines.length} 行。`);
+      }
+      if (headLockBatchRef.current) {
+        throw new Error("上一批锁头图批量还在跑，等它完成或在进度条上取消剩余，再开始新一批。");
+      }
+      if (stateRef.current.nodes.length + lines.length + 1 > 490) {
+        throw new Error("这张画布节点快满了，换一张画布再批量生成。");
+      }
+      const uploaded = await uploadToSpace(file);
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const headNode = blankNode("image", origin.x, origin.y, {
+        title: `头图锁定·${stamp}`,
+        content:
+          "头图锁定：这张图是整批的设计模板——版式构图、背景、字体风格与材质、装饰元素、配色、光影、边框全部锁定。后面每张只换主标题文字，其它一律不变；头图上的旧文字不照抄。",
+        mediaUrl: uploaded.url,
+        thumbUrl: uploaded.thumbUrl,
+        status: "done",
+        aspect: options.aspect,
+        asset: true,
+      });
+      const cols = Math.min(10, Math.max(2, Math.ceil(Math.sqrt(lines.length))));
+      const gridX = origin.x + nodeW(headNode) + 180;
+      const batchNodes = lines.map((line, i) =>
+        blankNode("image", gridX + (i % cols) * 400, origin.y + Math.floor(i / cols) * 560, {
+          title: `头图批量${i + 1}·${line.slice(0, 12)}·${stamp}`,
+          content: buildHeadLockPrompt(line, options.subtitle, options.aspect, i, lines.length),
+          aspect: options.aspect,
+          count: 1,
+        }),
+      );
+      addNodes(
+        [headNode, ...batchNodes],
+        batchNodes.map((n) => ({ id: uid(), from: headNode.id, to: n.id })),
+        false,
+      );
+      setSelectedIds([headNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(headNode), 80);
+      await withGenerateGate(
+        lines.length,
+        "生成前确认",
+        `将锁头图批量生成 ${lines.length} 张：全部按头图设计、只换文字，逐张验字。确认开始？`,
+        async () => {
+          headLockBatchRef.current = {
+            queue: batchNodes.map((node) => ({ node, head: headNode })),
+            active: new Map(),
+            paused: false,
+            total: lines.length,
+            finished: 0,
+            failed: 0,
+          };
+          syncHeadLockBatch();
+          pumpHeadLockBatch();
+        },
+      );
+      showToast(`锁头图批量开始：共 ${lines.length} 张，按头图设计逐张生成回填，可暂停/继续`);
+    },
+    [
+      addNodes,
+      pumpHeadLockBatch,
+      showToast,
+      syncHeadLockBatch,
+      toolChainOrigin,
+      uploadToSpace,
+      withGenerateGate,
+    ],
+  );
+
   const runStyleReplica = useCallback(
     async (file: File, subject: string, aspect: PowerAspect) => {
       const { url, thumbUrl } = await uploadToSpace(file);
@@ -12412,6 +12604,79 @@ export function CanvasWorkspace({
           </div>
         )}
 
+        {headLockBatch && (
+          <div
+            role="status"
+            aria-label={`锁头图批量进度：已完成 ${headLockBatch.finished}/${headLockBatch.total} 张`}
+            className="glass-strong absolute bottom-safe-offset-24 left-1/2 z-[70] flex w-max max-w-[94vw] -translate-x-1/2 flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full px-4 py-2 text-sm font-medium text-white"
+          >
+            <span>
+              锁头图批量 {headLockBatch.finished}/{headLockBatch.total}
+              {headLockBatch.active > 0 ? ` · 生成中 ${headLockBatch.active}` : ""}
+              {headLockBatch.queued > 0 ? ` · 排队 ${headLockBatch.queued}` : ""}
+              {headLockBatch.failed > 0 ? ` · 失败 ${headLockBatch.failed}` : ""}
+              {headLockBatch.paused ? " · 已暂停" : ""}
+            </span>
+            <span className="h-1.5 w-24 overflow-hidden rounded-full bg-white/15" aria-hidden="true">
+              <span
+                className="block h-full rounded-full bg-amber-300 transition-all"
+                style={{ width: `${headLockBatch.total ? Math.round((headLockBatch.finished / headLockBatch.total) * 100) : 0}%` }}
+              />
+            </span>
+            {headLockBatch.queued > 0 || headLockBatch.active > 0 ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={headLockBatch.paused ? "继续锁头图批量生成" : "暂停锁头图批量生成（已开始的会生成完）"}
+                  onClick={() => {
+                    const batch = headLockBatchRef.current;
+                    if (!batch) return;
+                    batch.paused = !batch.paused;
+                    syncHeadLockBatch();
+                    if (!batch.paused) pumpHeadLockBatch();
+                  }}
+                  className="min-h-11 rounded-full bg-white/10 px-3.5 py-1.5 text-[13px] transition hover:bg-white/20 active:scale-[0.98]"
+                >
+                  {headLockBatch.paused ? "继续" : "暂停"}
+                </button>
+                {headLockBatch.queued > 0 && (
+                  <button
+                    type="button"
+                    aria-label="取消锁头图批量剩余排队的张数"
+                    onClick={() => {
+                      const batch = headLockBatchRef.current;
+                      if (!batch) return;
+                      const dropped = batch.queue.length;
+                      batch.queue = [];
+                      batch.finished += dropped;
+                      batch.failed += dropped;
+                      if (!batch.active.size) {
+                        headLockBatchRef.current = null;
+                        setHeadLockBatch({ ...headLockBatch, finished: batch.finished, failed: batch.failed, queued: 0, active: 0, paused: false });
+                      } else {
+                        syncHeadLockBatch();
+                      }
+                      showToast(`已取消剩余 ${dropped} 张排队，已开始的会生成完`);
+                    }}
+                    className="min-h-11 rounded-full bg-rose-500/80 px-3.5 py-1.5 text-[13px] transition hover:bg-rose-500 active:scale-[0.98]"
+                  >
+                    取消剩余
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                aria-label="关闭锁头图批量进度"
+                onClick={() => setHeadLockBatch(null)}
+                className="min-h-11 rounded-full bg-white/10 px-3.5 py-1.5 text-[13px] transition hover:bg-white/20 active:scale-[0.98]"
+              >
+                关闭
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Not display:none — some webviews refuse a programmatic
             click() on a display:none file input, which reads as
             「点了没反应」. Keep it rendered but invisible. */}
@@ -12862,6 +13127,7 @@ export function CanvasWorkspace({
         open={artTextOpen}
         onClose={() => setArtTextOpen(false)}
         onGenerate={runArtText}
+        onGenerateBatch={runArtTextBatch}
       />
 
       <SkillCenter

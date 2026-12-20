@@ -238,6 +238,39 @@ export function buildArtTextPrompt(options: ArtTextOptions, hasReference: boolea
   return lines.filter(Boolean).join("\n");
 }
 
+// 锁头图批量： one head image locks the whole design — layout,
+// background, lettering style/material, decorations, palette,
+// lighting, frame — and every following image only swaps the
+// wording. The user types one line per image (max 100); each line
+// becomes its own canvas node generated from the head image as
+// reference, queued a few at a time with pause/resume, and every
+// image still goes through the server's 验字 gate.
+export const HEAD_LOCK_MAX = 100;
+
+export type HeadLockOptions = {
+  lines: string[];
+  subtitle: string;
+  aspect: ArtTextAspect;
+};
+
+export function buildHeadLockPrompt(
+  line: string,
+  subtitle: string,
+  aspect: ArtTextAspect,
+  index: number,
+  total: number,
+): string {
+  return [
+    `锁头图批量第 ${index + 1}/${total} 张（画幅 ${aspect}）：严格按照参考的「头图锁定」图片的设计生成这一张。`,
+    "头图锁定铁律（最高优先级）：版式构图、背景、字体风格与材质、装饰元素及其位置、配色、光影、边框，全部与头图保持一致——看起来就是同一套设计模板出的图。唯一允许变化的是文字内容本身：把头图上的主标题换成下面锁定的新文字，字的位置、大小层级、字体效果与头图的主标题一致（新文字长短不同时只微调字号适配原位置，不改版式）。除文字外其它一律不变：不换背景、不增删装饰、不改配色、不改构图、不加新元素。",
+    `主标题文字（逐字锁定，一个字都不能改、不能多、不能少）：「${line}」，${spellChars(line)}。每个字都必须是真实存在的标准字形，笔画完整结构正确，不许多一笔少一笔、不许自创字/形近伪字。`,
+    subtitle
+      ? `副标题文字（逐字锁定）：「${subtitle}」，${spellChars(subtitle)}，位置与样式按头图的副标题来。`
+      : "没有副标题：头图上的副标题/小字位置不要自己编新小字，其它装饰照旧。",
+    "头图上原有的旧文字不要照抄进画面，只保留新锁定的文字；画面里不许出现多余字母/拼音/英文/水印。生成后会逐字验字并核对与头图的设计一致性，错字或版式跑偏自动重生成，验不过不交付。",
+  ].join("\n");
+}
+
 const ASPECTS: ArtTextAspect[] = ["9:16", "16:9", "1:1", "3:4"];
 const COUNTS = [1, 2, 4];
 
@@ -245,11 +278,17 @@ export function ArtTextPanel({
   open,
   onClose,
   onGenerate,
+  onGenerateBatch,
 }: {
   open: boolean;
   onClose: () => void;
   onGenerate: (file: File | null, options: ArtTextOptions) => Promise<void>;
+  onGenerateBatch: (file: File, options: HeadLockOptions) => Promise<void>;
 }) {
+  const [mode, setMode] = useState<"single" | "batch">("single");
+  const [batchText, setBatchText] = useState("");
+  const [batchSubtitle, setBatchSubtitle] = useState("");
+  const [batchAspect, setBatchAspect] = useState<ArtTextAspect>("1:1");
   const [category, setCategory] = useState<ArtTextCategory>("surname");
   const [mainText, setMainText] = useState("");
   const [subtitle, setSubtitle] = useState("");
@@ -315,6 +354,45 @@ export function ArtTextPanel({
     }
   };
 
+  const batchLines = batchText
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const startBatch = async () => {
+    if (!file) {
+      setError("先选一张头图：后面的图全部按它的设计生成，只换文字。");
+      return;
+    }
+    if (!batchLines.length) {
+      setError("先写要批量生成的文字，每行一条，一行就是一张图。");
+      return;
+    }
+    if (batchLines.length > HEAD_LOCK_MAX) {
+      setError(
+        `一次最多批量 ${HEAD_LOCK_MAX} 张，你写了 ${batchLines.length} 行，删掉多出的 ${batchLines.length - HEAD_LOCK_MAX} 行再生成。`,
+      );
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setDone("");
+    try {
+      await onGenerateBatch(file, {
+        lines: batchLines,
+        subtitle: batchSubtitle.trim(),
+        aspect: batchAspect,
+      });
+      setDone(
+        `已锁定头图并开始批量生成 ${batchLines.length} 张：全部按头图设计、只换文字，逐张回填并验字。关掉面板能在画布上看队列进度，可暂停/继续。`,
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "没成功，再试一次");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const inputCls =
     "w-full rounded-2xl border border-white/10 bg-black/40 px-3.5 py-2.5 text-sm leading-relaxed outline-none placeholder:text-[var(--dim)]/80 focus:border-amber-300/40";
   const chipCls = (active: boolean) =>
@@ -357,6 +435,150 @@ export function ArtTextPanel({
 
         <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-5 pb-5">
           <div className="flex flex-col gap-3.5">
+            <div className="grid grid-cols-2 gap-1 rounded-full bg-black/40 p-1" role="group" aria-label="艺术字生成模式">
+              <button
+                type="button"
+                aria-label="模式：单张生成"
+                aria-pressed={mode === "single"}
+                onClick={() => { setMode("single"); setError(""); setDone(""); }}
+                className={`min-h-11 rounded-full px-3 py-2 text-sm transition active:scale-[0.98] ${mode === "single" ? "bg-amber-300 font-semibold text-[#2b1a04]" : "text-[#c9c9d1] hover:text-white"}`}
+              >
+                单张生成
+              </button>
+              <button
+                type="button"
+                aria-label="模式：锁头图批量（头图锁定设计，只换文字，最多100张）"
+                aria-pressed={mode === "batch"}
+                onClick={() => { setMode("batch"); setError(""); setDone(""); }}
+                className={`min-h-11 rounded-full px-3 py-2 text-sm transition active:scale-[0.98] ${mode === "batch" ? "bg-amber-300 font-semibold text-[#2b1a04]" : "text-[#c9c9d1] hover:text-white"}`}
+              >
+                锁头图批量
+              </button>
+            </div>
+            {mode === "batch" ? (
+              <>
+                <p className="text-xs leading-relaxed text-[var(--dim)]">
+                  选一张头图锁定它的版式、背景、字体风格、装饰和配色，后面每行文字生成一张，只变文字、其它全部不变。一次最多 {HEAD_LOCK_MAX} 张，逐张回填并验字。
+                </p>
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                    头图（锁定设计：版式/背景/字体/装饰/配色全按它）
+                  </span>
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="锁头图批量的头图"
+                    className="hidden"
+                    onChange={(e) => {
+                      setFile(e.target.files?.[0] ?? null);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-label={file ? `头图：已选 ${file.name}，点击更换` : "头图：点击选择一张作为设计模板"}
+                    onClick={() => fileRef.current?.click()}
+                    className="flex min-h-12 w-full items-center gap-2.5 rounded-2xl border border-dashed border-white/20 bg-black/30 px-3.5 py-2.5 text-left text-sm transition hover:border-amber-300/50 hover:bg-black/40"
+                  >
+                    <span className="shrink-0 text-amber-300">
+                      <IconUpload size={17} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">
+                        {file ? file.name : "点击选择头图"}
+                      </span>
+                      <span className="block text-xs text-[var(--dim)]">
+                        {file ? "已锁定这张的设计，点这里可以换一张" : "比如已生成好的一张姓氏壁纸/贺卡/海报"}
+                      </span>
+                    </span>
+                    {file && (
+                      <span className="shrink-0 text-emerald-300">
+                        <IconCheck size={16} />
+                      </span>
+                    )}
+                  </button>
+                  {preview && (
+                    <img
+                      src={preview}
+                      alt="已锁定的头图预览"
+                      className="mt-2 max-h-44 w-full rounded-2xl bg-black/40 object-contain"
+                    />
+                  )}
+                </div>
+                <div>
+                  <label htmlFor="art-text-batch-lines" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                    批量文字（每行一条，一行一张图）
+                  </label>
+                  <textarea
+                    id="art-text-batch-lines"
+                    aria-label="批量文字，每行一条"
+                    value={batchText}
+                    onChange={(e) => setBatchText(e.target.value)}
+                    placeholder={"例如：\n张氏平安\n李氏喜乐\n王氏顺遂"}
+                    rows={6}
+                    className={`${inputCls} resize-y`}
+                  />
+                  <p className={`mt-1 text-xs ${batchLines.length > HEAD_LOCK_MAX ? "text-rose-300" : "text-[var(--dim)]"}`}>
+                    已写 {batchLines.length} 行 = {batchLines.length} 张（上限 {HEAD_LOCK_MAX} 张）
+                    {batchLines.length > HEAD_LOCK_MAX ? `，超出 ${batchLines.length - HEAD_LOCK_MAX} 张，删掉多出的行` : ""}
+                  </p>
+                </div>
+                <div>
+                  <label htmlFor="art-text-batch-subtitle" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                    统一副标题（可不写，写了每张都带）
+                  </label>
+                  <input
+                    id="art-text-batch-subtitle"
+                    aria-label="统一副标题"
+                    value={batchSubtitle}
+                    onChange={(e) => setBatchSubtitle(e.target.value)}
+                    placeholder="例如：平安喜乐 · 万事顺遂"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <span className="mb-1 block text-xs text-[var(--dim)]">画幅（跟头图一致最好）</span>
+                  <div className="flex gap-1" role="group" aria-label="锁头图批量画幅">
+                    {ASPECTS.map((item) => (
+                      <button
+                        key={item}
+                        type="button"
+                        aria-label={`批量画幅 ${item}`}
+                        aria-pressed={batchAspect === item}
+                        onClick={() => setBatchAspect(item)}
+                        className={chipCls(batchAspect === item)}
+                      >
+                        {item}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {error && <p className="text-sm text-rose-300">{error}</p>}
+                {done && <p className="text-sm leading-relaxed text-emerald-300">{done}</p>}
+                <button
+                  type="button"
+                  aria-label={`开始锁头图批量生成 ${batchLines.length} 张`}
+                  disabled={busy}
+                  onClick={() => void startBatch()}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3 text-[15px] font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+                >
+                  <IconSparkles size={17} />
+                  {busy ? "正在锁定头图并建批量节点…" : `锁头图批量生成（${batchLines.length} 张）`}
+                </button>
+                {done && (
+                  <button
+                    type="button"
+                    aria-label="关掉艺术字助手，去画布看批量队列"
+                    onClick={onClose}
+                    className="min-h-11 w-full rounded-full bg-white/8 px-4 py-2 text-sm font-medium transition hover:bg-white/12"
+                  >
+                    去画布看批量进度
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
             <div>
               <span className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
                 做什么用
@@ -580,6 +802,8 @@ export function ArtTextPanel({
               >
                 去画布看节点
               </button>
+            )}
+              </>
             )}
           </div>
         </div>
