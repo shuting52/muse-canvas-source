@@ -1,9 +1,12 @@
-# Muse画布大王 · 安卓端
+# Muse画布大王 · 安卓端 v0.2.0
 
-原生 Kotlin 无限画布（包名 `top.muse.canvas`）：文本/图片/视频/音频/脚本/合成节点、连线、拖动缩放、本地保存。
+**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.2.0/muse-canvas.apk
 
-- **下载 APK（v0.1.0）**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.1.0/muse-canvas.apk
-- **安装**：点开 APK 安装，未知来源提示时允许本次安装。
-- **如实说明**：本端生成尚未接入，不假生成；真生成用 Windows 端（卡密 + 登录 Muse 私有画布）或网页版空间。见上级 [`../README.md`](../README.md) 三端总览。
-- **独立仓库**：https://github.com/shuting52/muse-canvas-android
-- **构建**：JDK 17 + Gradle 8.7，本目录 `gradle assembleDebug`，产物 `app/build/outputs/apk/debug/app-debug.apk`；或用主仓库 Actions「Build Android APK」一键构建。
+**与原画布空间一模一样**：打开 App → 登录你自己的 Muse 账号（只登录一次，保持登录）→ 自动进入空间「Muse画布大王」。创作台首页、218 Skill、短剧工作室、Agent 全自动、电商工坊、艺术字助手全部原样，原节点、真生成（用自己账号额度）。
+
+- 不再是本地画布壳子；旧版 v0.1.0 本地形态已停用。
+- 支持上传参考图/视频/音频（文件选择）、语音输入（麦克风权限）、下载成片到系统下载目录、返回键后退。
+- 自动进入只点明确标着空间名/空间入口的元素，找不到停下提示手动打开；顶部「自动进画布」可重试。
+- 安装：点开 APK，未知来源提示时允许本次安装。
+- 三端总览（安卓/Windows/网页）：../README.md
+- 构建：JDK 17 + Gradle 8.7，本目录 `gradle assembleDebug`；或 GitHub Actions 自动构建发 Release。

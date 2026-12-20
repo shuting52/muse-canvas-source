@@ -23,7 +23,7 @@
       ]
     }
   },
-  "description": "Muse画布大王 Windows 桌面版（先过卡密，再登录 Muse 用私有版画布）",
+  "description": "Muse画布大王 Windows 桌面版（登录 Muse 账号自动进原画布空间，真功能真生成）",
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
@@ -35,5 +35,5 @@
     "dist": "electron-builder --win portable --x64",
     "start": "electron ."
   },
-  "version": "0.7.2"
+  "version": "0.8.0"
 }

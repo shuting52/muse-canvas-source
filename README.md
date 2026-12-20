@@ -8,13 +8,15 @@
 
 ---
 
-## 三端入口（安卓 / Windows / 网页）
+## 三端入口（安卓 / Windows / 网页 · 与原画布空间一模一样）
+
+三端都是同一件事：**登录你自己的 Muse 账号 → 自动进入原画布空间「Muse画布大王」**，原功能、原节点、真生成（用自己账号额度）。不再有本地画布壳子。
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.1.0/muse-canvas.apk) | v0.1.0 | 原生画布形态版：节点、连线、本地保存；生成未接入，不假生成。源码 [`platforms/android/`](platforms/android/)，独立仓库 [https://github.com/shuting52/muse-canvas-android](https://github.com/shuting52/muse-canvas-android) |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.7.2/MuseCanvasWindows.exe) | v0.7.2 | 便携版免安装：先过卡密，再登录自己的 Muse 账号进私有画布真生成；另有本地画布页签。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 [https://github.com/shuting52/muse-canvas-windows](https://github.com/shuting52/muse-canvas-windows) |
-| 🌐 网页版 | [公开体验版](https://muse.ai/s/libtvshi-wu-xian-hua-bu-gong-kai-ban-lxr75xhxnxfxexuvxb/bHWreMPeRSXSTwNwsJ2nELylxtP0QmYHtSMCip_Jb5M) · 登录 [Muse](https://muse.ai) 打开自己的「Muse画布大王」空间 | 随空间更新 | 私有画布真生成在 Muse 空间里（本仓库即其源码）；公开体验版为本地形态，生成待接入。说明 [`platforms/web/`](platforms/web/) |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.2.0/muse-canvas.apk) | v0.2.0 | 打开 App 登录 Muse，自动进原空间；支持上传参考素材、语音输入、下载成片。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.0/MuseCanvasWindows.exe) | v0.8.0 | 便携版免安装：登录 Muse 自动进原空间。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse画布大王」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
 

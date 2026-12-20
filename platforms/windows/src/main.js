@@ -19,8 +19,7 @@ function createWindow() {
   });
   const menu = Menu.buildFromTemplate([
     { label: '画布', submenu: [
-      { label: '打开原画布（真生成）', click: () => win.webContents.executeJavaScript("document.getElementById('btnReal').click()") },
-      { label: '本地画布', click: () => win.webContents.executeJavaScript("document.getElementById('btnLocal').click()") },
+      { label: '自动进画布', click: () => win.webContents.executeJavaScript("document.getElementById('btnAuto').click()") },
       { type: 'separator' },
       { label: '刷新', accelerator: 'CmdOrCtrl+R', click: () => win.webContents.executeJavaScript("document.getElementById('wv').reload()") },
       { label: '后退', accelerator: 'Alt+Left', click: () => win.webContents.executeJavaScript("var w=document.getElementById('wv');if(w.canGoBack())w.goBack()") },
@@ -29,7 +28,7 @@ function createWindow() {
       { label: '退出', role: 'quit' }
     ]},
     { label: '说明', submenu: [
-      { label: '怎么打开原画布', click: () => win.webContents.executeJavaScript("alert('1. 在本窗口登录你的 Muse 账号（只登录一次，保持登录）\\n2. 在左侧栏或 Library 里打开空间「Muse画布大王」\\n3. 那就是你的原画布：原节点、原媒体、真生成\\n\\n本地版只是离线示例，不能生成。')") }
+      { label: '怎么打开原画布', click: () => win.webContents.executeJavaScript("alert('1. 在本窗口登录你的 Muse 账号（只登录一次，保持登录）\\n2. 登录后自动进入空间「Muse画布大王」\\n3. 跟原画布空间一模一样：原节点、原媒体、真生成')") }
     ]}
   ]);
   Menu.setApplicationMenu(menu);
