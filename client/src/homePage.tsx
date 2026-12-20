@@ -744,7 +744,11 @@ export function HomePage({
   }, [canvases]);
 
   useEffect(() => {
-    void load();
+    // Static first paint first: the creation desk renders from
+    // cache/skeleton immediately; the server list fills in after
+    // the first frame so a slow action never hangs the home page.
+    const t = window.setTimeout(() => void load(), 350);
+    return () => window.clearTimeout(t);
   }, [load]);
 
   useEffect(() => {

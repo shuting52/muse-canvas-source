@@ -131,7 +131,7 @@ function waitForStylesheet(): Promise<void> {
     };
     link.addEventListener("load", () => done(true), { once: true });
     link.addEventListener("error", () => done(false), { once: true });
-    window.setTimeout(() => done(false), 1500);
+    window.setTimeout(() => done(false), 400);
   });
 }
 
@@ -142,7 +142,7 @@ function waitForStylesheet(): Promise<void> {
 // `.hatch-space-root[data-hatch-space-root]` to apply mobile safe-area
 // insets (notches, gesture bars, etc.), correct viewport sizing, and the
 // hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-20-white-screen-isolation";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-20-static-first-paint";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   createRoot(rootEl).render(
