@@ -3,6 +3,7 @@ package top.muse.canvas
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,14 +30,34 @@ import android.widget.ProgressBar
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import kotlin.concurrent.thread
 
 /**
- * Muse画布大王 安卓端 v0.3.0
+ * Muse画布大王 安卓端 v0.4.0
  * 登录自己的 Muse 账号后，自动进入原画布空间「Muse画布大王」：
  * 与空间里一模一样的功能、原节点、真生成（用自己账号额度）。
  * 不再是本地画布壳子。
+ *
+ * v0.4.0 起：应用内更新（启动自动检测新版本→弹窗更新内容→应用内
+ * 下载进度条→下载完成直接安装替换，不跳浏览器）+ 统一固定签名
+ * （v1+v2+v3 同一证书），以后新版本直接覆盖安装，不用卸载旧版。
  */
 class MainActivity : Activity() {
+
+    companion object {
+        // In-app update manifest, always the newest release's version.json.
+        const val UPDATE_URL =
+            "https://github.com/shuting52/muse-canvas-android/releases/latest/download/version.json"
+    }
     private lateinit var web: WebView
     private lateinit var tip: TextView
     private lateinit var mask: LinearLayout
@@ -180,6 +201,7 @@ class MainActivity : Activity() {
         bar.addView(tip)
         bar.addView(barButton("自动进画布") { startAuto() })
         bar.addView(barButton("刷新") { web.reload(); startAuto() })
+        bar.addView(barButton("检查更新") { checkUpdate(manual = true) })
         root.addView(bar)
 
         web = WebView(this).apply {
@@ -321,6 +343,247 @@ class MainActivity : Activity() {
             web.loadUrl("https://muse.ai")
         } else {
             web.restoreState(savedInstanceState)
+        }
+
+        // Auto-check for a newer release on launch (silent unless found).
+        checkUpdate(manual = false)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the "install unknown apps" settings screen: continue
+        // installing the already-downloaded update if permission granted.
+        val pending = pendingInstall
+        if (pending != null && pending.exists() &&
+            packageManager.canRequestPackageInstalls()
+        ) {
+            pendingInstall = null
+            launchInstaller(pending)
+        }
+    }
+
+    // ---------- In-app update ----------
+
+    private var checkingUpdate = false
+    private var downloading = false
+    @Volatile private var downloadCancelled = false
+    private var pendingInstall: File? = null
+
+    private fun toast(msg: String) =
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun currentVersionCode(): Long =
+        packageManager.getPackageInfo(packageName, 0).longVersionCode
+
+    private fun currentVersionName(): String =
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+
+    /**
+     * Fetch version.json from the latest GitHub release. If its versionCode
+     * is newer than ours, offer the update. Auto-check stays silent on
+     * errors / no-update; manual check reports both.
+     */
+    private fun checkUpdate(manual: Boolean) {
+        if (checkingUpdate || downloading) return
+        checkingUpdate = true
+        if (manual) toast("正在检查更新…")
+        thread {
+            var json: JSONObject? = null
+            var err: String? = null
+            try {
+                val conn = URL(UPDATE_URL).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("Accept", "application/json")
+                val code = conn.responseCode
+                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
+                    ?: ""
+                conn.disconnect()
+                if (code in 200..299) json = JSONObject(text)
+                else err = "更新服务器返回 $code"
+            } catch (e: Exception) {
+                err = "检查更新失败：${e.message ?: e.javaClass.simpleName}"
+            }
+            runOnUiThread {
+                checkingUpdate = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val j = json
+                when {
+                    j == null -> if (manual) toast(err ?: "检查更新失败")
+                    j.optLong("versionCode") > currentVersionCode() -> showUpdateDialog(j)
+                    else -> if (manual) toast("已是最新版本 v${currentVersionName()}")
+                }
+            }
+        }
+    }
+
+    private fun showUpdateDialog(j: JSONObject) {
+        val name = j.optString("versionName", "?")
+        val changelog = j.optString("changelog", "").trim()
+        val sizeMb = j.optLong("size") / 1024.0 / 1024.0
+        val msg = buildString {
+            append("当前 v${currentVersionName()} → 新版 v$name")
+            if (sizeMb > 0) append("（约 ${"%.1f".format(sizeMb)} MB）")
+            if (changelog.isNotEmpty()) append("\n\n更新内容：\n$changelog")
+            append("\n\n点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("发现新版本 v$name")
+            .setMessage(msg)
+            .setPositiveButton("立即更新") { _, _ -> downloadUpdate(j) }
+            .setNegativeButton("稍后", null)
+            .show()
+    }
+
+    /** Download the update APK in-app with a progress bar, verify, install. */
+    private fun downloadUpdate(j: JSONObject) {
+        val apkUrl = j.optString("apkUrl")
+        val expectSize = j.optLong("size")
+        val expectSha = j.optString("sha256").lowercase()
+        val name = j.optString("versionName", "new")
+        if (apkUrl.isEmpty()) {
+            toast("更新清单缺少下载地址")
+            return
+        }
+        downloading = true
+        downloadCancelled = false
+
+        fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        bar.max = 100
+        bar.progress = 0
+        val pct = TextView(this).apply {
+            text = "准备下载…"
+            textSize = 14f
+            setPadding(0, dp(10), 0, 0)
+        }
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(16), dp(20), dp(8))
+        box.addView(bar)
+        box.addView(pct)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("正在下载 v$name")
+            .setView(box)
+            .setCancelable(false)
+            .setNegativeButton("取消") { _, _ -> downloadCancelled = true }
+            .create()
+        dialog.show()
+
+        thread {
+            var file: File? = null
+            var err: String? = null
+            try {
+                val dir = File(cacheDir, "updates").apply { mkdirs() }
+                val out = File(dir, "muse-canvas-$name.apk")
+                val conn = URL(apkUrl).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 20000
+                conn.readTimeout = 60000
+                val code = conn.responseCode
+                if (code !in 200..299) throw Exception("下载服务器返回 $code")
+                val total = if (expectSize > 0) expectSize else conn.contentLengthLong
+                var doneBytes = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(out).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (downloadCancelled) throw Exception("已取消下载")
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            doneBytes += n
+                            val d = doneBytes
+                            runOnUiThread {
+                                if (total > 0) {
+                                    val p = (d * 100 / total).toInt()
+                                    bar.progress = p
+                                    pct.text = "$p% · ${"%.1f".format(d / 1048576.0)} / " +
+                                        "${"%.1f".format(total / 1048576.0)} MB"
+                                } else {
+                                    pct.text = "已下载 ${"%.1f".format(d / 1048576.0)} MB"
+                                }
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+                if (expectSize > 0 && out.length() != expectSize)
+                    throw Exception("文件大小不对（${out.length()} ≠ $expectSize），已放弃安装")
+                if (expectSha.isNotEmpty()) {
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    out.inputStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            digest.update(buf, 0, n)
+                        }
+                    }
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (actual != expectSha)
+                        throw Exception("文件校验不通过（SHA-256 不一致），已放弃安装")
+                }
+                runOnUiThread {
+                    bar.progress = 100
+                    pct.text = "下载完成，正在安装…"
+                }
+                file = out
+            } catch (e: Exception) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            runOnUiThread {
+                downloading = false
+                dialog.dismiss()
+                val f = file
+                if (f != null) {
+                    installApk(f)
+                } else if (!downloadCancelled) {
+                    toast("更新失败：$err")
+                }
+            }
+        }
+    }
+
+    private fun installApk(file: File) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstall = file
+            AlertDialog.Builder(this)
+                .setTitle("需要允许安装")
+                .setMessage(
+                    "新版已下载好。点「去开启」后，在系统设置里允许「Muse画布大王」" +
+                        "安装未知应用，返回本应用会自动继续安装。"
+                )
+                .setPositiveButton("去开启") { _, _ ->
+                    startActivity(
+                        Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+                .setNegativeButton("取消") { _, _ -> pendingInstall = null }
+                .show()
+            return
+        }
+        launchInstaller(file)
+    }
+
+    private fun launchInstaller(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(
+                this, "top.muse.canvas.fileprovider", file
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("调起安装器失败：${e.message}")
         }
     }
 
