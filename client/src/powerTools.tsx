@@ -39,7 +39,9 @@
 //     and enqueues every ticked generation for real, product photo
 //     passed as the reference so appearance/logo/colour stay locked.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
+import { api } from "./api";
 import {
 IconAudio,
 IconBolt,
@@ -100,6 +102,46 @@ export const COMMERCE_OUTPUT_META: Array<{
   { key: "video", label: "带货短视频", hint: "口播脚本 + 15秒竖版生成", tasks: 2 },
   { key: "livetitles", label: "直播切片标题", hint: "10 个标题+封面大字+话术", tasks: 1 },
 ];
+
+
+// Downscale + re-encode the product photo to JPEG for the vision
+// recognition action (accepts jpeg/png only, and a 1024px copy is
+// plenty to read appearance/packaging text). Falls back to the raw
+// file bytes when it is already jpeg/png.
+async function productImageForRecognition(
+  file: File,
+): Promise<{ dataBase64: string; mimeType: string }> {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no canvas");
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, "image/jpeg", 0.85),
+    );
+    if (!blob) throw new Error("encode failed");
+    return {
+      dataBase64: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
+      mimeType: "image/jpeg",
+    };
+  } catch {
+    const { dataBase64, mimeType } = await fileToBase64(file);
+    return { dataBase64, mimeType };
+  }
+}
+
+type RecognizedProduct = {
+  productName: string;
+  category: string;
+  sellingPoints: string[];
+  visibleText: string;
+  uncertain: string[];
+};
 
 const COMMERCE_PLATFORMS = ["抖音", "小红书", "淘宝/天猫", "拼多多", "快手", "视频号"] as const;
 const COMMERCE_MODEL_STYLES = ["女模特上身", "男模特上身", "手持展示", "手部特写"] as const;
@@ -428,6 +470,86 @@ export function PowerToolsPanel({
     return () => URL.revokeObjectURL(url);
   }, [commerceFile]);
 
+  // 自动识别： uploading a product photo vision-reads it and
+  // drafts 商品名称/品类/核心卖点 (visible appearance and
+  // packaging text only, no invented specs). Empty fields fill
+  // automatically; anything the user already typed is never
+  // overwritten — the recognized draft stays visible with a
+  // 一键填入 button, and everything remains editable.
+  const [recognizing, setRecognizing] = useState(false);
+  const [recognized, setRecognized] = useState<RecognizedProduct | null>(null);
+  const [recognizeError, setRecognizeError] = useState("");
+  const productNameRef = useRef("");
+  productNameRef.current = productName;
+  const sellingPointsRef = useRef("");
+  sellingPointsRef.current = sellingPoints;
+  const recognizedForRef = useRef("");
+  const recognizeSeqRef = useRef(0);
+  const [recognizeFillNote, setRecognizeFillNote] = useState("");
+
+  const applyRecognized = useCallback((result: RecognizedProduct, overwrite: boolean) => {
+    const filledName = Boolean(
+      result.productName && (overwrite || !productNameRef.current.trim()),
+    );
+    const filledPoints = Boolean(
+      result.sellingPoints.length && (overwrite || !sellingPointsRef.current.trim()),
+    );
+    if (filledName) setProductName(result.productName);
+    if (filledPoints) setSellingPoints(result.sellingPoints.join("\n"));
+    if (!result.sellingPoints.length) {
+      setRecognizeFillNote("没识别出卖点，请手动填写核心卖点。");
+    } else if (filledName || filledPoints) {
+      setRecognizeFillNote("名称和卖点已自动填充（只写图上看得见的，没编参数功效），请核对后修改。");
+    } else {
+      setRecognizeFillNote("已保留你填写的内容没覆盖，想用识别结果点「一键填入识别结果」。");
+    }
+  }, []);
+
+  const recognizeCommerceFile = useCallback(
+    async (file: File) => {
+      // Sequence guard: a slow recognition of an earlier photo
+      // must never overwrite the current photo's result/form.
+      const seq = ++recognizeSeqRef.current;
+      setRecognizing(true);
+      setRecognizeError("");
+      try {
+        const { dataBase64, mimeType } = await productImageForRecognition(file);
+        const result = await api.recognizeProductImage({
+          dataBase64,
+          mimeType,
+          hintName: productNameRef.current.trim(),
+        });
+        if (recognizeSeqRef.current !== seq) return;
+        setRecognized(result);
+        applyRecognized(result, false);
+      } catch (e) {
+        if (recognizeSeqRef.current !== seq) return;
+        setRecognizeError(
+          e instanceof Error ? `自动识别没成功：${e.message}。可以手动填写，或点重新识别。` : "自动识别没成功，可以手动填写。",
+        );
+      } finally {
+        if (recognizeSeqRef.current === seq) setRecognizing(false);
+      }
+    },
+    [applyRecognized],
+  );
+
+  useEffect(() => {
+    if (!commerceFile) {
+      recognizeSeqRef.current += 1;
+      setRecognizing(false);
+      setRecognized(null);
+      setRecognizeError("");
+      setRecognizeFillNote("");
+      recognizedForRef.current = "";
+      return;
+    }
+    const key = `${commerceFile.name}:${commerceFile.size}:${commerceFile.lastModified}`;
+    if (recognizedForRef.current === key) return;
+    recognizedForRef.current = key;
+    void recognizeCommerceFile(commerceFile);
+  }, [commerceFile, recognizeCommerceFile]);
+
   const toggleCommerceOutput = (key: CommerceOutput) =>
     setCommerceOutputs((cur) =>
       cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
@@ -621,7 +743,8 @@ export function PowerToolsPanel({
           {kind === "commerce" && (
             <div className="flex flex-col gap-3.5">
               <p className="text-[13px] leading-relaxed text-[var(--dim)]">
-                上传一张商品图，写清商品名和卖点，勾选要的产出。画布会建好「商品图 + 商品信息 →
+                上传一张商品图，会自动识别商品名称和核心卖点填好（只写图上看得见的，不编参数功效），
+                核对修改后勾选要的产出。画布会建好「商品图 + 商品信息 →
                 各产出节点」并直接开始生成：每张图都拿你的商品图作参考，锁住外观、配色和
                 Logo 不变，只换背景、场景和版式。带货短视频会先出
                 15 秒口播脚本节点，再生成竖版视频。
@@ -639,6 +762,65 @@ export function PowerToolsPanel({
                   alt="已选的商品图预览"
                   className="max-h-44 w-full rounded-2xl object-contain bg-black/40"
                 />
+              )}
+              {commerceFile && (
+                <div className="rounded-2xl border border-amber-300/25 bg-amber-300/8 px-3.5 py-3">
+                  {recognizing ? (
+                    <p className="flex items-center gap-2 text-[13px] text-amber-100" role="status">
+                      <span className="status-blink inline-block h-2 w-2 rounded-full bg-amber-300" />
+                      正在识别商品图，自动填充商品名称和核心卖点…
+                    </p>
+                  ) : recognizeError ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-rose-200">
+                        {recognizeError}
+                      </p>
+                      <button
+                        type="button"
+                        aria-label="重新识别商品图"
+                        onClick={() => void recognizeCommerceFile(commerceFile)}
+                        className="min-h-11 shrink-0 rounded-full bg-white/10 px-3.5 text-sm text-[var(--text)]"
+                      >
+                        重新识别
+                      </button>
+                    </div>
+                  ) : recognized ? (
+                    <div className="flex flex-col gap-1.5">
+                      <p className="text-[13px] leading-relaxed text-amber-100">
+                        已识别：{recognized.productName || "（没认出名称）"}
+                        {recognized.category ? ` · ${recognized.category}` : ""}。{recognizeFillNote}
+                      </p>
+                      {recognized.visibleText && (
+                        <p className="text-xs leading-relaxed text-[var(--dim)]">
+                          图上文字：{recognized.visibleText}
+                        </p>
+                      )}
+                      {recognized.uncertain.length > 0 && (
+                        <p className="text-xs leading-relaxed text-amber-200/90">
+                          需你确认：{recognized.uncertain.join("；")}
+                        </p>
+                      )}
+                      <div className="mt-0.5 flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          aria-label="用识别结果覆盖填充商品名称和核心卖点"
+                          onClick={() => applyRecognized(recognized, true)}
+                          className="min-h-11 rounded-full bg-amber-300 px-3.5 text-sm font-semibold text-[#2b1a04]"
+                        >
+                          一键填入识别结果
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="重新识别商品图"
+                          onClick={() => void recognizeCommerceFile(commerceFile)}
+                          className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm text-[var(--text)]"
+                        >
+                          重新识别
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
               )}
               <div>
                 <label htmlFor="power-commerce-name" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
