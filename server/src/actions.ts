@@ -2074,6 +2074,70 @@ export const Actions = {
     },
   }),
 
+  // 电商工坊自动识别： vision-read the uploaded product photo and
+  // draft 商品名称/品类/核心卖点 for the form. Only what is
+  // visible in the image — appearance, colours, structure,
+  // ports/accessories, packaging text copied verbatim. Never
+  // invents wattage/capacity/material composition/efficacy/sales;
+  // a spec may only appear when the image itself prints it, and
+  // then it is marked 图上标注. The user edits/confirms before
+  // generating, so this is a draft fill, not a claim.
+  recognizeProductImage: defineAction({
+    description:
+      "Recognizes an uploaded product photo for the 电商工坊 form: drafts product name, category and core selling points from visible appearance/packaging text only, without inventing specs or efficacy claims.",
+    request: z.object({
+      dataBase64: z.string().min(1).max(8_000_000),
+      mimeType: z.string().min(1).max(60),
+      hintName: z.string().max(80).default(""),
+    }),
+    response: z.object({
+      productName: z.string(),
+      category: z.string(),
+      sellingPoints: z.array(z.string()),
+      visibleText: z.string(),
+      uncertain: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      if (args.mimeType !== "image/jpeg" && args.mimeType !== "image/png") {
+        throw new Error("识别只支持 JPG/PNG 商品图，换一张图再试。");
+      }
+      const result = await ctx.inference.complete(
+        [
+          "看这张商品图，为电商工坊表单起草商品信息。",
+          args.hintName ? `用户已填的商品名称是「${args.hintName}」，识别结果与它冲突时以图为准并在 uncertain 里说明。` : "",
+          "productName：商品的通用名称（品类+最显著特征，如「红蓝双色充电头」），不要编品牌和型号；图上包装明确印了品牌/型号才可带上。",
+          "category：品类（如 数码配件/服饰/美妆/食品/家居）。",
+          "sellingPoints：3–6 条核心卖点，一行一条、每条一句话。只写图上看得见的：外观配色、形状大小感、结构、接口/配件、材质观感、包装信息；把可见特征转成卖点表达（如「红蓝撞色，包里一眼找到」）。严禁编造功率、容量、尺寸数值、材质成分、功效、销量、认证；图上文字明确标注的参数才可写，并加「（图上标注）」。",
+          "visibleText：图上能读清的文字逐字抄录（包装/产品本体上的），读不清的不要猜，没有就填空字符串。",
+          "uncertain：看不清、拿不准、需要用户确认的点（如接口类型、规格），没有就空数组。",
+          "全部用简体中文。",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        {
+          schema: z.object({
+            productName: z.string().max(60),
+            category: z.string().max(30),
+            sellingPoints: z.array(z.string().max(80)).max(6),
+            visibleText: z.string().max(300),
+            uncertain: z.array(z.string().max(80)).max(5),
+          }),
+          images: [
+            { dataBase64: args.dataBase64, mimeType: args.mimeType, filename: "product.jpg" },
+          ],
+          timeout_secs: 60,
+        },
+      );
+      return {
+        productName: result.productName.trim(),
+        category: result.category.trim(),
+        sellingPoints: result.sellingPoints.map((p) => p.trim()).filter(Boolean),
+        visibleText: result.visibleText.trim(),
+        uncertain: result.uncertain.map((p) => p.trim()).filter(Boolean),
+      };
+    },
+  }),
+
   uploadMedia: defineAction({
     description:
       "Stores a media file dropped or picked in the canvas into the space's blob storage and returns a persistent URL for the node preview.",
