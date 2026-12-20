@@ -349,13 +349,89 @@ const nodeTypeSchema = z.enum(["text", "image", "video", "audio", "script", "com
 // runs reuse this schema but never take that value.
 const jobStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
 
+// Locked on-image wording for 艺术字/海报/贺卡/招牌/封面类图片：
+// the exact main/subtitle text the generated image must carry.
+// Image models garble Chinese (羊年大吉 → 乱字）, so a job with a
+// textLock gets a per-character prompt lock at enqueue, the
+// generating agent must visually verify every generated image
+// character-by-character before backfill, and completeGeneration
+// refuses delivery when the reported on-image text does not match
+// — 验字不过不交付，错字自动重生成/修字 instead of shipping 乱码.
+const textLockSchema = z.object({
+  main: z.string().min(1).max(80),
+  subtitle: z.string().max(120).default(""),
+});
+type TextLock = z.infer<typeof textLockSchema>;
+
 const generationParamsSchema = z.object({
   model: z.string().max(60),
   aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]),
   resolution: z.string().max(20),
   duration: z.number().min(1).max(60),
   count: z.number().int().min(1).max(8),
+  // Null/absent = ordinary generation with no locked on-image text.
+  // Callers may pass it explicitly （艺术字/海报/封面）; enqueue also
+  // extracts it from 逐字锁定 wording in the prompt as a backstop.
+  textLock: textLockSchema.nullable().default(null),
 });
+
+// Pull the locked wording out of a prompt that already declares it
+// （主标题（逐字锁定）：「…」 from the 艺术字助手 brief/prompt, the
+// Agent's 文案与风格锁定 node, skill templates), so every entry
+// path — panel, manual node regen, full-auto Agent — gets the
+// verification gate without each caller plumbing params. Falls
+// back to a quoted 标题/大字 for poster/cover-style prompts.
+function extractTextLock(text: string, title: string): TextLock | null {
+  const clean = (raw: string | undefined): string =>
+    (raw ?? "").trim().replace(/\s+/g, " ").slice(0, 80);
+  let main = "";
+  const subtitleMatch = text.match(
+    /副标题(?:文字)?（逐字锁定[^）]*）：「([^」]{1,120})」/,
+  );
+  const locked = [...text.matchAll(/（逐字锁定[^）]*）：「([^」]{1,80})」/g)];
+  for (const match of locked) {
+    const before = text.slice(Math.max(0, (match.index ?? 0) - 12), match.index ?? 0);
+    if (before.includes("副标题")) continue;
+    main = clean(match[1]);
+    break;
+  }
+  if (!main && /(艺术字|海报|贺卡|招牌|封面|请柬|表情包|壁纸)/.test(`${title}\n${text}`)) {
+    const quoted = text.match(
+      /(?:主标题|标题大字|封面大字|祝福大字|卖点大字|展台大字|标题|大字|店名|品牌名|祝福语|文字)[^「\n]{0,14}「([^」]{1,40})」/,
+    );
+    main = clean(quoted?.[1]);
+  }
+  // Placeholders / references are not wording to verify.
+  if (!main || main.includes("@") || /https?:\/\//.test(main)) return null;
+  if (!/[\p{L}\p{N}]/u.test(main)) return null;
+  return { main, subtitle: clean(subtitleMatch?.[1]).slice(0, 120) };
+}
+
+// Per-character decomposition for the generation prompt: naming
+// each character in order is the strongest known lever against
+// pseudo-character garbling, short of verification itself.
+function textLockPromptBlock(lock: TextLock): string {
+  const spell = (value: string): string => {
+    const chars = [...value].filter((c) => c.trim());
+    return `共 ${chars.length} 个字，顺序依次是：${chars
+      .map((c, i) => `第${i + 1}字「${c}」`)
+      .join("、")}`;
+  };
+  return [
+    `【文字验字铁律 — 最高优先级】这张图的主标题必须逐字写成「${lock.main}」，${spell(lock.main)}。`,
+    lock.subtitle
+      ? `副标题必须逐字写成「${lock.subtitle}」，${spell(lock.subtitle)}。`
+      : "没有副标题：画面里不许出现主标题以外的任何文字、字母、拼音、英文、数字、水印或印章字。",
+    "每个字都必须是真实存在的标准字形（原文简体就写简体、繁体就写繁体），笔画完整、结构正确：不许多一笔少一笔、不许自创字/形近伪字/把两个字粘成一个、不许把字做成认不出的装饰纹样。装饰元素不许进入笔画内部改变字形、不许遮挡笔画；字效宁可简单，字形必须正确。生成后后台会逐字验字，错一个字就自动重生成，验不过不交付。",
+  ].join("\n");
+}
+
+// Compare on-image text by its letters/digits/CJK only: spacing,
+// punctuation style and decorative symbols (❤ · —) are layout, the
+// characters themselves are what must match exactly.
+function normalizeLockedText(value: string): string {
+  return value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+}
 
 const referenceMediaSchema = z.object({
   nodeId: z.string().max(64),
@@ -418,6 +494,7 @@ function toJob(row: JobRow): GenerationJob {
       resolution: "2K",
       duration: 10,
       count: 1,
+      textLock: null,
     }),
     referenceMedia: parseJson(row.referenceMediaJson, []),
     status: row.status,
@@ -802,6 +879,14 @@ function generationTaskMessage(job: GenerationJob): string {
   const hasBenchmark = job.referenceMedia.some(
     (r) => r.role === "benchmark-video" && r.url,
   );
+  // 艺术字/海报类： locked on-image wording. The generating agent
+  // must verify the actual characters on every generated image
+  // before backfill; completeGeneration enforces the same gate
+  // server-side from the textCheck report.
+  const textLock =
+    job.nodeType === "image"
+      ? (p.textLock ?? extractTextLock(job.prompt, job.title))
+      : null;
   const storyboardLock =
     job.nodeType === "image" && hasThreeView
       ? `分镜图锁定（最高优先级）：这是按角色三视图生成的分镜图。严格保持三视图里同一人物的脸型、五官、发型发色、服装、体型完全一致，只换本镜的动作、表情、机位和场景；场景/道具参考图同理锁定。生成的是单帧电影画面，不是三视图排版、不要把正面/侧面/背面并排画出来。`
@@ -834,15 +919,22 @@ function generationTaskMessage(job: GenerationJob): string {
     `参考媒体（上游/@引用节点，已按 分镜图→三视图→场景→道具→参考视频 排序，生成时必须真实传入）：`,
     refs,
     storyboardLock,
+    textLock ? textLockPromptBlock(textLock) : "",
     ``,
     `执行步骤：`,
     `1. 先用 artifact.invoke_action 调用本空间的 claimGeneration，参数 {"jobId":"${job.id}"} 领取任务。如果返回 claimed=false，说明已被领取或已结束，立即停止，不要重复生成。`,
     `2. 生成：${typeGuide[job.nodeType]}`,
+    textLock
+      ? `2.5 验字（交付前必做，错字不许交付）：这张图的主标题锁定为「${textLock.main}」${textLock.subtitle ? `、副标题锁定为「${textLock.subtitle}」` : "，且不许有任何其他文字"}。每张生成图都要先用 muse.read 打开原图真实查看，逐字转写图上实际写的主标题${textLock.subtitle ? "和副标题" : ""}——写你眼睛看到的字，不要照抄期望文案蒙混；本机有 OCR 工具（如 tesseract）可交叉核对，但以真实看图为准。逐字和锁定文案比对：错字、缺字、多字、伪字（不存在的字形）、多余小字/字母/拼音/水印，任何一项不对都不能上传回填，先修：优先局部修字（把这张图作为参考图传给 image_gen，只把错字改成正确字形、其余画面构图配色风格不变），修不好就整张重生成（提示词里点名哪个字错了、正确字形是什么、其余不变），修完重新验字。每张最多自动修字/重生成 3 次；3 次仍验不过就调用 failGeneration，error 写清「文字验字未通过：主标题应为「${textLock.main}」，已自动重生成 3 次仍有错字（图上实际写成「<实际文字>」），未交付乱码图，点重试再生成」，绝不把乱码图回填给用户。多版小样每一版都要验，验不过的那版丢弃重做，不要混进 extraMediaUrls。`
+      : "",
     `3. 媒体文件（图片/视频/音频）生成后，用 artifact.invoke_action 调用 uploadMedia 上传：参数 {"dataBase64":{"$file":"<生成文件的本地路径>"},"mimeType":"<文件 MIME 类型>","filename":"<文件名>"}，拿到返回的 url。`,
     `3.4 视频文件上传前必须转成手机能直接播的格式：ffmpeg -y -i <生成视频> -c:v libx264 -pix_fmt yuv420p -profile:v high -crf 23 -maxrate 2500k -bufsize 5000k -c:a aac -movflags +faststart <临时目录>/play.mp4（moov 放文件头、码率别太高，手机直连才能边下边播、拖进度；转码失败就上传原文件，不要因此让整个 job 失败）。上传的是这个 play.mp4。`,
     `3.5 视频节点必须抽封面帧（画布靠封面图秒显画面，不能等浏览器加载视频）：用 exec 跑 ffmpeg -y -ss 0.5 -i <视频本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败就改 -ss 0 再试；还失败才跳过，不要因此让整个 job 失败）。封面图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "poster.jpg"），拿到 posterUrl。`,
     `3.6 图片节点必须做缩略图（原图约 1MB，画布节点只显示小图、点开才看原图，不然一墙资产卡加载不出来全是黑的）：用 exec 跑 ffmpeg -y -i <图片本地路径> -vf scale=480:-2 -q:v 4 <临时目录>/thumb.jpg（失败就跳过，不要因此让整个 job 失败）。缩略图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "thumb.jpg"），拿到 thumbUrl。多图时只给第一张（mediaUrl 那张）做缩略图。`,
-    `4. 成功后用 artifact.invoke_action 调用 completeGeneration 回填：媒体类参数 {"jobId":"${job.id}","mediaUrl":"<uploadMedia 返回的 url>"}（视频另加 "posterUrl":"<封面图 url>"，图片另加 "thumbUrl":"<缩略图 url>"，多图时另加 "extraMediaUrls":[...]）；文本类用 {"jobId":"${job.id}","textResult":"<文本>"}；脚本类用 {"jobId":"${job.id}","shots":[...]}。`,
+    `4. 成功后用 artifact.invoke_action 调用 completeGeneration 回填：媒体类参数 {"jobId":"${job.id}","mediaUrl":"<uploadMedia 返回的 url>"}（视频另加 "posterUrl":"<封面图 url>"，图片另加 "thumbUrl":"<缩略图 url>"，多图时另加 "extraMediaUrls":[...]）；文本类用 {"jobId":"${job.id}","textResult":"<文本>"}；脚本类用 {"jobId":"${job.id}","shots":[...]}。` +
+      (textLock
+        ? `本 job 有锁定文案，回填必须另带验字报告 "textCheck":{"main":"<验字时图上实际的主标题>","subtitle":"<图上实际的副标题，没有填空字符串>","extras":["<每张 extraMediaUrls 图上实际的主标题，按顺序>"],"extraText":"<图上锁定文案以外的多余文字，没有填空字符串>"}。服务端会逐字核对，报告和锁定文案对不上就拒绝交付并告诉你期望/实际——被拒就按 2.5 修字或重生成后重新回填，不要改报告凑数。`
+        : ""),
     `5. 任何一步失败（工具不可用、额度不足、内容被拒等），用 artifact.invoke_action 调用 failGeneration，参数 {"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
     ``,
     `只做这一个 job，不要顺手改画布上其他节点。`,
@@ -1177,7 +1269,7 @@ const SKILL_GUIDES: Record<string, string> = {
   种草笔记:
     "种草笔记：为商品写小红书种草全套。提取商品/卖点/感受/人群，建文本节点写5个标题选1（关键词靠前）、正文（为什么买→怎么用→感受→适合谁→小缺点，真实分享口吻）、5-8个话题标签；再建封面图/使用场景图/细节图图片节点引用商品图生成。不编造使用效果和前后对比，美妆食品不写功效承诺，不用违禁词，商品外观锁定商品图。",
   艺术字助手:
-    "艺术字助手：艺术字图片总入口（姓氏头像壁纸/艺术字海报/产品详情/直播展台背景/婚庆请柬迎宾/节日贺卡/店铺招牌Logo字/表情包改字）。流程：①文案确认——提取用途、主标题、副标题原文，建「文案与风格锁定」文本节点逐字锁定；②风格锁定——霓虹发光/金属质感/书法笔意/童趣圆润/甜心奶油/国潮纹样/黑金高级/冰晶透亮/火焰炽热/水墨晕染/像素游戏/3D立体只锁一种，写清材质配色；③盘点参考图（产品/角色/样式）作定版资产连入成图节点；④成图图片节点 count=2 小样多版生成（同文案同风格换构图），定稿在同一节点重生成不另建。画幅默认：姓氏/表情包1:1、海报/详情/婚庆/贺卡3:4、直播展台/招牌16:9。详细规则见下方「艺术字规则」。",
+    "艺术字助手：艺术字图片总入口（姓氏头像壁纸/艺术字海报/产品详情/直播展台背景/婚庆请柬迎宾/节日贺卡/店铺招牌Logo字/表情包改字）。流程：①文案确认——提取用途、主标题、副标题原文，建「文案与风格锁定」文本节点逐字锁定；②风格锁定——霓虹发光/金属质感/书法笔意/童趣圆润/甜心奶油/国潮纹样/黑金高级/冰晶透亮/火焰炽热/水墨晕染/像素游戏/3D立体只锁一种，写清材质配色；③盘点参考图（产品/角色/样式）作定版资产连入成图节点；④成图图片节点 count=2 小样多版生成（同文案同风格换构图，params 带 textLock 锁定文案走自动验字：错字修字/重生成、验不过不交付），定稿在同一节点重生成不另建。画幅默认：姓氏/表情包1:1、海报/详情/婚庆/贺卡3:4、直播展台/招牌16:9。详细规则见下方「艺术字规则」。",
   姓氏头像壁纸:
     "姓氏头像壁纸：姓氏大字居中占55%–65%做主角，装饰（花鸟/祥云/星光/山水）围绕字形融合，副标题小字正下方居中；头像1:1、壁纸9:16，关键笔画不贴边。先建文案与风格锁定节点再生成 count=2 小样。见「艺术字规则」。",
   艺术字海报:
@@ -1291,6 +1383,7 @@ const ART_TEXT_GUIDE = [
   `风格锁定：只锁一种字效（霓虹发光/金属质感/书法笔意/童趣圆润/甜心奶油/国潮纹样/黑金高级/冰晶透亮/火焰炽热/水墨晕染/像素游戏/3D立体），提示词写清材质、配色、光影与装饰元素，整图统一不混搭；装饰不遮挡笔画，字形完整、层级清楚（主标题最大、副标题小一号排齐）、安全边距足够、缩略图也读得清。`,
   `参考图锁定：用户 @引用/上传的产品图/角色图/样式图是定版资产（asset=true），连入成图节点，enqueueGeneration 时 referenceMedia 真传，提示词写死主体外观/配色/细节不变、只加字换背景，参考图原有文字不照抄。产品类同时遵守电商规则（卖点价格不编造、不用违禁词）；没有参考图不凭空编主体冒充。`,
   `小样多版与定稿：成图节点 count=2（用户要更多就 4）一次出多版小样——同文案、同风格锁定，每版换构图/配色细节；用户挑中一版后在同一节点重生成定稿（count=1、高清），绝不另建「定稿」重复节点。布局左→右：文案与风格锁定（+参考图）在左，成图在右。`,
+  `验字交付（错字不许交付）：enqueueGeneration 成图时 params 必须带 textLock={"main":"<主标题原文>","subtitle":"<副标题原文，没有填空字符串>"}，提示词里把主标题逐字拆开写（共N字、第1字「x」、第2字「y」…）并声明标准字形、禁止自创伪字。生成任务会自动逐字验字：图上文字和锁定文案对不上就拒绝回填、自动修字/重生成（最多3次），验不过节点会如实失败而不是交付乱码图。海报/贺卡/招牌/封面等一切图上带标题文字的图片同理带 textLock。汇报时写明验字结果（主标题逐字通过/重生成了几次/未通过原因）。`,
   `分类版式：姓氏头像壁纸=姓氏大字居中55%–65%、副标题下方（1:1/9:16）；艺术字海报=标题主视觉+主题元素入笔画（3:4）；产品详情=卖点大字+产品完整露出（3:4）；直播展台=大字上部/两侧、正中留主播位（16:9）；婚庆=名字居中+花艺环绕+日期小字（3:4）；节日贺卡=祝福大字+节日元素+底部落款区（3:4）；招牌Logo=店名横排正面平视+品类小字（16:9）；表情包=角色主体+描边大字不挡脸（1:1）。`,
 ].join("\n");
 
@@ -1392,7 +1485,7 @@ function studioPipelineGuide(settings: AgentSettings): string {
       : `阶段五 生成（${settings.mode === "auto" ? "自动模式" : "确认模式：跳过本阶段，只建节点"}）：${settings.mode === "auto" ? "用 enqueueGeneration 逐个排队，硬上限：图片≤6 张（优先主角三视图+场景/道具，其次第 1 集前 2 镜分镜图）、视频只生成第 1 集前 2 镜、音频≤1 条（阶段六配音）。顺序不能乱：先 enqueue 资产图，轮询 generationStatus 等资产 done 后再 enqueue 前 2 镜分镜图（referenceMedia 放三视图+场景真实 url+role），等分镜图 done 后才 enqueue 对应 2 条镜头视频（referenceMedia 放分镜图 role=storyboard-frame + 三视图 role=character-three-view）；等不到就只排到分镜图为止并在汇报里说明。其余节点保持待生成，在汇报里说明点分镜表「按三视图生成分镜图」/节点「立即生成」/组头「整组生成」续跑。prompt 拼完整（@资产+分镜表对应镜+尾帧衔接）。" : "汇报里告诉用户检查节点后点分镜表「按三视图生成分镜图」生成分镜图，再点节点「立即生成」或组头「整组生成」。"}`,
     `阶段六 配音：第 1 集建音频节点「第1集·配音」studioRole=dubbing、episode=1，content=全集台词汇总（按镜号顺序，逐句标角色+音色+情绪）+ BGM 风格一句。连线：分镜表→配音。${settings.mode !== "confirm" ? "enqueueGeneration 生成这一条音频（全自动模式带 agentRunId 并等它完成）。" : ""}`,
     settings.mode === "fullauto"
-      ? `阶段七 时间线+成片+封面（全自动）：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒）。连线：每个镜头视频→时间线、配音→时间线。等全部镜头+配音 done 后，自动 enqueueGeneration 合成时间线（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-第1集」aspect=${aspect}（吸睛封面：主角大特写+核心冲突画面+标题大字位置），enqueue 生成并等 done（进度【全自动·封面】）。`
+      ? `阶段七 时间线+成片+封面（全自动）：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒）。连线：每个镜头视频→时间线、配音→时间线。等全部镜头+配音 done 后，自动 enqueueGeneration 合成时间线（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-第1集」aspect=${aspect}（吸睛封面：主角大特写+核心冲突画面+标题大字，标题原文逐字锁定写进提示词，enqueue 时 params 带 textLock={"main":"<封面标题原文>","subtitle":""} 走自动验字，错字自动重生成、验不过不交付），enqueue 生成并等 done（进度【全自动·封面】）。`
       : `阶段七 时间线：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒；点「一键合成」把已生成的片段+配音拼成整集）。连线：每个镜头视频→时间线、配音→时间线。不要自动 enqueue 时间线合成（片段可能还没生成完），等用户点节点上的「一键合成」。`,
     `汇报（postAgentReply reply）：按阶段列清建了什么（大纲/资产几张/第1集几镜/配音/时间线）、分镜图生成了几张（分镜图 x/y，必须单列）、生成了什么（x/y）、没生成的为什么、用户下一步怎么续跑（确认/弃用/重拍在节点上点；整组生成在组头；片段齐了点时间线「一键合成」）。${settings.mode === "fullauto" ? "汇报必须包含可点击定位行（格式严格，每行一个）：成片节点：<时间线nodeId>「第1集·时间线」；封面节点：<封面nodeId>「封面-第1集」。" : ""}`,
   ].join("\n");
@@ -1510,7 +1603,7 @@ function agentTaskMessage(args: {
           `5.3 等批完成再续下一批：一批排完后轮询 generationStatus（参数 {"canvasId":"${args.canvasId}"}，返回本画布最近 job 的 status/error/resultMediaUrl），exec sleep 20-30 秒查一次，直到这一批全部 done/failed（单批最多等约 25 分钟）；每完成一批发进度「【全自动·生成 x/y】已完成 x 个（分镜图 a/b），正在生成<下一批节点标题>」（x=累计已完成数，a/b=分镜图已完成/总数，没有分镜图就省略括号）。全部批次跑完才进入合成/封面，不要因为超过 4 图/2 视频就停下让用户发「继续」。`,
           `5.4 失败自动重试：某 job failed 先看 error。普通失败（工具抖动、内容被拒）对同一 nodeId 自动重试 1 次（内容被拒就微调 prompt 避开被拒元素再重试）；额度不足/限流/排队等待类：exec sleep 90 秒后重试，最多 3 轮等待续跑。仍不行才暂停：发进度「【全自动·暂停】卡在<节点标题>：<原因>，已完成 x/y，还剩<节点标题+nodeId 清单>」，然后按第 7 步 status=failed 汇报，用户点「继续全自动」会复用已完成节点续跑。`,
           `5.5 合成成片：任务含 ≥2 条视频片段、或用户要成片/整集/拼起来时，建 compose 节点「成片-<主题>」（已有 timeline/合成节点就用它），把片段视频与配音音频连入（applyCanvasOps edges），发进度「【全自动·合成】…」，enqueueGeneration 合成（nodeType=compose，referenceMedia 放片段+配音，带 agentRunId）并轮询等 done；合成失败按 5.4 重试。单条视频任务跳过合成，该视频即成片。`,
-          `5.6 生成封面：视频/成片任务建图片节点「封面-<主题>」（画幅跟成片，竖版 9:16），提示词做吸睛社交封面（主体大特写、强对比配色、标题大字排版位置、情绪钩子），发进度「【全自动·封面】…」，enqueue 生成并等 done。纯图片任务本身即封面，不另建；纯文本/脚本/整理任务跳过。`,
+          `5.6 生成封面：视频/成片任务建图片节点「封面-<主题>」（画幅跟成片，竖版 9:16），提示词做吸睛社交封面（主体大特写、强对比配色、标题大字逐字锁定原文、情绪钩子），enqueue 时 params 带 textLock={"main":"<封面标题原文>","subtitle":""} 走自动验字（错字自动重生成、验不过不交付），发进度「【全自动·封面】…」，enqueue 生成并等 done。纯图片任务本身即封面，不另建；纯文本/脚本/整理任务跳过。`,
           `5.7 停止检查：每次 enqueueGeneration / applyCanvasOps / postAgentReply 后留意返回；报错含「已停止」或 runStatus=cancelled 说明用户点了「停止全自动」，立即停手结束，不要再建节点或生成。`,
           `5.8 继续/复用：用户需求以「继续全自动」开头时，先 getCanvas 盘点已有节点：status=done 且有 mediaUrl 的直接复用、绝不重复生成，只补生成 draft/failed/缺失的节点和未完成的合成/封面；汇报写清复用了几个、新生成几个。`,
         ].join("\n")
@@ -2128,6 +2221,21 @@ export const Actions = {
             "\n\n分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。";
         }
       }
+      // 艺术字/海报类验字： lock the on-image wording on the job
+      // (explicit params.textLock wins; otherwise extract the
+      // 逐字锁定 wording from the prompt) and splice the
+      // per-character lock into the prompt, so the generating
+      // agent verifies characters and completeGeneration can
+      // refuse a garbled delivery no matter who enqueued it.
+      const textLock =
+        args.nodeType === "image" && !isComposeJob
+          ? (args.params.textLock ??
+            extractTextLock(`${args.prompt}\n${args.content}`, args.title))
+          : null;
+      const params = { ...args.params, textLock };
+      if (textLock && !prompt.includes("文字验字铁律")) {
+        prompt += `\n\n${textLockPromptBlock(textLock)}`;
+      }
       const activeBefore = await db
         .select({ id: schema.generationJobs.id })
         .from(schema.generationJobs)
@@ -2142,7 +2250,7 @@ export const Actions = {
         nodeType: args.nodeType,
         title: args.title,
         prompt,
-        paramsJson: JSON.stringify(args.params),
+        paramsJson: JSON.stringify(params),
         referenceMediaJson: JSON.stringify(referenceMedia),
         status: "queued",
         agentRunId: args.agentRunId,
@@ -2314,6 +2422,19 @@ export const Actions = {
       extraMediaUrls: z.array(z.string().max(4000)).max(7).optional(),
       textResult: z.string().max(20000).optional(),
       shots: z.array(shotSchema).max(60).optional(),
+      // 验字报告 for jobs with locked on-image wording
+      // （艺术字/海报/贺卡/招牌/封面）: what the generating agent
+      // actually read on the image, character by character.
+      // Required there — the server compares it against the lock
+      // and refuses delivery on any mismatch.
+      textCheck: z
+        .object({
+          main: z.string().max(120),
+          subtitle: z.string().max(160).default(""),
+          extras: z.array(z.string().max(120)).max(7).default([]),
+          extraText: z.string().max(200).default(""),
+        })
+        .optional(),
     }),
     response: z.object({
       ok: z.literal(true),
@@ -2346,6 +2467,72 @@ export const Actions = {
       const shots = args.shots ?? [];
       if (!mediaUrl && !textResult.trim() && shots.length === 0) {
         throw new Error("completeGeneration 需要 mediaUrl、textResult 或 shots 至少一项");
+      }
+      // 验字闸门： a job with locked on-image wording only
+      // completes when the agent's character-by-character report
+      // of what is actually written on the image matches the
+      // lock. A mismatch is refused (job stays running, node
+      // stays 生成中 with the reason on the job) so the agent
+      // fixes/regenerates instead of delivering 乱码.
+      const jobParams = parseJson(row.paramsJson, { textLock: null as TextLock | null });
+      const textLock =
+        row.nodeType === "image" && mediaUrl
+          ? (jobParams.textLock ?? extractTextLock(row.prompt, row.title))
+          : null;
+      if (textLock) {
+        const reject = async (detail: string): Promise<never> => {
+          const prev = row.error.match(/验字未通过（第(\d+)次）/);
+          const attempt = (prev ? Number(prev[1]) : 0) + 1;
+          await db
+            .update(schema.generationJobs)
+            .set({
+              error: `验字未通过（第${attempt}次）：${detail}已拒绝交付，正在自动修字/重生成…`.slice(0, 1000),
+              updatedAt: new Date(),
+            })
+            .where(eq(schema.generationJobs.id, args.jobId));
+          throw new Error(
+            `验字未通过（第${attempt}次），已拒绝交付：${detail}请局部修字（原图作参考、只改错字）或整张重生成，重新真实看图逐字验字后再调用 completeGeneration 并带 textCheck 报告；最多自动修/重生成 3 次，仍不过就调用 failGeneration 说明文字验字未通过，不要把乱码图回填。`,
+          );
+        };
+        const check = args.textCheck ?? {
+          main: "",
+          subtitle: "",
+          extras: [] as string[],
+          extraText: "",
+        };
+        if (!args.textCheck) {
+          await reject(
+            `这张图的主标题锁定为「${textLock.main}」${textLock.subtitle ? `、副标题「${textLock.subtitle}」` : ""}，回填没有带验字报告 textCheck。先真实看图逐字转写图上实际文字。`,
+          );
+        }
+        const mismatches: string[] = [];
+        if (normalizeLockedText(check.main) !== normalizeLockedText(textLock.main)) {
+          mismatches.push(`主标题应为「${textLock.main}」，图上实际写成「${check.main || "（没读到字）"}」`);
+        }
+        if (
+          normalizeLockedText(check.subtitle) !== normalizeLockedText(textLock.subtitle)
+        ) {
+          mismatches.push(
+            textLock.subtitle
+              ? `副标题应为「${textLock.subtitle}」，图上实际写成「${check.subtitle || "（没读到字）"}」`
+              : `没有锁定副标题，图上却多出小字「${check.subtitle}」`,
+          );
+        }
+        if (check.extras.length !== extraMediaUrls.length) {
+          mismatches.push(
+            `多版小样有 ${extraMediaUrls.length} 张，验字报告 extras 只有 ${check.extras.length} 条，每一版都要逐字验`,
+          );
+        } else {
+          check.extras.forEach((extra, i) => {
+            if (normalizeLockedText(extra) !== normalizeLockedText(textLock.main)) {
+              mismatches.push(`第 ${i + 2} 版主标题应为「${textLock.main}」，图上实际写成「${extra || "（没读到字）"}」`);
+            }
+          });
+        }
+        if (normalizeLockedText(check.extraText)) {
+          mismatches.push(`图上还有锁定文案以外的多余文字「${check.extraText}」`);
+        }
+        if (mismatches.length) await reject(`${mismatches.join("；")}。`);
       }
       const now = new Date();
       await db

@@ -199,6 +199,20 @@ export function artTextStyleRecipe(style: string): string {
   return ART_TEXT_STYLES.find((s) => s.label === style)?.recipe ?? style;
 }
 
+// Per-character decomposition （共N字、第1字「羊」…): naming each
+// character in order is the strongest prompt lever against the
+// image model inventing pseudo-characters （羊年大吉 → 乱字）.
+// The server adds the same lock plus a hard verification gate:
+// the generating agent must read the finished image back
+// character-by-character, and a mismatch is refused and
+// regenerated instead of delivered.
+function spellChars(value: string): string {
+  const chars = [...value].filter((c) => c.trim());
+  return `共 ${chars.length} 个字，顺序依次是：${chars
+    .map((c, i) => `第${i + 1}字「${c}」`)
+    .join("、")}`;
+}
+
 // The full generation prompt for one 艺术字成图 node. Wording is
 // locked verbatim （文案确认）: the model may style the letters but
 // must not rewrite, add or drop a single character.
@@ -206,17 +220,17 @@ export function buildArtTextPrompt(options: ArtTextOptions, hasReference: boolea
   const meta = artTextCategoryMeta(options.category);
   const lines = [
     `${meta.label}艺术字图片（画幅 ${options.aspect}）：${meta.scene}。`,
-    `主标题文字（逐字锁定，一个字都不能改、不能多、不能少）：「${options.mainText}」`,
+    `主标题文字（逐字锁定，一个字都不能改、不能多、不能少）：「${options.mainText}」，${spellChars(options.mainText)}。每个字都必须是真实存在的标准字形（原文简体写简体、繁体写繁体），笔画完整结构正确，不许多一笔少一笔、不许自创字/形近伪字/把两个字粘成一个。`,
     options.subtitle
-      ? `副标题文字（逐字锁定）：「${options.subtitle}」`
-      : "没有副标题，画面里不要自己编任何小字。",
+      ? `副标题文字（逐字锁定）：「${options.subtitle}」，${spellChars(options.subtitle)}，同样逐字标准字形。`
+      : "没有副标题，画面里不要自己编任何小字、字母、拼音、英文或印章字。",
     `风格锁定「${options.style}」：${artTextStyleRecipe(options.style)}。整张图只用这一种风格，配色与材质统一，不要混搭别的字效。`,
     `版式：${meta.layout}。`,
     options.extra ? `补充要求：${options.extra}` : "",
     hasReference
       ? "参考图锁定：严格保持参考图里主体（产品/角色/场景）的外观、配色与关键细节不变，只按上面的版式与风格加艺术字、换背景氛围；参考图上原有的文字不要照抄进画面。"
       : "",
-    "文字铁律：画面里只允许出现上面锁定的主标题与副标题文字，逐字准确、无错别字、无多余字母/拼音/英文、无乱码伪字、无水印；装饰元素不遮挡笔画，字形完整、层级清楚、远看近看都读得清。",
+    "文字铁律：画面里只允许出现上面锁定的主标题与副标题文字，逐字准确、无错别字、无多余字母/拼音/英文、无乱码伪字、无水印；装饰元素不进入笔画内部改变字形、不遮挡笔画，字效宁可简单、字形必须正确，层级清楚、远看近看都读得清。生成后会逐字验字，错一个字自动重生成，验不过不交付。",
     options.count > 1
       ? `出 ${options.count} 版小样：同一文案、同一风格锁定，每版换一种构图/配色细节，方便挑一版定稿。`
       : "出一版定稿级成图：构图完整、细节精致，可直接使用。",
@@ -292,7 +306,7 @@ export function ArtTextPanel({
         count,
       });
       setDone(
-        `已建好节点并开始生成：文案与风格锁定 → ${meta.label}成图（${count} 版小样），好了会自动填回画布节点，关掉面板就能看。`,
+        `已建好节点并开始生成：文案与风格锁定 → ${meta.label}成图（${count} 版小样）。生成后会自动逐字验字，错字自动重生成、验不过不交付；好了会自动填回画布节点，关掉面板就能看。`,
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "没成功，再试一次");
@@ -328,7 +342,7 @@ export function ArtTextPanel({
           <div className="min-w-0 flex-1">
             <h2 className="text-base font-semibold leading-tight">艺术字助手</h2>
             <p className="truncate text-xs text-[var(--dim)]">
-              选用途、写文字、定风格，一键建节点直接生成回填
+              选用途、写文字、定风格，自动验字防乱码
             </p>
           </div>
           <button
@@ -530,7 +544,7 @@ export function ArtTextPanel({
                 like the 电商详情 skill's copy-confirm step. */}
             <div className="rounded-2xl bg-black/30 px-4 py-3.5" aria-label="文案确认预览">
               <p className="text-xs font-medium text-[var(--dim)]">
-                文案确认（生成时逐字锁定，不改字、不加字）
+                文案确认（生成时逐字锁定；生成后自动验字，错字重生成、验不过不交付）
               </p>
               <p className="mt-1.5 break-words text-xl font-bold leading-snug text-amber-100">
                 {mainText.trim() || "（先写主标题）"}

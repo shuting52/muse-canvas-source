@@ -2604,9 +2604,11 @@ function ConfigCard({
       {generating && (
         <p className="flex items-center gap-1.5 pt-1.5 text-xs text-cyan-200" role="status">
           <span aria-hidden="true" className="h-3 w-3 animate-spin rounded-full border-2 border-cyan-300/25 border-t-cyan-300" />
-          {genJob?.status === "queued" || queueAhead > 0
-            ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个生成任务` : ""}`
-            : "生成中"}
+          {genJob?.error?.startsWith("验字未通过")
+            ? "验字发现错字，正在自动修字/重生成…"
+            : genJob?.status === "queued" || queueAhead > 0
+              ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个生成任务` : ""}`
+              : "生成中"}
           <span className="text-[var(--dim)]">
             {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)} · 好了自动填回下游节点
           </span>
@@ -3434,9 +3436,11 @@ function NodeCard({
             className="h-9 w-9 animate-spin rounded-full border-[3px] border-cyan-300/25 border-t-cyan-300"
           />
           <p className="text-sm font-medium text-cyan-100">
-            {genJob?.status === "queued" || queueAhead > 0
-              ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个` : "，马上开始生成…"}`
-              : "生成中…"}
+            {genJob?.error?.startsWith("验字未通过")
+              ? "验字发现错字，正在自动修字/重生成…"
+              : genJob?.status === "queued" || queueAhead > 0
+                ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个` : "，马上开始生成…"}`
+                : "生成中…"}
           </p>
           <p className="text-xs text-[#b9b9c2]">
             {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)}
@@ -9003,7 +9007,7 @@ export function CanvasWorkspace({
           `风格锁定「${options.style}」：${artTextStyleRecipe(options.style)}`,
           options.extra ? `补充要求：${options.extra}` : "",
           uploaded ? "参考图：锁定主体外观/配色/细节，只加艺术字与背景氛围" : "",
-          "文案已确认：生成时逐字照用，无错别字、无多余文字、无水印；不满意只重做成图节点，不改文案。",
+          "文案已确认：生成时逐字照用，无错别字、无多余文字、无水印；生成后自动逐字验字，错字自动修字/重生成、验不过不交付。不满意只重做成图节点，不改文案。",
         ].filter(Boolean).join("\n"),
         status: "done",
       });
