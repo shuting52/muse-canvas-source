@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type ApiResponse } from "./api";
 import { PC_SKILLS } from "./pcSkills";
+import { skillCover } from "./skillCovers";
 import {
 IconArrowLeft,
 IconCheck,
@@ -2986,6 +2987,11 @@ export function SkillCenter({
         <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-safe-offset-4">
           {detail ? (
             <div className="pb-4">
+              <img
+                src={skillCover(detailName, detail.kind === "builtin" ? detail.skill.desc : detail.skill.description, detail.kind === "builtin" ? detail.skill.category : "")}
+                alt={`${detailName} 预览图`}
+                className="mb-3 h-44 w-full rounded-3xl object-cover sm:h-56"
+              />
               <p className="text-sm leading-relaxed text-[#dbe4f2]">
                 {detail.kind === "builtin" ? detail.skill.desc : detail.skill.description || "（没有说明）"}
               </p>
@@ -3079,7 +3085,13 @@ export function SkillCenter({
                 const isDisabled = disabled.has(name);
                 const desc = row.kind === "builtin" ? row.skill.desc : row.skill.description || "自定义技能（点详情看内容）";
                 return (
-                  <article key={`${row.kind}-${name}`} className={`rounded-3xl border border-white/8 bg-white/4 p-3.5 ${isDisabled ? "opacity-55" : ""}`}>
+                  <article key={`${row.kind}-${name}`} className={`overflow-hidden rounded-3xl border border-white/8 bg-white/4 p-3.5 ${isDisabled ? "opacity-55" : ""}`}>
+                    <img
+                      src={skillCover(name, desc, row.kind === "builtin" ? row.skill.category : "")}
+                      alt={`${name} 预览图`}
+                      loading="lazy"
+                      className="mb-2.5 h-28 w-full rounded-2xl object-cover"
+                    />
                     <div className="flex items-center gap-2">
                       <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">/{name}</h3>
                       <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${row.kind === "builtin" ? "bg-cyan-300/15 text-cyan-200" : "bg-amber-300/15 text-amber-200"}`}>
