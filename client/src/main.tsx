@@ -91,7 +91,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, { failed: b
 // The stylesheet loads async (see client/index.html) so first
 // paint is never blocked white. Normally it beats this bundle and
 // is already applied. If it is still in flight, keep the dark
-// boot shell up for up to 3s rather than flashing an unstyled
+// boot shell up for up to 1.5s rather than flashing an unstyled
 // plaza; after that mount anyway — critical inline styles keep
 // it dark and usable, and the sheet applies the moment it lands.
 // A stylesheet error is recovered by the head script (cache-
@@ -131,7 +131,7 @@ function waitForStylesheet(): Promise<void> {
     };
     link.addEventListener("load", () => done(true), { once: true });
     link.addEventListener("error", () => done(false), { once: true });
-    window.setTimeout(() => done(false), 3000);
+    window.setTimeout(() => done(false), 1500);
   });
 }
 

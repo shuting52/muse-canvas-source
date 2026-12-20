@@ -31,6 +31,10 @@
       video {
         max-width: 100%;
       }
+      @keyframes boot-bar {
+        from { transform: translateX(-60%); }
+        to { transform: translateX(210%); }
+      }
       @keyframes boot-spin {
         to {
           transform: rotate(360deg);
@@ -195,6 +199,7 @@
       >
         <div>
           <div data-boot-spinner="" aria-hidden="true"></div>
+          <div aria-hidden="true" style="width:180px;height:4px;margin:0 auto 18px;border-radius:999px;background:rgba(125,211,252,0.18);overflow:hidden"><div style="height:100%;width:40%;border-radius:999px;background:#22d3ee;animation:boot-bar 1.2s ease-in-out infinite alternate"></div></div>
           <p style="margin: 0 0 10px; font-size: 20px; font-weight: 700">
             Muse画布大王
           </p>
@@ -454,16 +459,17 @@
         window.setInterval(function () {
           if (!stillBooting() || recovering || assetFailed) return;
           var seconds = Math.floor((Date.now() - startedAt) / 1000);
-          if (seconds >= 3) {
+          if (seconds >= 2) {
             setText(
               "正在打开…已等待 " +
                 seconds +
                 " 秒，网络慢时可能要一会儿，请别关页面，你的画布和节点都还在。",
             );
           }
-          if (seconds >= 12) showButton();
-          if (seconds >= 45) {
-            // 45s with no mount and no asset error: the download
+          if (seconds >= 8) showButton();
+          if (seconds >= 25) {
+            // 25s with no mount (2026-12-20 white-screen report again:
+            // 45s still read as dead; bundle is ~312KB gzipped) and no asset error: the download
             // is genuinely stalled (was 180s — three minutes of
             // staring at a shell reads as 白屏）. One cache-safe
             // auto recovery, then the fault page.
