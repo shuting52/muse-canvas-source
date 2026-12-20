@@ -122,7 +122,14 @@
         var flipTimer = window.setInterval(function () {
           flipTries += 1;
           var links = document.querySelectorAll('link[rel="stylesheet"]');
-          for (var i = 0; i < links.length; i++) makeAsync(links[i]);
+          for (var i = 0; i < links.length; i++) {
+            makeAsync(links[i]);
+            if (flipTries === 375) {
+              var loaded = false;
+              try { loaded = Boolean(links[i].sheet && links[i].sheet.cssRules.length > 0); } catch (e) { loaded = true; }
+              if (!loaded) links[i].media = "print";
+            }
+          }
           if (flipTries > 600 || document.readyState === "complete") {
             window.clearInterval(flipTimer);
           }
@@ -372,8 +379,18 @@
                 " 秒，网络慢时可能要一会儿，请别关页面，你的画布和节点都还在。",
             );
           }
+          if (seconds >= 6) {
+            var links = document.querySelectorAll('link[rel="stylesheet"]');
+            for (var i = 0; i < links.length; i++) {
+              var link = links[i];
+              var loaded = false;
+              try { loaded = Boolean(link.sheet && link.sheet.cssRules.length > 0); } catch (e) { loaded = true; }
+              if (!loaded && link.media !== "print") link.media = "print";
+              if (!loaded) link.media = "print";
+            }
+          }
           if (seconds >= 8) showButton();
-          if (seconds >= 25) {
+          if (seconds >= 18) {
             if (retries >= MAX_AUTO_RETRIES) {
               showFault();
             } else {
