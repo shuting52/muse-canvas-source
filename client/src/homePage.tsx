@@ -36,6 +36,7 @@ IconWand,
 IconX,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
+import { ApiKeysPanel } from "./apiKeys";
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
 import coverBrandPerfume from "./assets/plaza/brand-perfume.jpg";
@@ -649,6 +650,7 @@ export function HomePage({
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -1354,6 +1356,14 @@ export function HomePage({
           <span className="flex-1 sm:hidden" />
           <button
             type="button"
+            aria-label="打开 API Key 设置中心"
+            onClick={() => setApiKeysOpen(true)}
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-3 py-2 text-[13px] font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
+          >
+            API Key
+          </button>
+          <button
+            type="button"
             aria-label={`打开待发布中心（共 ${publishPendingTotal} 条待发）`}
             disabled={!canvases || canvases.length === 0}
             onClick={() => {
@@ -1362,9 +1372,9 @@ export function HomePage({
                 canvases.find((c) => c.publishPendingCount > 0) ?? canvases[0];
               if (target) openMine(target, { openPublish: true });
             }}
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] disabled:opacity-50"
+            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[13px] font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm"
           >
-            <IconFilm size={16} />
+            <span className="max-sm:hidden"><IconFilm size={16} /></span>
             待发布
             <span className="rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold leading-none text-white">
               {publishPendingTotal}
@@ -1375,10 +1385,10 @@ export function HomePage({
             aria-label="新建空白画布"
             disabled={creating}
             onClick={() => void createBlank()}
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-[#2b2118] px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:brightness-125 active:scale-[0.98] disabled:opacity-60"
+            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#2b2118] px-3 py-2 text-[13px] font-semibold text-white shadow-sm transition hover:brightness-125 active:scale-[0.98] disabled:opacity-60 sm:gap-2 sm:px-4 sm:text-sm"
           >
             <IconPlus size={16} />
-            {creating ? "正在新建…" : "新建画布"}
+            {creating ? "正在新建…" : (<><span className="sm:hidden">新建</span><span className="max-sm:hidden">新建画布</span></>)}
           </button>
         </header>
 
@@ -2205,6 +2215,7 @@ export function HomePage({
           </div>
         </div>
       )}
+      {apiKeysOpen && <ApiKeysPanel onClose={() => setApiKeysOpen(false)} />}
     </div>
   );
 }

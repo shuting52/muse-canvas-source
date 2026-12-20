@@ -71,6 +71,7 @@ SUPPORTED_PLATFORM_IDS,
 platformName,
 type PublishItem,
 } from "./publishCenter";
+import { ApiKeysPanel } from "./apiKeys";
 import { hardReopenCanvas } from "./reopen";
 import { TIER_LABEL, TIER_LAYOUT, tierForWidth } from "./adaptive";
 import {
@@ -4897,6 +4898,7 @@ export function CanvasWorkspace({
   // entry points (powerTools.tsx), wired to the real generation
   // and transcription queues below.
   const [powerToolsKind, setPowerToolsKind] = useState<PowerToolKind | null>(null);
+  const [apiKeysOpen, setApiKeysOpen] = useState(false);
   // 艺术字助手 (artText.tsx): top-bar button left of 短剧工作室.
   const [artTextOpen, setArtTextOpen] = useState(false);
   // 电商大师 / 短剧大师 (masters.tsx): prominent entries in the
@@ -13090,6 +13092,13 @@ export function CanvasWorkspace({
                       <span className="flex-1">工具箱</span>
                       <span className="text-xs text-[var(--dim)]">电商/对标/复刻/转写</span>
                     </button>
+                    <button type="button" aria-label="打开 API Key 设置中心" title="各大厂商大模型 API Key：OpenAI/Claude/Gemini/DeepSeek/通义/豆包/智谱/Kimi/即梦可灵，Key 只存本机"
+                      onClick={() => { setMoreMenuOpen(false); setApiKeysOpen(true); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-cyan-300"><IconBolt size={16} /></span>
+                      <span className="flex-1">API Key</span>
+                      <span className="text-xs text-[var(--dim)]">各大厂商模型</span>
+                    </button>
                     <button type="button" aria-label="打开灵感库" title="灵感库：分类流程卡，一键套用到画布或交给 Agent"
                       onClick={() => { setMoreMenuOpen(false); setInspirationOpen(true); }}
                       className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
@@ -13698,6 +13707,7 @@ export function CanvasWorkspace({
         </div>
       )}
 
+      {apiKeysOpen && <ApiKeysPanel onClose={() => setApiKeysOpen(false)} />}
       {powerToolsKind && (
         <PowerToolsPanel
           kind={powerToolsKind}

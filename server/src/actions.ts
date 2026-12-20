@@ -2036,6 +2036,48 @@ function transcriptionTaskMessage(job: {
 
 const uploadResponse = z.object({ url: z.string(), key: z.string() });
 
+
+// ---- API Key 设置中心（2026-12-20）：用户自有各大厂商 API Key。
+// Key 只存用户本机浏览器（localStorage），服务端不落库、不记录；
+// 测试/生成时由客户端随请求传入，服务端仅做转发代理（浏览器直连
+// 多数厂商会被 CORS 拦）。SSRF 防护：只允许 https 公网域名。
+function assertPublicHttpsUrl(raw: string): URL {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new Error("接口地址格式不对，请填 https:// 开头的厂商地址"); }
+  if (url.protocol !== "https:") throw new Error("接口地址必须是 https:// 开头");
+  const host = url.hostname.toLowerCase();
+  if (
+    host === "localhost" || host.endsWith(".local") || host === "::1" ||
+    /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
+    /^0\./.test(host) || host.includes(":") ||
+    /^[0-9]+$/.test(host) || /^0x[0-9a-f]+$/i.test(host) ||
+    /^[0-9.]+$/.test(host)
+  ) throw new Error("接口地址不能是本机/内网地址，请填厂商域名地址");
+  return url;
+}
+async function providerFetch(url: string, init: RequestInit): Promise<{ status: number; data: Record<string, unknown> }> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal, redirect: "manual" });
+    if (res.status >= 300 && res.status < 400) throw new Error("厂商接口返回跳转，已拦截，请填最终接口地址");
+    const text = await res.text();
+    let data: Record<string, unknown> = {};
+    try { data = JSON.parse(text) as Record<string, unknown>; } catch { data = { raw: text.slice(0, 500) }; }
+    return { status: res.status, data };
+  } catch (e) {
+    throw new Error(e instanceof Error && e.name === "AbortError" ? "厂商接口超时（60秒），检查网络或地址" : "连不上厂商接口，检查地址与网络");
+  } finally { clearTimeout(timer); }
+}
+function providerError(status: number, data: Record<string, unknown>): string {
+  const err = data.error as Record<string, unknown> | string | undefined;
+  const msg = typeof err === "string" ? err : typeof err?.message === "string" ? err.message : typeof data.message === "string" ? data.message : "";
+  if (status === 401 || status === 403) return `Key 无效或没权限（${status}）${msg ? "：" + msg.slice(0, 160) : ""}`;
+  if (status === 429) return `厂商限流/余额不足（429）${msg ? "：" + msg.slice(0, 160) : ""}`;
+  return `厂商接口返回 ${status}${msg ? "：" + msg.slice(0, 200) : ""}`;
+}
+
 export const Actions = {
   listCanvases: defineAction({
     description:
@@ -4449,6 +4491,93 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await db.delete(schema.agentSkills).where(eq(schema.agentSkills.id, args.id));
       return { ok: true as const };
+    },
+  }),
+
+  testApiKey: defineAction({
+    description: "Tests a user-supplied AI provider API key by listing models at the provider base URL; the key is forwarded once and never stored.",
+    request: z.object({
+      baseUrl: z.string().trim().min(8).max(300),
+      apiKey: z.string().trim().min(4).max(500),
+      kind: z.enum(["openai", "anthropic"]).default("openai"),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      models: z.array(z.string()).max(60),
+    }),
+    async handler(_ctx, args) {
+      const base = assertPublicHttpsUrl(args.baseUrl).toString().replace(/\/$/, "");
+      if (args.kind === "anthropic") {
+        const { status, data } = await providerFetch(`${base}/models`, {
+          headers: { "x-api-key": args.apiKey, "anthropic-version": "2023-06-01" },
+        });
+        if (status >= 400) return { ok: false, message: providerError(status, data), models: [] };
+        const list = Array.isArray(data.data) ? data.data : [];
+        return { ok: true, message: "连接成功，Key 可用", models: list.map((m) => String((m as Record<string, unknown>).id ?? "")).filter(Boolean).slice(0, 60) };
+      }
+      const { status, data } = await providerFetch(`${base}/models`, {
+        headers: { authorization: `Bearer ${args.apiKey}` },
+      });
+      if (status >= 400) return { ok: false, message: providerError(status, data), models: [] };
+      const list = Array.isArray(data.data) ? data.data : [];
+      return { ok: true, message: "连接成功，Key 可用", models: list.map((m) => String((m as Record<string, unknown>).id ?? "")).filter(Boolean).slice(0, 60) };
+    },
+  }),
+
+  generateWithApiKey: defineAction({
+    description: "Generates text or an image through the user's own AI provider API key (OpenAI-compatible or Anthropic); the key is forwarded once and never stored.",
+    request: z.object({
+      baseUrl: z.string().trim().min(8).max(300),
+      apiKey: z.string().trim().min(4).max(500),
+      kind: z.enum(["openai", "anthropic"]).default("openai"),
+      model: z.string().trim().min(1).max(120),
+      type: z.enum(["text", "image"]),
+      prompt: z.string().trim().min(1).max(8000),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      text: z.string(),
+      imageUrl: z.string(),
+    }),
+    async handler(_ctx, args) {
+      const base = assertPublicHttpsUrl(args.baseUrl).toString().replace(/\/$/, "");
+      if (args.type === "image") {
+        if (args.kind === "anthropic") return { ok: false, message: "Claude 不支持生图，换 OpenAI/通义/豆包等图像模型", text: "", imageUrl: "" };
+        const { status, data } = await providerFetch(`${base}/images/generations`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${args.apiKey}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: args.model, prompt: args.prompt, n: 1 }),
+        });
+        if (status >= 400) return { ok: false, message: providerError(status, data), text: "", imageUrl: "" };
+        const first = Array.isArray(data.data) ? (data.data[0] as Record<string, unknown> | undefined) : undefined;
+        const url = typeof first?.url === "string" ? first.url : typeof first?.b64_json === "string" ? `data:image/png;base64,${first.b64_json}` : "";
+        return url
+          ? { ok: true, message: "生成成功（走你的自有 API）", text: "", imageUrl: url }
+          : { ok: false, message: "厂商没返回图片地址，检查模型是否支持生图", text: "", imageUrl: "" };
+      }
+      if (args.kind === "anthropic") {
+        const { status, data } = await providerFetch(`${base}/messages`, {
+          method: "POST",
+          headers: { "x-api-key": args.apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+          body: JSON.stringify({ model: args.model, max_tokens: 2048, messages: [{ role: "user", content: args.prompt }] }),
+        });
+        if (status >= 400) return { ok: false, message: providerError(status, data), text: "", imageUrl: "" };
+        const blocks = Array.isArray(data.content) ? data.content : [];
+        const text = blocks.map((b) => String((b as Record<string, unknown>).text ?? "")).join("");
+        return { ok: Boolean(text), message: text ? "生成成功（走你的自有 API）" : "厂商没返回文本", text, imageUrl: "" };
+      }
+      const { status, data } = await providerFetch(`${base}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${args.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: args.model, messages: [{ role: "user", content: args.prompt }] }),
+      });
+      if (status >= 400) return { ok: false, message: providerError(status, data), text: "", imageUrl: "" };
+      const choices = Array.isArray(data.choices) ? data.choices : [];
+      const msg = (choices[0] as Record<string, unknown> | undefined)?.message as Record<string, unknown> | undefined;
+      const text = typeof msg?.content === "string" ? msg.content : "";
+      return { ok: Boolean(text), message: text ? "生成成功（走你的自有 API）" : "厂商没返回文本，检查模型名", text, imageUrl: "" };
     },
   }),
 } satisfies ActionsModule;
