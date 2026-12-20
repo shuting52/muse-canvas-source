@@ -3,15 +3,6 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <!-- Dark only + inline critical background (2026-12-19 white-screen
-         report): the bundler injects a render-blocking stylesheet link
-         into <head>, so on a slow connection the browser paints its
-         default canvas BEFORE the boot shell below can show. With no
-         background on <html> and color-scheme "light dark" that canvas
-         is pure white — the user sees a white page even though the
-         boot shell exists. Painting <html> dark inline (attribute +
-         this style block, both parsed before the stylesheet request
-         resolves) makes first paint the canvas's own dark blue. -->
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#05070d" />
     <style>
@@ -56,28 +47,6 @@
       }
     </style>
     <script>
-      // Async stylesheet (2026-12-19 white-screen self-check): the
-      // bundler injects a render-blocking <link rel=stylesheet> at
-      // the end of <head>. In phone webviews that link blocks the
-      // FIRST paint entirely — the shell shows its own white/grey
-      // surface until the CSS arrives, which is the 白屏 the user
-      // keeps seeing on cold opens (every update changes the asset
-      // hashes, so the cache is cold again). Worse, a stalled CSS
-      // request also blocks the classic watchdog script at the end
-      // of <body>, so no elapsed line and no recovery ever ran.
-      // This observer runs during <head> parsing, before the link
-      // exists, and flips it to media=print the moment it is
-      // inserted: the fetch continues, first paint (dark boot
-      // shell, inline styles) and the watchdog are unblocked, and
-      // onload flips it back to all. The CSS is ~15KB gzipped vs
-      // ~250KB of JS, so it normally applies before React mounts;
-      // if it ever loses that race the critical styles above keep
-      // the mounted UI dark and readable until it lands.
-      // A stylesheet ERROR (stale cached HTML -> old hashed CSS
-      // 404) previously mounted the app permanently unstyled,
-      // because the watchdog only acts while the boot shell is up
-      // and the JS mounts fast. Recover here instead, with the
-      // same session retry budget the watchdog uses.
       (function () {
         function retries() {
           try {
@@ -119,11 +88,7 @@
             link.media = "all";
           });
           link.addEventListener("error", onCssError);
-          // Already-loaded (cache hit before observer fired):
-          // sheet is non-null only once it has arrived.
           try {
-            // A 404 stylesheet still gets an (empty) sheet object,
-            // so require actual rules before calling it loaded.
             if (link.sheet && link.sheet.cssRules.length > 0) {
               link.media = "all";
             }
@@ -150,39 +115,26 @@
           childList: true,
           subtree: true,
         });
-        // Stop watching once the document is parsed; later
-        // stylesheets (none today) keep default behaviour.
         document.addEventListener("DOMContentLoaded", function () {
           observer.disconnect();
         });
+        var flipTries = 0;
+        var flipTimer = window.setInterval(function () {
+          flipTries += 1;
+          var links = document.querySelectorAll('link[rel="stylesheet"]');
+          for (var i = 0; i < links.length; i++) makeAsync(links[i]);
+          if (flipTries > 600 || document.readyState === "complete") {
+            window.clearInterval(flipTimer);
+          }
+        }, 16);
       })();
     </script>
-    <!-- Empty inline icon: stops the browser fetching /favicon.ico, which
-         lives outside the space's routes and fails auth. -->
     <link rel="icon" href="data:," />
     <title>Muse画布大王</title>
     <script src="./src/main.tsx" type="module"></script>
   </head>
   <body style="margin: 0; background: #05070d">
     <div data-generated-space-root="">
-      <!-- Boot shell: painted instantly from HTML, before the JS bundle
-           downloads/parses, so tapping the space never shows a blank
-           page on a slow connection. React replaces it on mount.
-           The watchdog below distinguishes the three ways booting can
-           stall, because each needs a different rescue (2026-12-18
-           evening report: fault page kept coming back and 重新打开
-           never got in):
-           1. Stale cached HTML pointing at a previous build's hashed
-              JS file (404 after an update): a plain reload re-reads
-              the same cached HTML and fails forever, so recovery
-              must bypass the cache.
-           2. Slow-but-progressing download: reloading discards the
-              progress, so it must be left alone (with an elapsed-
-              seconds line so the user waits instead of tapping).
-           3. JS downloaded but never mounted (exec crash): reload.
-           The SDK bundler emits one JS file (no code splitting), so
-           first paint waits on the whole bundle; do not claim a lazy
-           chunk makes this fast. -->
       <div
         data-boot-shell=""
         style="
@@ -234,7 +186,6 @@
         var startedAt = Date.now();
         var recovering = false;
         var assetFailed = false;
-
         function readRetries() {
           try {
             var raw = sessionStorage.getItem(RETRY_KEY);
@@ -246,7 +197,6 @@
             return 0;
           }
         }
-
         function writeRetries(count) {
           try {
             sessionStorage.setItem(
@@ -257,9 +207,6 @@
             /* storage unavailable: retries still happen this load */
           }
         }
-
-        // Leave a reopen target so a recovery reload lands back
-        // inside the canvas that was open (see client/src/reopen.ts).
         function leaveReopenTarget() {
           try {
             for (var i = localStorage.length - 1; i >= 0; i--) {
@@ -291,14 +238,6 @@
             /* ignore: reload lands on the home page */
           }
         }
-
-        // Recovery reload that cannot be defeated by a stale cached
-        // document: first refresh the HTTP cache entry for this page
-        // (cache: "reload" revalidates past the cache), then reload.
-        // If that already failed once (retry count >= 1 and the asset
-        // failed again), navigate to a cache-busting URL instead —
-        // a different URL cannot be served the stale document.
-        // main.tsx strips the muse-boot param again after mount.
         function recoverReload(strong) {
           if (recovering) return;
           recovering = true;
@@ -329,7 +268,6 @@
             go();
           }
         }
-
         function stillBooting() {
           return Boolean(document.querySelector("[data-boot-shell]"));
         }
@@ -347,22 +285,14 @@
           );
           showButton();
         }
-
         var retries = readRetries();
         if (retryBtn) {
           retryBtn.addEventListener("click", function () {
-            // Manual tap: fresh retry budget, cache-bypassing reopen
-            // (a plain reload is exactly what kept failing).
             writeRetries(0);
             setText("正在重新打开，你的画布和节点都还在…");
             recoverReload(true);
           });
         }
-
-        // Case 1: the JS/CSS asset itself failed (stale cached HTML
-        // -> old hashed file 404, or the connection dropped it).
-        // Recover immediately instead of waiting out a timeout; the
-        // second failure goes straight to the cache-busting URL.
         function onAssetFailed() {
           if (assetFailed || !stillBooting()) return;
           assetFailed = true;
@@ -380,20 +310,10 @@
           "error",
           function (event) {
             var target = event && event.target;
-            // LINK (stylesheet) errors are owned by the async-CSS
-            // script in <head> — it recovers even after the app
-            // has mounted unstyled, which this watchdog cannot.
-            // Handling them here too would double-count retries
-            // and race two reloads.
             if (target && target.tagName === "SCRIPT") {
               onAssetFailed();
               return;
             }
-            // Case 3b: the bundle downloaded but threw while executing
-            // (parse/exec crash in this webview) — the error surfaces
-            // on window, not on the script element. Recover with the
-            // same retry budget instead of waiting out the resource
-            // poll below; after the budget, show the fault page.
             if (event && event.message && stillBooting() && !recovering) {
               if (retries >= MAX_AUTO_RETRIES) {
                 showFault();
@@ -408,11 +328,6 @@
           },
           true,
         );
-
-        // Resource-timing poll: covers an asset error that fired
-        // before this script ran, and case 3 (JS arrived but the
-        // app never mounted). Case 2 (no completed JS entry yet =
-        // still downloading) is deliberately left alone.
         var jsDoneAt = 0;
         function pollResources() {
           if (!stillBooting() || recovering) return;
@@ -437,8 +352,6 @@
             }
           }
           if (jsDoneAt && Date.now() - jsDoneAt > 12000) {
-            // Downloaded but never mounted: exec crash or a wedged
-            // parse. Reloading (cache-safe) is the right rescue.
             if (retries >= MAX_AUTO_RETRIES) {
               showFault();
               return;
@@ -449,13 +362,6 @@
           }
         }
         window.setInterval(pollResources, 2000);
-
-        // Elapsed-seconds line: proof of life that keeps the user
-        // from tapping 重新打开 and restarting a progressing
-        // download. The button appears after 12s (2026-12-19
-        // self-check: 25s felt like a dead white screen; the
-        // bundle is ~250KB gzipped, so 12s of silence is already
-        // a stalled connection, not a slow one).
         window.setInterval(function () {
           if (!stillBooting() || recovering || assetFailed) return;
           var seconds = Math.floor((Date.now() - startedAt) / 1000);
@@ -468,11 +374,6 @@
           }
           if (seconds >= 8) showButton();
           if (seconds >= 25) {
-            // 25s with no mount (2026-12-20 white-screen report again:
-            // 45s still read as dead; bundle is ~312KB gzipped) and no asset error: the download
-            // is genuinely stalled (was 180s — three minutes of
-            // staring at a shell reads as 白屏）. One cache-safe
-            // auto recovery, then the fault page.
             if (retries >= MAX_AUTO_RETRIES) {
               showFault();
             } else {
