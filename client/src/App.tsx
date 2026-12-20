@@ -320,7 +320,7 @@ function rememberGenModel(kind: string, model: string): void {
 }
 
 const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "sequence", "compose"];
-const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4"];
+const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"];
 
 const STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
   draft: { label: "草稿", color: "#9a9aa5" },
@@ -627,7 +627,9 @@ function nodeW(node: CanvasNode): number {
   if (node.type === "audio") return 320;
   if (node.aspect === "9:16") return 240;
   if (node.aspect === "3:4") return 270;
+  if (node.aspect === "4:5") return 280;
   if (node.aspect === "1:1") return 300;
+  if (node.aspect === "4:3") return 320;
   return 340;
 }
 
@@ -654,14 +656,15 @@ function cardH(node: CanvasNode): number {
   if (node.type === "config") return CONFIG_CARD_H;
   if (node.type === "compose") {
     const preview =
-      node.aspect === "9:16" ? 380 : node.aspect === "3:4" ? 350 : node.aspect === "1:1" ? 300 : 191;
+      node.aspect === "9:16" ? 380 : node.aspect === "3:4" || node.aspect === "4:5" ? 350 : node.aspect === "1:1" ? 300 : node.aspect === "4:3" ? 240 : 191;
     return preview + COMPOSE_STRIP_H;
   }
   if (node.type === "image" || node.type === "video") {
     const w = nodeW(node);
     if (node.aspect === "16:9") return Math.round((w * 9) / 16);
+    if (node.aspect === "4:3") return Math.round((w * 3) / 4);
     if (node.aspect === "9:16") return 380;
-    if (node.aspect === "3:4") return 350;
+    if (node.aspect === "3:4" || node.aspect === "4:5") return 350;
     return w;
   }
   if (node.type === "audio") return 104;
@@ -8410,8 +8413,8 @@ export function CanvasWorkspace({
       );
       const aspect: Aspect =
         existingVideos[0]?.aspect ?? (ep > 0 ? "9:16" : script.aspect);
-      const frameW = aspect === "9:16" ? 240 : aspect === "3:4" ? 270 : aspect === "1:1" ? 300 : 340;
-      const frameH = aspect === "9:16" ? 380 : aspect === "3:4" ? 350 : aspect === "1:1" ? 300 : 191;
+      const frameW = aspect === "9:16" ? 240 : aspect === "3:4" ? 270 : aspect === "4:5" ? 280 : aspect === "1:1" ? 300 : aspect === "4:3" ? 320 : 340;
+      const frameH = aspect === "9:16" ? 380 : aspect === "3:4" || aspect === "4:5" ? 350 : aspect === "1:1" ? 300 : aspect === "4:3" ? 240 : 191;
       const spacing = frameH + 130;
       const scriptRight = script.x + nodeW(script);
       const colTop = script.y;
@@ -8877,6 +8880,19 @@ export function CanvasWorkspace({
         .filter(Boolean);
       const desc = options.productDesc.trim();
       const textMode = refs.length === 0;
+      // 尺寸自己选： per-output aspect from the panel, with a
+      // layout step tall enough for that aspect's card.
+      const aspectOf = (key: keyof typeof options.aspects) => options.aspects[key];
+      const stepFor = (aspect: string) =>
+        aspect === "9:16"
+          ? 580
+          : aspect === "3:4" || aspect === "4:5"
+            ? 550
+            : aspect === "1:1"
+              ? 510
+              : aspect === "4:3"
+                ? 440
+                : 400;
       const priceLine = options.price
         ? `到手价：${options.price} 元（价格锚点，文案可提，不要编造原价/折扣）`
         : "价格：没定，文案不要编造价格和折扣";
@@ -8939,7 +8955,7 @@ export function CanvasWorkspace({
       const anchorNode = textMode
         ? blankNode("image", origin.x, origin.y, {
             title: `商品定版图·${options.productName.slice(0, 12)}·${stamp}`,
-            aspect: "1:1",
+            aspect: aspectOf("anchor"),
             asset: true,
             content: [
               `${options.productName} 商品定版图（纯文字生成，没有实拍图）：严格按外观设定画出这件商品——${desc}。`,
@@ -8967,6 +8983,9 @@ export function CanvasWorkspace({
                 : "",
             "核心卖点：",
             ...points.map((p, i) => `${i + 1}. ${p}`),
+            options.autoDrafted
+              ? "注：核心卖点/外观为按商品名称自动补全的草稿（通用卖点），请核对与实物一致再上架。"
+              : "",
             "文案口径：卖点只写上面这些，不要编造功效、销量、评价和资质；平台违禁词（最/第一/国家级等绝对化用语）不要用。",
           ]
             .filter(Boolean)
@@ -9015,35 +9034,35 @@ export function CanvasWorkspace({
           const node = place(
             blankNode("image", colX, cursorY, {
               title: `白底图·${stamp}`,
-              aspect: "1:1",
+              aspect: aspectOf("white"),
               content: [
                 `${options.productName} 电商白底主图：纯白背景（#FFFFFF），商品居中占画面约 80%，完整不裁切，底部一道柔和自然投影，光线均匀无色偏，边缘干净无抠图毛边。`,
                 lockLine(),
                 "画面里不要文字、不要水印、不要道具、不要人物，符合平台白底图上架规范。",
               ].join("\n"),
             }),
-            500,
+            stepFor(aspectOf("white")),
           );
           genQueue.push({ node, refs: [...lockNodes, briefNode] });
         } else if (meta.key === "scene") {
           const node = place(
             blankNode("image", colX, cursorY, {
               title: `场景图·${stamp}`,
-              aspect: "3:4",
+              aspect: aspectOf("scene"),
               content: [
                 `${options.productName} 生活化场景图（${options.platform} 风格）：把商品放进真实使用场景里，环境干净明亮、生活气息强，商品是画面绝对主体、清晰锐利，氛围衬托卖点：${points.join("；")}。`,
                 lockLine(),
                 "自然光、真实手机/相机拍摄质感，不要影棚感，不要文字水印。",
               ].join("\n"),
             }),
-            540,
+            stepFor(aspectOf("scene")),
           );
           genQueue.push({ node, refs: [...lockNodes, briefNode] });
         } else if (meta.key === "mainset") {
           const node = place(
             blankNode("image", colX, cursorY, {
               title: `主图套图·${stamp}`,
-              aspect: "1:1",
+              aspect: aspectOf("mainset"),
               count: 5,
               content: [
                 `${options.productName} 电商主图套图共 5 张，同一商品、同一套配色与光线、版式风格统一，每张一个主题：`,
@@ -9052,44 +9071,44 @@ export function CanvasWorkspace({
                 "图上文字简短准确、字号大而清楚，不要错别字，不要水印。",
               ].join("\n"),
             }),
-            500,
+            stepFor(aspectOf("mainset")),
           );
           genQueue.push({ node, refs: [...lockNodes, briefNode] });
         } else if (meta.key === "detail") {
           const node = place(
             blankNode("image", colX, cursorY, {
               title: `详情页长图·${stamp}`,
-              aspect: "3:4",
+              aspect: aspectOf("detail"),
               content: [
-                `${options.productName} 电商详情页竖版长图（${options.platform}），从上到下分节排版：`,
+                `${options.productName} 电商详情页长图（${options.platform}，画幅 ${aspectOf("detail")}），从上到下分节排版：`,
                 `①头图区：商品大图 + 商品名「${options.productName}」+ 核心卖点一句；②痛点区：没用它时的麻烦（画面+短句）；③卖点图解区：逐条图解卖点——${points.join("；")}；④细节特写区：材质做工近景；⑤规格参数区：尺寸/材质/适用人群表格感排版；⑥场景收尾区：使用场景 + 行动号召${options.price ? `（到手价 ${options.price} 元）` : ""}。`,
                 lockLine(),
                 "整图版式统一、留白舒服、文字简短准确无错别字；卖点只写商品信息里有的，不要编造功效和参数。",
               ].join("\n"),
             }),
-            540,
+            stepFor(aspectOf("detail")),
           );
           genQueue.push({ node, refs: [...lockNodes, briefNode] });
         } else if (meta.key === "model") {
           const node = place(
             blankNode("image", colX, cursorY, {
               title: `模特展示·${stamp}`,
-              aspect: "3:4",
+              aspect: aspectOf("model"),
               content: [
                 `${options.productName} ${options.modelStyle}展示图（${options.platform} 风格）：真人自然展示商品，姿态放松、表情自然，商品清晰完整、是画面主体，场景干净明亮衬托卖点：${points.join("；")}。`,
                 lockLine(),
                 "真实拍摄质感，保留皮肤纹理，禁塑料磨皮；不要文字水印，不要复刻任何真人长相。",
               ].join("\n"),
             }),
-            540,
+            stepFor(aspectOf("model")),
           );
           genQueue.push({ node, refs: [...lockNodes, briefNode] });
         } else if (meta.key === "video") {
           const scriptNode = blankNode("script", colX, cursorY, {
             title: `带货脚本·${stamp}`,
-            aspect: "9:16",
+            aspect: aspectOf("video"),
             content: [
-              `为「${options.productName}」写 15 秒竖版带货短视频口播分镜（${options.platform}），拆成分镜表：镜号/时长/景别/画面提示词/口播台词。`,
+              `为「${options.productName}」写 15 秒带货短视频口播分镜（${options.platform}，画幅 ${aspectOf("video")}），拆成分镜表：镜号/时长/景别/画面提示词/口播台词。`,
               `结构：0-3s 痛点钩子（一句话戳中人）→ 3-8s 商品展示+上手演示 → 8-12s 核心卖点逐条（${points.join("；")}）→ 12-15s ${options.price ? `价格锚点（到手价 ${options.price} 元）+` : ""}行动号召（点购物车/进直播间）。`,
               `台词口语化、像真人安利，不要念广告腔；卖点只写商品信息里的，不要编造功效销量；画面提示词写清商品外观锁定（${
                 textMode
@@ -9101,10 +9120,10 @@ export function CanvasWorkspace({
           place(scriptNode, 0);
           const videoNode = blankNode("video", colX + nodeW(scriptNode) + 140, cursorY, {
             title: `带货短视频·${stamp}`,
-            aspect: "9:16",
+            aspect: aspectOf("video"),
             duration: 15,
             content: [
-              `${options.productName} 15 秒竖版带货短视频（${options.platform} UGC 安利风）：真人手持/使用商品对镜头口播，节奏明快。`,
+              `${options.productName} 15 秒带货短视频（${options.platform} UGC 安利风，画幅 ${aspectOf("video")}）：真人手持/使用商品对镜头口播，节奏明快。`,
               `口播要点：先痛点钩子，再展示商品，逐条说卖点——${points.join("；")}，${options.price ? `最后报到手价 ${options.price} 元并号召点购物车` : "最后号召点购物车/进直播间"}。台词以 @${scriptNode.title} 脚本为准。`,
               lockLine(),
               "手机直出质感、自然光、真实皮肤纹理；商品全程清晰露出，不要字幕水印，不要其他品牌露出。",
@@ -9115,7 +9134,7 @@ export function CanvasWorkspace({
             ...lockNodes.map((n) => ({ id: uid(), from: n.id, to: videoNode.id })),
             { id: uid(), from: scriptNode.id, to: videoNode.id },
           );
-          cursorY += 560;
+          cursorY += Math.max(560, stepFor(aspectOf("video")));
           genQueue.push(
             { node: scriptNode, refs: [...lockNodes, briefNode] },
             { node: videoNode, refs: [...lockNodes, scriptNode] },

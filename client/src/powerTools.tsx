@@ -49,7 +49,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+
+const FIELDS = actionFields<typeof Actions>();
 import {
 IconAudio,
 IconBolt,
@@ -87,6 +91,41 @@ export type CommerceOutput =
   | "video"
   | "livetitles";
 
+// 产出尺寸自己选，不再固定： every image/video output (and the
+// pure-text 定版图） carries its own aspect, defaulting to the
+// platform-common size for that output.
+export type CommerceAspect = "1:1" | "3:4" | "4:5" | "4:3" | "9:16" | "16:9";
+
+export const COMMERCE_ASPECT_OPTIONS: CommerceAspect[] = [
+  "1:1",
+  "3:4",
+  "4:5",
+  "4:3",
+  "9:16",
+  "16:9",
+];
+
+export const COMMERCE_VIDEO_ASPECT_OPTIONS: CommerceAspect[] = [
+  "9:16",
+  "16:9",
+  "1:1",
+  "3:4",
+  "4:5",
+];
+
+export type CommerceAspectKey = CommerceOutput | "anchor";
+
+export const COMMERCE_DEFAULT_ASPECTS: Record<CommerceAspectKey, CommerceAspect> = {
+  anchor: "1:1",
+  white: "1:1",
+  scene: "3:4",
+  mainset: "1:1",
+  detail: "3:4",
+  model: "3:4",
+  video: "9:16",
+  livetitles: "3:4",
+};
+
 export type CommerceOptions = {
   productName: string;
   sellingPoints: string;
@@ -94,10 +133,16 @@ export type CommerceOptions = {
   price: string;
   modelStyle: string;
   outputs: CommerceOutput[];
-  // Written appearance spec. Required in pure-text mode (no
-  // reference photo): the 定版图 and every output are generated
-  // from this description. Optional supplement when photos exist.
+  // Written appearance spec. In pure-text mode (no reference
+  // photo) the 定版图 and every output are generated from this
+  // description; left empty it is auto-drafted from the product
+  // name alone. Optional supplement when photos exist.
   productDesc: string;
+  // Per-output aspect the user picked （尺寸自己选）.
+  aspects: Record<CommerceAspectKey, CommerceAspect>;
+  // True when selling points / appearance were auto-drafted from
+  // the name: the brief node says so, for the user to verify.
+  autoDrafted: boolean;
 };
 
 // 多参模式： each reference photo carries a role so generation
@@ -506,6 +551,10 @@ export function PowerToolsPanel({
     "mainset",
     "video",
   ]);
+  // 尺寸自己选： per-output aspect, platform-common defaults.
+  const [commerceAspects, setCommerceAspects] = useState<
+    Record<CommerceAspectKey, CommerceAspect>
+  >({ ...COMMERCE_DEFAULT_ASPECTS });
 
   // The 主图 (or first photo) drives auto-recognition.
   const commerceFile =
@@ -643,6 +692,96 @@ export function PowerToolsPanel({
     recognizedForRef.current = key;
     void recognizeCommerceFile(commerceFile);
   }, [commerceFile, recognizeCommerceFile]);
+
+  // 按名称自动补全： no reference photo and only a product name
+  // typed → draft generic selling points + appearance spec from
+  // the name (draftCommerceByName, no invented specs/efficacy).
+  // Auto-fires after typing pauses when a field is still empty;
+  // the button forces it anytime. Only empty fields fill
+  // automatically — anything typed stays, with 一键填入 to
+  // overwrite. Everything remains editable.
+  type DraftedProduct = {
+    category: string;
+    sellingPoints: string[];
+    appearanceDesc: string;
+    uncertain: string[];
+  };
+  const [drafting, setDrafting] = useState(false);
+  const [drafted, setDrafted] = useState<DraftedProduct | null>(null);
+  const [draftError, setDraftError] = useState("");
+  const [draftNote, setDraftNote] = useState("");
+  const [autoDrafted, setAutoDrafted] = useState(false);
+  const productDescRef = useRef("");
+  productDescRef.current = productDesc;
+  const draftedForRef = useRef("");
+  const draftSeqRef = useRef(0);
+
+  const applyDraft = useCallback((result: DraftedProduct, overwrite: boolean) => {
+    const filledPoints = Boolean(
+      result.sellingPoints.length && (overwrite || !sellingPointsRef.current.trim()),
+    );
+    const filledDesc = Boolean(
+      result.appearanceDesc && (overwrite || !productDescRef.current.trim()),
+    );
+    if (filledPoints) setSellingPoints(result.sellingPoints.join("\n"));
+    if (filledDesc) setProductDesc(result.appearanceDesc);
+    if (filledPoints || filledDesc) {
+      setAutoDrafted(true);
+      setDraftNote(
+        "卖点和外观已按商品名称自动补全（通用卖点，没编参数功效），请核对修改后再生成。",
+      );
+    } else {
+      setDraftNote("已保留你填写的内容没覆盖，想用补全结果点「一键填入补全结果」。");
+    }
+    return { filledPoints, filledDesc };
+  }, []);
+
+  const draftByName = useCallback(
+    async (name: string): Promise<DraftedProduct | null> => {
+      const seq = ++draftSeqRef.current;
+      setDrafting(true);
+      setDraftError("");
+      try {
+        const result = await api.draftCommerceByName({
+          productName: name,
+          platform: commercePlatform,
+          hintDesc: productDescRef.current.trim(),
+          hintPoints: sellingPointsRef.current.trim(),
+        });
+        if (draftSeqRef.current !== seq) return null;
+        setDrafted(result);
+        draftedForRef.current = name;
+        applyDraft(result, false);
+        return result;
+      } catch (e) {
+        if (draftSeqRef.current !== seq) return null;
+        setDraftError(
+          e instanceof Error
+            ? `自动补全没成功：${e.message}。可以手动填写，或点重新补全。`
+            : "自动补全没成功，可以手动填写。",
+        );
+        return null;
+      } finally {
+        if (draftSeqRef.current === seq) setDrafting(false);
+      }
+    },
+    [applyDraft, commercePlatform],
+  );
+
+  // Name-only auto-complete: typing a name with no reference
+  // photo and an empty 卖点/外观 field drafts both after a short
+  // pause, so 输入商品名称即可.
+  useEffect(() => {
+    const name = productName.trim();
+    if (commerceRefs.length > 0) return;
+    if (name.length < 2) return;
+    if (sellingPoints.trim() && productDesc.trim()) return;
+    if (draftedForRef.current === name) return;
+    const timer = window.setTimeout(() => {
+      void draftByName(name);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [productName, commerceRefs.length, sellingPoints, productDesc, draftByName]);
 
   const toggleCommerceOutput = (key: CommerceOutput) =>
     setCommerceOutputs((cur) =>
@@ -843,8 +982,9 @@ export function PowerToolsPanel({
                 两种玩法：①多参模式——上传多张商品参考图（最多 {COMMERCE_REF_MAX} 张），
                 每张标好主图/细节/场景，全部真实传给每一项生成，主图锁整体外观、细节锁材质做工、
                 场景只作氛围参考；主图还会自动识别商品名称和核心卖点填好（只写图上看得见的，不编参数功效）。
-                ②纯文字模式——没有商品图就写清外观描述，先按描述生成一张商品定版图，
-                白底/场景/套图/详情页都按同一份外观设定生成同一个商品。
+                ②纯文字模式——没有商品图，只输入商品名称即可：核心卖点和外观描述会自动补全
+                （通用卖点不编参数功效，补好可编辑核对），先按外观设定生成一张商品定版图，
+                白底/场景/套图/详情页都生成同一个商品。每项产出的尺寸都能自己选，不再固定。
                 点生成后弹窗会自动关闭并定位到新建的节点链，生成好了自动填回节点。
               </p>
               <div>
@@ -1012,19 +1152,87 @@ export function PowerToolsPanel({
                   商品名称
                 </label>
                 <input
+                  {...FIELDS.draftCommerceByName.productName}
                   id="power-commerce-name"
                   aria-label="商品名称"
                   value={productName}
                   onChange={(e) => setProductName(e.target.value)}
-                  placeholder="例如：冰丝防晒衣 UPF50+"
+                  placeholder="例如：冰丝防晒衣 UPF50+（只输名称也能自动补全卖点和外观）"
                   className={inputCls}
                 />
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="只输商品名称，自动补全核心卖点和外观描述"
+                    disabled={drafting || !productName.trim()}
+                    onClick={() => void draftByName(productName.trim())}
+                    className="min-h-11 rounded-full bg-amber-300 px-3.5 text-sm font-semibold text-[#2b1a04] transition active:scale-[0.98] disabled:opacity-50"
+                  >
+                    {drafting ? "正在按名称补全…" : "按名称自动补全卖点和外观"}
+                  </button>
+                  <span className="text-xs text-[var(--dim)]">
+                    没参考图也行：只输名称，卖点和外观自动补好，可编辑
+                  </span>
+                </div>
+                {(drafting || draftError || drafted) && (
+                  <div className="mt-2 rounded-2xl border border-amber-300/25 bg-amber-300/8 px-3.5 py-3">
+                    {drafting ? (
+                      <p className="flex items-center gap-2 text-[13px] text-amber-100" role="status">
+                        <span className="status-blink inline-block h-2 w-2 rounded-full bg-amber-300" />
+                        正在按商品名称补全核心卖点和外观描述…
+                      </p>
+                    ) : draftError ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="min-w-0 flex-1 text-[13px] leading-relaxed text-rose-200">
+                          {draftError}
+                        </p>
+                        <button
+                          type="button"
+                          aria-label="重新按名称自动补全"
+                          onClick={() => void draftByName(productName.trim())}
+                          className="min-h-11 shrink-0 rounded-full bg-white/10 px-3.5 text-sm text-[var(--text)]"
+                        >
+                          重新补全
+                        </button>
+                      </div>
+                    ) : drafted ? (
+                      <div className="flex flex-col gap-1.5">
+                        <p className="text-[13px] leading-relaxed text-amber-100">
+                          已按名称补全{drafted.category ? `（${drafted.category}）` : ""}。{draftNote}
+                        </p>
+                        {drafted.uncertain.length > 0 && (
+                          <p className="text-xs leading-relaxed text-amber-200/90">
+                            需你核对：{drafted.uncertain.join("；")}
+                          </p>
+                        )}
+                        <div className="mt-0.5 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            aria-label="用补全结果覆盖填充核心卖点和外观描述"
+                            onClick={() => applyDraft(drafted, true)}
+                            className="min-h-11 rounded-full bg-amber-300 px-3.5 text-sm font-semibold text-[#2b1a04]"
+                          >
+                            一键填入补全结果
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="重新按名称自动补全"
+                            onClick={() => void draftByName(productName.trim())}
+                            className="min-h-11 rounded-full bg-white/10 px-3.5 text-sm text-[var(--text)]"
+                          >
+                            重新补全
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
               </div>
               <div>
                 <label htmlFor="power-commerce-desc" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
                   {commerceRefs.length
                     ? "外观补充描述（可不写：图上看不清的材质/规格/配色写这里）"
-                    : "商品外观描述（没传参考图必填：按这段文字生成定版图、图片和详情页）"}
+                    : "商品外观描述（可不写：只输名称会自动补全，按它生成定版图、图片和详情页）"}
                 </label>
                 <textarea
                   id="power-commerce-desc"
@@ -1040,7 +1248,7 @@ export function PowerToolsPanel({
               </div>
               <div>
                 <label htmlFor="power-commerce-points" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
-                  核心卖点（一行一条，或一句话说清）
+                  核心卖点（可不写：按名称自动补全，一行一条，可编辑）
                 </label>
                 <textarea
                   id="power-commerce-points"
@@ -1117,6 +1325,74 @@ export function PowerToolsPanel({
                   })}
                 </div>
               </div>
+              {commerceOutputs.some((k) => k !== "livetitles") && (
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                    产出尺寸（每项自己选，不再固定）
+                  </span>
+                  <div className="flex flex-col gap-1.5">
+                    {commerceRefs.length === 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="w-20 shrink-0 text-sm">商品定版图</span>
+                        <div className="flex flex-wrap gap-1" role="group" aria-label="商品定版图尺寸">
+                          {COMMERCE_ASPECT_OPTIONS.map((aspect) => (
+                            <button
+                              key={aspect}
+                              type="button"
+                              aria-label={`商品定版图尺寸 ${aspect}`}
+                              aria-pressed={commerceAspects.anchor === aspect}
+                              onClick={() =>
+                                setCommerceAspects((cur) => ({ ...cur, anchor: aspect }))
+                              }
+                              className={`min-h-9 rounded-full px-3 py-1 text-sm transition active:scale-[0.97] ${
+                                commerceAspects.anchor === aspect
+                                  ? "bg-amber-300 font-semibold text-[#2b1a04]"
+                                  : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                              }`}
+                            >
+                              {aspect}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {COMMERCE_OUTPUT_META.filter(
+                      (m) => m.key !== "livetitles" && commerceOutputs.includes(m.key),
+                    ).map((meta) => (
+                      <div key={meta.key} className="flex flex-wrap items-center gap-1.5">
+                        <span className="w-20 shrink-0 text-sm">{meta.label}</span>
+                        <div
+                          className="flex flex-wrap gap-1"
+                          role="group"
+                          aria-label={`${meta.label}尺寸`}
+                        >
+                          {(meta.key === "video"
+                            ? COMMERCE_VIDEO_ASPECT_OPTIONS
+                            : COMMERCE_ASPECT_OPTIONS
+                          ).map((aspect) => (
+                            <button
+                              key={aspect}
+                              type="button"
+                              aria-label={`${meta.label}尺寸 ${aspect}`}
+                              aria-pressed={commerceAspects[meta.key] === aspect}
+                              onClick={() =>
+                                setCommerceAspects((cur) => ({ ...cur, [meta.key]: aspect }))
+                              }
+                              className={`min-h-9 rounded-full px-3 py-1 text-sm transition active:scale-[0.97] ${
+                                commerceAspects[meta.key] === aspect
+                                  ? "bg-amber-300 font-semibold text-[#2b1a04]"
+                                  : "bg-white/6 text-[#c9c9d1] hover:bg-white/10"
+                              }`}
+                            >
+                              {aspect}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {commerceOutputs.includes("model") && (
                 <div>
                   <span className="mb-1 block text-xs text-[var(--dim)]">模特展示方式</span>
@@ -1145,40 +1421,64 @@ export function PowerToolsPanel({
                 aria-label={`开始生成电商素材包（共 ${commerceTaskCount} 个生成任务）`}
                 disabled={busy}
                 onClick={() => {
-                  if (!productName.trim()) {
-                    setError("写一下商品名称，图上和脚本里都要用。");
-                    return;
-                  }
-                  if (!commerceRefs.length && !productDesc.trim()) {
-                    setError(
-                      "没传商品参考图时，写一下商品外观描述（颜色/材质/款式/细节），生成会按这段文字先出定版图再出图片和详情页；或者上传参考图走多参模式。",
+                  void (async () => {
+                    const name = productName.trim();
+                    if (!name) {
+                      setError("写一下商品名称，只输名称也能自动补全卖点和外观。");
+                      return;
+                    }
+                    if (!commerceOutputs.length) {
+                      setError("至少勾选一项产出。");
+                      return;
+                    }
+                    // 只输名称即可： missing 卖点/外观 auto-draft
+                    // from the name first, then generate with the
+                    // drafted text (dialog stays open on failure).
+                    let points = sellingPoints.trim();
+                    let desc = productDesc.trim();
+                    let draftedNow = autoDrafted;
+                    if (!points || (!commerceRefs.length && !desc)) {
+                      const result = await draftByName(name);
+                      if (result) {
+                        if (!points && result.sellingPoints.length) {
+                          points = result.sellingPoints.join("\n");
+                          draftedNow = true;
+                        }
+                        if (!desc && result.appearanceDesc) {
+                          desc = result.appearanceDesc;
+                          draftedNow = true;
+                        }
+                      }
+                    }
+                    if (!commerceRefs.length && !desc) {
+                      setError(
+                        "自动补全没补出外观描述：手动写一下商品外观（颜色/材质/款式/细节），或上传参考图走多参模式。",
+                      );
+                      return;
+                    }
+                    if (!points) {
+                      setError("自动补全没补出核心卖点：手动写一下卖点再生成。");
+                      return;
+                    }
+                    await run(
+                      () =>
+                        onCommerce(
+                          commerceRefs.map(({ file, role }) => ({ file, role })),
+                          {
+                            productName: name,
+                            sellingPoints: points,
+                            platform: commercePlatform,
+                            price: commercePrice.trim(),
+                            modelStyle,
+                            outputs: commerceOutputs,
+                            productDesc: desc,
+                            aspects: commerceAspects,
+                            autoDrafted: draftedNow,
+                          },
+                        ),
+                      `已建好电商节点链并开始生成 ${commerceTaskCount} 个任务，好了会自动填回对应节点。`,
                     );
-                    return;
-                  }
-                  if (!sellingPoints.trim()) {
-                    setError("写一下核心卖点，不然图和脚本没话可说。");
-                    return;
-                  }
-                  if (!commerceOutputs.length) {
-                    setError("至少勾选一项产出。");
-                    return;
-                  }
-                  void run(
-                    () =>
-                      onCommerce(
-                        commerceRefs.map(({ file, role }) => ({ file, role })),
-                        {
-                          productName: productName.trim(),
-                          sellingPoints: sellingPoints.trim(),
-                          platform: commercePlatform,
-                          price: commercePrice.trim(),
-                          modelStyle,
-                          outputs: commerceOutputs,
-                          productDesc: productDesc.trim(),
-                        },
-                      ),
-                    `已建好电商节点链并开始生成 ${commerceTaskCount} 个任务，好了会自动填回对应节点。`,
-                  );
+                  })();
                 }}
                 className={primaryCls}
               >

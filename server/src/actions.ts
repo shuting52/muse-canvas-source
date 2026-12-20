@@ -77,7 +77,7 @@ const nodeSchema = z.object({
   x: z.number().finite(),
   y: z.number().finite(),
   // v2 additions; defaults keep v1 documents parseable.
-  aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).default("16:9"),
   duration: z.number().min(1).max(60).default(10),
   count: z.number().int().min(1).max(8).default(1),
   resolution: z.string().max(20).default("2K"),
@@ -365,7 +365,7 @@ type TextLock = z.infer<typeof textLockSchema>;
 
 const generationParamsSchema = z.object({
   model: z.string().max(60),
-  aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]),
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]),
   resolution: z.string().max(20),
   duration: z.number().min(1).max(60),
   count: z.number().int().min(1).max(8),
@@ -850,7 +850,7 @@ function generationTaskMessage(job: GenerationJob): string {
   const p = job.params;
   const typeGuide: Record<GenerationJob["nodeType"], string> = {
     image:
-      `用 media.image_gen 生成图片。画幅 ${p.aspect}（9:16/3:4 用竖版，16:9 用横版，1:1 用方形），目标分辨率 ${p.resolution}。` +
+      `用 media.image_gen 生成图片。画幅 ${p.aspect}（9:16/3:4/4:5 用竖版，16:9/4:3 用横版，1:1 用方形，严格按这个比例出图不要裁成别的尺寸），目标分辨率 ${p.resolution}。` +
       (p.count > 1
         ? `数量 ${p.count}：生成 ${Math.min(p.count, 4)} 张不同版本，全部上传，第一张作为 mediaUrl，其余放进 extraMediaUrls。`
         : "生成 1 张。") +
@@ -1019,7 +1019,7 @@ function timelineMergeTaskMessage(job: GenerationJob): string {
     `1. 先用 artifact.invoke_action 调用 claimGeneration，参数 {"jobId":"${job.id}"}。返回 claimed=false 就立即停止。`,
     `2. 如果上面没有已生成的视频片段，直接调用 failGeneration，error 写清「还没有可合成的视频片段，先把已生成的视频节点连到合成节点左侧再合成」，然后结束，不要拿无关视频凑数。`,
     `3. 用 exec 下载每个片段和配音文件到临时目录（curl -L）。某个文件下载失败就 failGeneration 说明哪个片段下不下来，不要跳过它假装拼好。`,
-    `4. 用 ffmpeg 拼接：先把各片段统一到相同分辨率/帧率（按画幅 ${job.params.aspect}：9:16→720x1280，16:9→1280x720，1:1→960x960，3:4→960x1280；scale+pad 保持比例不拉伸，fps=24，编码 libx264 + aac、-pix_fmt yuv420p、-crf 23、-maxrate 2500k、-movflags +faststart，让手机能边下边播），再 concat 成整集；有配音轨时把配音混入（amix 或直接替换/叠加，配音为主、片段原声压低或静音），配音比视频短就补静音、长就截断到视频长度。ffmpeg 不可用或拼接报错且修不好，failGeneration 如实说明原因。`,
+    `4. 用 ffmpeg 拼接：先把各片段统一到相同分辨率/帧率（按画幅 ${job.params.aspect}：9:16→720x1280，16:9→1280x720，1:1→960x960，3:4→960x1280，4:5→864x1080，4:3→960x720；scale+pad 保持比例不拉伸，fps=24，编码 libx264 + aac、-pix_fmt yuv420p、-crf 23、-maxrate 2500k、-movflags +faststart，让手机能边下边播），再 concat 成整集；有配音轨时把配音混入（amix 或直接替换/叠加，配音为主、片段原声压低或静音），配音比视频短就补静音、长就截断到视频长度。ffmpeg 不可用或拼接报错且修不好，failGeneration 如实说明原因。`,
     `4.5 选段方案（用户在合成节点里排的顺序/裁剪/转场，写在上面「片段清单」里，行如「片段「标题」(id:…) 裁剪 1.0-5.0s 转场：叠化」）：片段顺序严格按方案来，不要按标题重排；裁剪用 -ss 入点 -to 出点只取该段（出点写「结尾」或超过片段实际时长就取到结尾，入点超过时长就 failGeneration 说明哪段裁剪越界）；转场指该片段与下一片段之间：硬切=直接 concat，叠化=xfade transition=fade、淡入淡出=fadeblack、闪白=fadewhite、左滑=slideleft、右滑=slideright，转场时长 0.5 秒（片段裁剪后不足 1 秒就缩短到其一半），音频同步 acrossfade；xfade 实在拼不出来时退回硬切拼接成片，不要因此让整个合成失败。方案里没提到的片段按原顺序整段硬切接在后面。`,
     `5. 合成文件用 artifact.invoke_action 调用 uploadMedia 上传：{"dataBase64":{"$file":"<合成文件本地路径>"},"mimeType":"video/mp4","filename":"<集名>-整集.mp4"}，拿到 url。再抽封面帧（画布靠封面图秒显成片画面）：ffmpeg -y -ss 0.5 -i <合成文件本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败改 -ss 0；还失败才跳过，不要因此让合成失败），封面图用 uploadMedia 上传（mimeType "image/jpeg"）拿到 posterUrl。最后调用 completeGeneration：{"jobId":"${job.id}","mediaUrl":"<url>","posterUrl":"<封面图 url>"}。`,
     `6. 任何一步失败，调用 failGeneration：{"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
@@ -1397,7 +1397,7 @@ const COMMERCE_GUIDE = [
   `商品定版（多参+纯文字）：用户 @引用/上传的商品参考图就是定版资产（asset=true），多张时按主图/细节/场景标注角色（标题「商品参考·主图/细节/场景」），下游每张图/每条视频都连线到全部参考图，enqueueGeneration 时 referenceMedia 必须全部真传 {nodeId,title,type,url,content,role}（url 用真实 mediaUrl，role 分别 product-main/product-detail/product-scene），prompt 写死「商品外观多参锁定：主图锁整体款式/配色/材质/Logo，细节锁材质做工接口，场景只参考氛围，只换背景/场景/版式」。没有商品图但用户给了外观描述：先建「商品定版图」节点按描述生成定版资产，各产出提示词嵌入同一份外观设定文字、referenceMedia 带定版图。图和描述都没有就先建节点骨架并在汇报里请用户补，绝不凭空画一个商品冒充用户的货。`,
   `商品信息节点：先建一个文本节点「商品信息」写清商品名/主推平台/价格/核心卖点逐条，下游产出都连线引用它；卖点、价格、规格、库存、销量、福利只用用户给的真实信息，没给的标待填/待核实，绝不编造功效、评价、资质、原价折扣和平台数据。`,
   `合规口径：不用绝对化违禁词（最/第一/国家级/全网最低等），食品/保健/美妆不写医疗功效承诺，不贬低具体竞品品牌，不做标题党欺骗。图上文字简短准确、无错别字；白底图纯白无文字无水印。`,
-  `产出规格：白底图/主图 aspect=1:1（主图套图 count=5）、场景图/模特图/详情页长图 aspect=3:4、带货视频 aspect=9:16 duration=15。布局左→右：商品图+商品信息在左，产出节点在右竖排，带货脚本在视频左侧。`,
+  `产出规格（默认，用户选了尺寸就按用户选的）：白底图/主图 aspect=1:1（主图套图 count=5）、场景图/模特图/详情页长图 aspect=3:4、带货视频 aspect=9:16 duration=15；可选尺寸 1:1/3:4/4:5/4:3/9:16/16:9，不要写死。布局左→右：商品图+商品信息在左，产出节点在右竖排，带货脚本在视频左侧。`,
   `边界如实说：画布没有接通任何电商平台店铺接口，不能替用户上架、改价、看订单销量；产出的是可下载上架的素材/文案/视频。汇报里不要写已上架/已发布到店铺，也不要承诺销量和收益。`,
 ].join("\n");
 
@@ -1636,7 +1636,7 @@ function agentTaskMessage(args: {
     s.mode === "fullauto"
       ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
       : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
-    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4：用户比例是这四种就用它，是 21:9/4:3/3:2/2:3/4:5 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。资产锁定（只改指定资产）：locked=true 的节点是用户锁定的资产，绝不修改、移动、删除或对它 enqueueGeneration（服务端也会拒绝）；用户说「只改/只重做某一个资产」时，只动他指定的那个节点，其余节点（尤其锁定的）一律不动，不要顺手重生成整组。标题以「对标视频」开头的视频节点是对标反推源：用户要反推/改编时，下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板建下游文本节点，只拆方法不照抄原台词与人物。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4/4:5/4:3：用户比例是这六种就用它，是 21:9/3:2/2:3 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。资产锁定（只改指定资产）：locked=true 的节点是用户锁定的资产，绝不修改、移动、删除或对它 enqueueGeneration（服务端也会拒绝）；用户说「只改/只重做某一个资产」时，只动他指定的那个节点，其余节点（尤其锁定的）一律不动，不要顺手重生成整组。标题以「对标视频」开头的视频节点是对标反推源：用户要反推/改编时，下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板建下游文本节点，只拆方法不照抄原台词与人物。`,
     s.mode === "fullauto"
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
@@ -2165,6 +2165,61 @@ export const Actions = {
         category: result.category.trim(),
         sellingPoints: result.sellingPoints.map((p) => p.trim()).filter(Boolean),
         visibleText: result.visibleText.trim(),
+        uncertain: result.uncertain.map((p) => p.trim()).filter(Boolean),
+      };
+    },
+  }),
+
+  // 电商工坊按名称自动补全： no reference photo, the user typed
+  // only a product name — draft generic selling points + an
+  // appearance spec from the name alone so the form is never a
+  // dead end. Category-common benefits only: never invents
+  // wattage/capacity/material composition/efficacy/certification/
+  // sales; a number may only repeat what the name itself says.
+  // Everything lands in editable fields for the user to correct.
+  draftCommerceByName: defineAction({
+    description:
+      "Drafts 电商工坊 selling points and an appearance description from just a product name (no reference photo): generic category-common points only, no invented specs or efficacy claims; the user edits before generating.",
+    request: z.object({
+      productName: z.string().trim().min(1).max(80),
+      platform: z.string().max(20).default(""),
+      hintDesc: z.string().max(500).default(""),
+      hintPoints: z.string().max(500).default(""),
+    }),
+    response: z.object({
+      category: z.string(),
+      sellingPoints: z.array(z.string()),
+      appearanceDesc: z.string(),
+      uncertain: z.array(z.string()),
+    }),
+    async handler(ctx, args) {
+      const result = await ctx.inference.complete(
+        [
+          `用户只输入了商品名称「${args.productName}」${args.platform ? `，主推平台 ${args.platform}` : ""}，没有商品参考图。为电商工坊表单自动补全核心卖点和外观描述草稿。`,
+          args.hintDesc ? `用户已写的外观描述：${args.hintDesc}（补全要与它一致，不要推翻）` : "",
+          args.hintPoints ? `用户已写的卖点：${args.hintPoints}（补全不要与它矛盾）` : "",
+          "category：品类（如 数码配件/服饰/美妆/食品/家居）。",
+          "sellingPoints：4–6 条核心卖点，一行一条、每条一句话，写这类商品通用的好处和使用场景（如「小巧便携，出差旅行塞包里不占地」）。严禁编造具体参数数值（功率/容量/尺寸/克重）、材质成分、功效疗效、认证资质、销量评价；商品名称里本身写明的规格（如 UPF50+、65W）可以引用。不要用绝对化违禁词（最/第一/国家级）。",
+          "appearanceDesc：一句话到三句话的商品外观设定，给文生图定版用：写清品类形态、常见配色、材质观感、结构细节、大小感。只写这类商品的通用样子，不要编品牌、Logo、型号文字；名称里写明的颜色/款式特征要带上。",
+          "uncertain：需要用户核对确认的点（如具体规格、配色是否属实），没有就空数组。",
+          "全部用简体中文。",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+        {
+          schema: z.object({
+            category: z.string().max(30),
+            sellingPoints: z.array(z.string().max(80)).max(6),
+            appearanceDesc: z.string().max(400),
+            uncertain: z.array(z.string().max(80)).max(5),
+          }),
+          timeout_secs: 60,
+        },
+      );
+      return {
+        category: result.category.trim(),
+        sellingPoints: result.sellingPoints.map((p) => p.trim()).filter(Boolean),
+        appearanceDesc: result.appearanceDesc.trim(),
         uncertain: result.uncertain.map((p) => p.trim()).filter(Boolean),
       };
     },
@@ -3576,7 +3631,7 @@ export const Actions = {
             thumbUrl: z.string().max(4000).default(""),
             x: z.number().finite(),
             y: z.number().finite(),
-            aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("16:9"),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).default("16:9"),
             duration: z.number().min(1).max(60).default(10),
             count: z.number().int().min(1).max(8).default(1),
             resolution: z.string().max(20).default("2K"),
@@ -3611,7 +3666,7 @@ export const Actions = {
             thumbUrl: z.string().max(4000).optional(),
             x: z.number().finite().optional(),
             y: z.number().finite().optional(),
-            aspect: z.enum(["9:16", "16:9", "1:1", "3:4"]).optional(),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).optional(),
             duration: z.number().min(1).max(60).optional(),
             count: z.number().int().min(1).max(8).optional(),
             resolution: z.string().max(20).optional(),
