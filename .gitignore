@@ -1,4 +1,5 @@
 node_modules/
+.bun-cache/
 client/dist/
 client/dist-cvm/
 server/dist/
@@ -12,3 +13,6 @@ app.db-wal
 *.tsbuildinfo*
 .env
 .env.*
+# Generated standalone client bundles copied into platform projects
+platforms/windows/web/
+platforms/android/app/src/main/assets/web/
