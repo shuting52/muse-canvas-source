@@ -9,7 +9,7 @@
     "portable": {
       "artifactName": "MuseCanvasWindows.exe"
     },
-    "productName": "Muse画布大王",
+    "productName": "Muse无限画布",
     "win": {
       "artifactName": "MuseCanvasWindows.exe",
       "icon": "build/icon.ico",
@@ -23,7 +23,7 @@
       ]
     }
   },
-  "description": "Muse画布大王 Windows 桌面版（登录 Muse 账号自动进原画布空间，真功能真生成）",
+  "description": "Muse无限画布 Windows 桌面版（登录 Muse 账号自动进原画布空间，真功能真生成）",
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
@@ -35,5 +35,5 @@
     "dist": "electron-builder --win portable --x64",
     "start": "electron ."
   },
-  "version": "0.8.1"
+  "version": "0.8.2"
 }

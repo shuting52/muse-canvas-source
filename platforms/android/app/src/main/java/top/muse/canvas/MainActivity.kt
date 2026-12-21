@@ -1,8 +1,11 @@
-// Muse无限画布 · 安卓原生版（v0.5.0 起）
+// Muse无限画布 · 安卓版（v0.5.2 起双路并存）
 //
-// 打开即进原生创作台，不再登录 Muse 账号、不再跳转空间：
-// 创作台首页 / Skill 中心（218 个内置技能）/ 无限画布节点 /
-// Agent 全自动建节点生成，全部跑在 App 本地。
+// 打开即进原生创作台：创作台首页 / Skill 中心（218 个内置技能）/
+// 无限画布节点 / Agent 全自动建节点生成，全部跑在 App 本地。
+// 创作台另有醒目入口「登录 Muse 打开原画布」：App 内打开 muse.ai
+// 登录，登录成功后遮罩盖住聊天页、自动直达原画布空间
+// 「Muse无限画布」（先试深链，不行自动点底部四宫格空间入口再点
+// 空间名，找不到停下提示手动，绝不乱点、绝不搜旧名）。
 // 生成通道：① 各大厂商 API Key（OpenAI/Claude/Gemini/DeepSeek/
 // 通义/豆包/智谱/Kimi/即梦·可灵中转/自定义，Key 只存本机）
 // ② 卡密后端 https://api.chengshuting.eu.cc（登录查余额，
@@ -35,6 +38,13 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -249,6 +259,10 @@ class MainActivity : Activity() {
         private const val CARD_API = "https://api.chengshuting.eu.cc"
         private const val REQ_VOICE = 2001
         private const val REQ_IMAGE = 2002
+        private const val REQ_FILE = 2003
+        private const val SPACE_NAME = "Muse无限画布"
+        private const val MUSE_HOME = "https://muse.ai"
+        private const val SPACE_DEEP_LINK = "https://muse.ai/s/libtvshi-wu-xian-hua-bu"
     }
 
     // 主题色（与画布空间一致的深蓝黑 + 冰蓝）
@@ -469,6 +483,7 @@ class MainActivity : Activity() {
             "skills" -> buildSkillsScreen()
             "agent" -> buildAgentScreen()
             "me" -> buildMeScreen()
+            "space" -> buildSpaceScreen()
             else -> buildHomeScreen()
         }
         content.addView(view, FrameLayout.LayoutParams(
@@ -485,7 +500,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (screen != "home") showScreen("home") else super.onBackPressed()
+        val wv = spaceWebView
+        if (screen == "space" && wv != null && wv.canGoBack()) wv.goBack()
+        else if (screen != "home") { stopAutoEnter(); showScreen("home") }
+        else super.onBackPressed()
     }
 
     // ---------- 创作台首页 ----------
@@ -493,7 +511,13 @@ class MainActivity : Activity() {
         val box = vbox(18)
         box.addView(tv("👑 Muse无限画布", 24f, cText, bold = true))
         box.addView(gap(4))
-        box.addView(tv("原生版 · 打开直接创作，不用进空间。填好厂商 API Key 或卡密就能真生成。", 13f, cDim))
+        box.addView(tv("原生版 · 打开直接创作。填好厂商 API Key 或卡密就能真生成；也可以登录 Muse 打开原画布空间。", 13f, cDim))
+        box.addView(gap(14))
+        box.addView(btn("🔑 登录 Muse 打开原画布", cAccent, Color.BLACK, bold = true) {
+            showScreen("space")
+        }, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(gap(6))
+        box.addView(tv("与原空间一模一样：原节点、原媒体、Muse 额度真生成。登录一次保持登录，登录完直接打开画布页、不停聊天页。", 12f, cDim))
         box.addView(gap(16))
 
         val idea = input("一句话说你想做什么：比如「做一条30秒萌宠英语启蒙动画」", multi = true)
@@ -756,6 +780,20 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_FILE) {
+            val cb = fileCallback; fileCallback = null
+            if (cb != null) {
+                val uris = mutableListOf<Uri>()
+                if (resultCode == RESULT_OK && data != null) {
+                    data.data?.let { uris.add(it) }
+                    data.clipData?.let { clip ->
+                        for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let { uris.add(it) }
+                    }
+                }
+                cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+            }
+            return
+        }
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             REQ_VOICE -> {
@@ -1993,6 +2031,14 @@ class MainActivity : Activity() {
         box.addView(cardStatus)
 
         box.addView(gap(26))
+        box.addView(tv("原画布空间", 17f, cText, bold = true))
+        box.addView(gap(4))
+        box.addView(tv("登录你的 Muse 账号，登录完直接打开原画布「Muse无限画布」，跟空间里一模一样；原生创作台不受影响，两条路都在。", 12f, cDim))
+        box.addView(gap(10))
+        box.addView(btn("🔑 登录 Muse 打开原画布", cAccent, Color.BLACK, bold = true) {
+            showScreen("space")
+        }, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        box.addView(gap(26))
         box.addView(tv("软件更新", 17f, cText, bold = true))
         box.addView(gap(4))
         box.addView(tv("当前 v${currentVersionName()}。新版发布后应用内下载、进度条满直接替换安装，不跳浏览器、不用卸载旧版。", 12f, cDim))
@@ -2005,6 +2051,276 @@ class MainActivity : Activity() {
 
     private fun maskKey(key: String): String =
         if (key.length <= 8) "••••••••" else "${key.take(4)}••••${key.takeLast(4)}"
+
+
+    // ---------- 原画布空间（登录 Muse 直开画布） ----------
+    private var spaceWebView: WebView? = null
+    private var spaceMask: FrameLayout? = null
+    private var spaceTip: TextView? = null
+    private var spaceLog: TextView? = null
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private var autoEnterRunning = false
+    private var autoDeadline = 0L
+    private var deepLinkTried = false
+    private var deepLinkAt = 0L
+    private val spaceLogLines = mutableListOf<String>()
+
+    private fun ensureSpaceWebView(): WebView {
+        spaceWebView?.let { return it }
+        val wv = WebView(this)
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            mediaPlaybackRequiresUserGesture = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            // 普通 Chrome 手机 UA，避免登录页把 WebView 挡在门外
+            userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView, request: WebResourceRequest,
+            ): Boolean {
+                val url = request.url.toString()
+                if (url.startsWith("http://") || url.startsWith("https://")) return false
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); true
+                } catch (_: Exception) { true }
+            }
+            override fun onPageFinished(view: WebView, url: String) {
+                CookieManager.getInstance().flush()
+            }
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView, callback: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = callback
+                return try {
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    startActivityForResult(intent, REQ_FILE)
+                    true
+                } catch (_: Exception) {
+                    fileCallback = null
+                    callback.onReceiveValue(null)
+                    false
+                }
+            }
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // 画布内语音输入/录音：用户在本 App 内主动使用时放行
+                request.grant(request.resources)
+            }
+            override fun onCreateWindow(
+                view: WebView, isDialog: Boolean, isUserGesture: Boolean,
+                resultMsg: android.os.Message,
+            ): Boolean {
+                // 登录弹窗等新窗口在本 WebView 内打开，不跳外部浏览器
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val popup = WebView(this@MainActivity)
+                popup.settings.javaScriptEnabled = true
+                popup.settings.domStorageEnabled = true
+                popup.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        v: WebView, request: WebResourceRequest,
+                    ): Boolean {
+                        wv.loadUrl(request.url.toString())
+                        return true
+                    }
+                }
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+        wv.setDownloadListener { url, _, _, _, _ ->
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            catch (_: Exception) { toast("打不开下载链接") }
+        }
+        spaceWebView = wv
+        return wv
+    }
+
+    private fun buildSpaceScreen(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(cBg)
+        }
+        val bar = hbox().apply {
+            setBackgroundColor(Color.parseColor("#0B0F1A"))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        bar.addView(btn("← 原生创作台", cSurface2) {
+            stopAutoEnter(); showScreen("home")
+        })
+        bar.addView(View(this), lp(dp(8), 1))
+        bar.addView(btn("自动进画布", cAccent, Color.BLACK, bold = true) {
+            startAutoEnter(reset = true)
+        })
+        bar.addView(View(this), lp(dp(8), 1))
+        bar.addView(btn("刷新", cSurface2) {
+            spaceWebView?.reload(); startAutoEnter(reset = true)
+        })
+        root.addView(bar, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val tip = tv("登录你的 Muse 账号后，自动进入原画布「$SPACE_NAME」，不停聊天页。", 12f, cDim)
+            .apply { setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        spaceTip = tip
+        root.addView(tip, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val frame = FrameLayout(this)
+        val wv = ensureSpaceWebView()
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        frame.addView(wv, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // 遮罩：盖住聊天页，自动进入期间不让用户看到/误点聊天界面
+        val mask = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0E14"))
+            isClickable = true
+            visibility = View.GONE
+        }
+        val maskBox = vbox(24).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        maskBox.addView(ProgressBar(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+        })
+        maskBox.addView(gap(16))
+        maskBox.addView(tv("正在进入画布…", 24f, cText, bold = true).apply {
+            gravity = Gravity.CENTER
+        })
+        maskBox.addView(gap(8))
+        maskBox.addView(tv("已登录，正在自动打开空间「$SPACE_NAME」，不用自己找。", 14f, cDim).apply {
+            gravity = Gravity.CENTER
+        })
+        maskBox.addView(gap(12))
+        val log = tv("", 12f, cDim).apply { gravity = Gravity.CENTER }
+        spaceLog = log
+        maskBox.addView(log)
+        mask.addView(maskBox, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER))
+        spaceMask = mask
+        frame.addView(mask, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(frame, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        if (wv.url.isNullOrEmpty()) wv.loadUrl(MUSE_HOME)
+        frame.post { startAutoEnter(reset = true) }
+        return root
+    }
+
+    private fun setSpaceMask(on: Boolean, log: String? = null) {
+        spaceMask?.visibility = if (on) View.VISIBLE else View.GONE
+        if (log != null && spaceLogLines.lastOrNull() != log) {
+            spaceLogLines.add(log)
+            while (spaceLogLines.size > 6) spaceLogLines.removeAt(0)
+            spaceLog?.text = spaceLogLines.joinToString("\n")
+        }
+    }
+
+    private fun stopAutoEnter() { autoEnterRunning = false }
+
+    private fun startAutoEnter(reset: Boolean) {
+        val wv = spaceWebView ?: return
+        if (reset) {
+            deepLinkTried = false
+            deepLinkAt = 0L
+            spaceLogLines.clear()
+            spaceLog?.text = ""
+            try { wv.evaluateJavascript("window.__mc2=null;true", null) } catch (_: Exception) {}
+        }
+        autoEnterRunning = true
+        autoDeadline = System.currentTimeMillis() + 90_000
+        spaceTip?.text = "正在自动进入画布…"
+        setSpaceMask(true, "开始自动进入（登录页会露出让你登录）")
+        autoEnterTick()
+    }
+
+    private fun autoEnterTick() {
+        if (!autoEnterRunning || screen != "space") return
+        val wv = spaceWebView ?: return
+        if (System.currentTimeMillis() > autoDeadline) {
+            stopAutoEnter(); setSpaceMask(false)
+            spaceTip?.text = "自动进入超时：请手动点底部四宫格空间入口，再点空间「$SPACE_NAME」；或点上方「自动进画布」重试。"
+            return
+        }
+        wv.evaluateJavascript(SPACE_PROBE_JS) { raw ->
+            if (!autoEnterRunning || screen != "space") return@evaluateJavascript
+            var state = "waiting"; var step = ""; var loggedIn = false; var url = ""
+            try {
+                val text = if (raw == null || raw == "null") "{}"
+                    else org.json.JSONTokener(raw).nextValue() as? String ?: "{}"
+                val o = JSONObject(text)
+                state = o.optString("state", "waiting")
+                step = o.optString("step")
+                loggedIn = o.optBoolean("loggedIn", false)
+                url = o.optString("url")
+            } catch (_: Exception) { step = "页面未就绪，等待加载…" }
+            when {
+                state == "in-canvas" -> {
+                    stopAutoEnter(); setSpaceMask(false)
+                    spaceTip?.text = "已进入原画布空间：跟空间里一模一样，原节点、真生成。"
+                }
+                state == "login" -> {
+                    // 登录页露出给用户登录；登录耗时不计入超时
+                    autoDeadline = System.currentTimeMillis() + 90_000
+                    setSpaceMask(false)
+                    spaceTip?.text = "请先登录你的 Muse 账号（只登录一次，保持登录），登录成功后自动进入画布，不用自己找。"
+                    scheduleAutoTick(1600)
+                }
+                state == "stuck" -> {
+                    stopAutoEnter(); setSpaceMask(false)
+                    spaceTip?.text = "自动进入已停下（不乱点）：请手动点底部四宫格空间入口，再点空间「$SPACE_NAME」；或点上方「自动进画布」重试。"
+                }
+                loggedIn && !deepLinkTried -> {
+                    // 优先深链直达空间；不行再回主页走四宫格自动点击
+                    deepLinkTried = true
+                    deepLinkAt = System.currentTimeMillis()
+                    setSpaceMask(true, "已登录，正在直达原画布空间…")
+                    wv.loadUrl(SPACE_DEEP_LINK)
+                    scheduleAutoTick(2200)
+                }
+                deepLinkAt > 0 && System.currentTimeMillis() - deepLinkAt > 12_000 &&
+                    !url.contains("libtvshi-wu-xian-hua-bu") -> {
+                    deepLinkAt = 0L
+                    setSpaceMask(true, "深链没直达，改走空间入口自动进入…")
+                    try { wv.evaluateJavascript("window.__mc2=null;true", null) } catch (_: Exception) {}
+                    wv.loadUrl(MUSE_HOME)
+                    scheduleAutoTick(2200)
+                }
+                deepLinkAt > 0 && System.currentTimeMillis() - deepLinkAt > 25_000 -> {
+                    // 深链页停留太久还没进画布：回主页走四宫格
+                    deepLinkAt = 0L
+                    setSpaceMask(true, "深链没直达，改走空间入口自动进入…")
+                    try { wv.evaluateJavascript("window.__mc2=null;true", null) } catch (_: Exception) {}
+                    wv.loadUrl(MUSE_HOME)
+                    scheduleAutoTick(2200)
+                }
+                else -> {
+                    setSpaceMask(true, step.ifEmpty { "正在自动打开空间「$SPACE_NAME」…" })
+                    scheduleAutoTick(1400)
+                }
+            }
+        }
+    }
+
+    private fun scheduleAutoTick(delayMs: Long) {
+        content.postDelayed({ autoEnterTick() }, delayMs)
+    }
 
     // ---------- 应用内更新（沿用 v0.4.0，统一签名直接替换） ----------
     private var checkingUpdate = false
@@ -2220,3 +2536,105 @@ class MainActivity : Activity() {
         }
     }
 }
+
+// 原画布自动进入探测：只点空间入口与空间名「Muse无限画布」，找不到停下。
+private const val SPACE_PROBE_JS = """(function(){
+  try{
+    var txt=(document.body&&document.body.innerText)||'';
+    var url=location.href;
+    var st=window.__mc2=window.__mc2||{entryAt:0,spaceAt:0,entryClicks:0,stuck:false};
+    if(st.stuck)return JSON.stringify({state:'stuck',step:st.stuck,loggedIn:true,url:url});
+    function visible(el){if(!el)return false;var r=el.getBoundingClientRect();var cs=getComputedStyle(el);
+      return r.width>0&&r.height>0&&cs.visibility!=='hidden'&&cs.display!=='none'&&cs.opacity!=='0'&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;}
+    function realClick(el){
+      var r=el.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+      var opts={bubbles:true,cancelable:true,view:window,clientX:x,clientY:y,button:0,buttons:1,pointerId:1,pointerType:'touch',isPrimary:true};
+      try{el.dispatchEvent(new PointerEvent('pointerdown',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('mousedown',opts));}catch(e){}
+      try{el.focus&&el.focus();}catch(e){}
+      opts.buttons=0;
+      try{el.dispatchEvent(new PointerEvent('pointerup',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('mouseup',opts));}catch(e){}
+      try{el.dispatchEvent(new MouseEvent('click',opts));}catch(e){}
+      if(el.click)try{el.click();}catch(e){}
+    }
+    function clickable(el){var n=el;for(var i=0;i<8&&n;i++){var tag=(n.tagName||'').toLowerCase();
+      var role=n.getAttribute&&n.getAttribute('role');
+      if(tag==='a'||tag==='button'||role==='button'||role==='link'||role==='option'||role==='menuitem'||n.onclick||(n.className&&/cursor-pointer/.test(String(n.className))))return n;
+      n=n.parentElement;}return el;}
+    var strong=['返回主页','新建画布','一键整理','待发布中心','短剧工作室','生成配置','添加下游节点'];
+    for(var si=0;si<strong.length;si++)if(txt.indexOf(strong[si])>=0)
+      return JSON.stringify({state:'in-canvas',step:'已进入画布（特征：'+strong[si]+'）',loggedIn:true,url:url});
+    var weak=['待确认','已确认','资产库','节点','画布','额度','连线'],wc=0;
+    for(var wi=0;wi<weak.length;wi++)if(txt.indexOf(weak[wi])>=0)wc++;
+    if(wc>=3&&txt.indexOf('Muse无限画布')>=0)
+      return JSON.stringify({state:'in-canvas',step:'已进入画布（弱特征'+wc+'个）',loggedIn:true,url:url});
+    if(/login|signin|sign-in/i.test(url)||document.querySelector('input[type="password"]'))
+      return JSON.stringify({state:'login',step:'等待登录 Muse 账号',loggedIn:false,url:url});
+    var now=Date.now();
+    // 空间面板已开：找空间名（只认新名，排除公开版）
+    if(now-st.spaceAt>2500){
+      var els=document.querySelectorAll('a,button,[role="button"],[role="link"],[role="option"],[role="menuitem"],li,div,span,p,h1,h2,h3');
+      var best=null,bestScore=1e18;
+      for(var j=0;j<els.length;j++){var e=els[j];var t=(e.innerText||e.textContent||'').trim();
+        if(t.indexOf('Muse无限画布')<0||t.indexOf('公开版')>=0)continue;
+        if(!visible(e))continue;
+        var rr=e.getBoundingClientRect();
+        if(rr.width<40||rr.height<14)continue;
+        var score=t.length+(rr.width>innerWidth*0.95?200:0);
+        if(score<bestScore){best=e;bestScore=score;}}
+      if(best&&bestScore<800){
+        st.spaceAt=now;realClick(clickable(best));
+        return JSON.stringify({state:'clicked-space',step:'空间面板已开，找到「Muse无限画布」已点击，等待进入…',loggedIn:true,url:url});
+      }
+    }else return JSON.stringify({state:'waiting',step:'已点空间，等待画布打开…',loggedIn:true,url:url});
+    // 登录态判断：底部/左侧导航图标够多，或有聊天输入框
+    var all=document.querySelectorAll('a,button,[role="button"],[role="link"],[tabindex]');
+    var navLike=0,bottom=[],rail=[];
+    for(var i=0;i<all.length;i++){var el=all[i];if(!visible(el))continue;
+      var r=el.getBoundingClientRect();
+      if(r.width<20||r.width>110||r.height<20||r.height>100)continue;
+      var lab=((el.getAttribute&&((el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')))||'').trim();
+      var item={el:el,x:r.left+r.width/2,y:r.top+r.height/2,lab:lab,w:r.width,h:r.height};
+      if(r.top>innerHeight*0.80){bottom.push(item);navLike++;}
+      else if(r.left<90){rail.push(item);navLike++;}
+    }
+    var hasInput=!!document.querySelector('textarea,[contenteditable="true"]');
+    var loggedIn=navLike>=4||hasInput;
+    if(!loggedIn)return JSON.stringify({state:'waiting',step:'页面加载中…',loggedIn:false,url:url});
+    // 找四宫格空间入口：aria 含空间优先，其次底部栏四方格图标，其次左侧栏第6个
+    if(st.entryClicks>=3){
+      if(now-st.entryAt<4000)return JSON.stringify({state:'waiting',step:'已点空间入口，等待空间面板出现…',loggedIn:true,url:url});
+      st.stuck='点了空间入口3次但空间面板没出现/没找到「Muse无限画布」，已停下不乱点';
+      return JSON.stringify({state:'stuck',step:st.stuck,loggedIn:true,url:url});
+    }
+    function dedupSort(arr,key){arr.sort(function(a,b){return a[key]-b[key];});
+      var out=[];for(var d=0;d<arr.length;d++){if(!out.length||Math.abs(arr[d][key]-out[out.length-1][key])>18)out.push(arr[d]);}return out;}
+    var cand=null,how='';
+    var pool=bottom.concat(rail);
+    for(var k=0;k<pool.length;k++){
+      if(/空间|spaces?/i.test(pool[k].lab)){cand=pool[k];how='空间入口（'+pool[k].lab+'）';break;}
+    }
+    if(!cand){
+      var b=dedupSort(bottom.slice(),'x');
+      for(var m=0;m<b.length;m++){
+        var svg=b[m].el.querySelector&&b[m].el.querySelector('svg');
+        var rects=svg?svg.querySelectorAll('rect').length:0;
+        if(rects>=4){cand=b[m];how='底部四宫格空间入口';break;}
+      }
+      if(!cand&&b.length>=4){cand=b[b.length-2];how='底部空间入口（倒数第2个）';}
+    }
+    if(!cand){
+      var rl=dedupSort(rail.slice(),'y');
+      if(rl.length>=6&&rl[5].y>innerHeight*0.35&&rl[5].y<innerHeight*0.70){cand=rl[5];how='左侧栏四宫格空间入口';}
+    }
+    if(!cand){
+      if(now-st.entryAt<4000&&st.entryClicks>0)
+        return JSON.stringify({state:'waiting',step:'等待空间面板出现…',loggedIn:true,url:url});
+      st.stuck='没找到四宫格空间入口，已停下不乱点，请手动点空间入口再点「Muse无限画布」';
+      return JSON.stringify({state:'stuck',step:st.stuck,loggedIn:true,url:url});
+    }
+    st.entryClicks++;st.entryAt=now;realClick(cand.el);
+    return JSON.stringify({state:'clicked-entry',step:'点击'+how+'（第'+st.entryClicks+'次）',loggedIn:true,url:url});
+  }catch(err){return JSON.stringify({state:'waiting',step:'探测异常：'+(err&&err.message||err),loggedIn:false,url:location.href});}
+})()"""

@@ -11,8 +11,8 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.5.2"
     }
 
     // Unified release signing: fixed keystore supplied via environment

@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<title>Muse画布大王</title>
+<title>Muse无限画布</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#0b0e14;color:#e8ecf4;display:flex;flex-direction:column;height:100vh}
 #bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#121826;border-bottom:1px solid #26314a;flex-wrap:wrap}
@@ -23,7 +23,7 @@ webview{flex:1;width:100%;border:0}
   <button id="btnReload">刷新</button>
   <span id="tip">登录你的 Muse 账号后，自动进入原画布空间，跟空间里一模一样。</span>
 </div>
-<div id="mask" class="hidden"><div class="spin"></div><div class="big">正在进入画布…</div><div class="small" id="maskTip">已登录，正在自动打开空间「Muse画布大王」，不用自己找。</div><div id="maskLog"></div></div>
+<div id="mask" class="hidden"><div class="spin"></div><div class="big">正在进入画布…</div><div class="small" id="maskTip">已登录，正在自动打开空间「Muse无限画布」，不用自己找。</div><div id="maskLog"></div></div>
 <webview id="wv" partition="persist:muse-canvas" allowpopups src="https://muse.ai"></webview>
 <script>
 const wv=document.getElementById('wv'),tip=document.getElementById('tip');
@@ -66,7 +66,7 @@ const PROBE = `(function(){
     for(var si=0;si<strong.length;si++)if(txt.indexOf(strong[si])>=0)return JSON.stringify({state:'in-canvas',step:'已进入画布（特征：'+strong[si]+'）'});
     var weak=['待确认','已确认','资产库','节点','画布','额度','连线'],wc=0;
     for(var wi=0;wi<weak.length;wi++)if(txt.indexOf(weak[wi])>=0)wc++;
-    if(wc>=3&&txt.indexOf('Muse画布大王')>=0)return JSON.stringify({state:'in-canvas',step:'已进入画布（弱特征'+wc+'个）'});
+    if(wc>=3&&txt.indexOf('Muse无限画布')>=0)return JSON.stringify({state:'in-canvas',step:'已进入画布（弱特征'+wc+'个）'});
     // 左侧栏图标列按 y 排序
     var rail=[],all=document.querySelectorAll('a,button,[role="button"],[role="link"],[tabindex]');
     for(var i=0;i<all.length;i++){var r=all[i].getBoundingClientRect();
@@ -93,7 +93,7 @@ const PROBE = `(function(){
       var els=document.querySelectorAll('a,button,[role="button"],[role="link"],[role="option"],[role="menuitem"],li,div,span,p,h1,h2,h3');
       var best=null,bestScore=1e18;
       for(var j=0;j<els.length;j++){var e=els[j];var t=(e.innerText||e.textContent||'').trim();
-        if(t.indexOf('Muse画布大王')<0||t.indexOf('公开版')>=0)continue;
+        if(t.indexOf('Muse无限画布')<0||t.indexOf('公开版')>=0)continue;
         if(!visible(e))continue;
         var rr=e.getBoundingClientRect();
         if(rr.width<40||rr.height<14||rr.left<100)continue;
@@ -107,7 +107,7 @@ const PROBE = `(function(){
     // 只点四宫格：第6个图标且 y 在窗口高 40%-65%
     if(st.entryClicks>=3){
       if(now-st.entryAt<4000)return JSON.stringify({state:'waiting',step:'已点四宫格，等待空间面板出现…'});
-      st.stuck='点了四宫格3次但空间面板没出现/没找到空间名，已停下不乱点，请手动点四宫格再点「Muse画布大王」';
+      st.stuck='点了四宫格3次但空间面板没出现/没找到空间名，已停下不乱点，请手动点四宫格再点「Muse无限画布」';
       return JSON.stringify({state:'stuck',step:st.stuck});
     }
     var grid=dedup[5];
@@ -123,12 +123,12 @@ function stopAuto(){if(autoTimer){clearInterval(autoTimer);autoTimer=null;}}
 function startAuto(force){
   if(autoTimer&&!force)return;
   stopAuto();autoDeadline=Date.now()+60000;maskLines=[];maskLog.textContent='';
-  tip.innerHTML='正在自动进入画布…';setMask(true,'正在自动打开空间「Muse画布大王」，不用自己找。','开始自动进入（60秒内未进将露出手动操作）');
+  tip.innerHTML='正在自动进入画布…';setMask(true,'正在自动打开空间「Muse无限画布」，不用自己找。','开始自动进入（60秒内未进将露出手动操作）');
   try{wv.executeJavaScript('window.__mc=null;true');}catch(e){}
   const tick=async()=>{
     if(autoDone){stopAuto();return;}
     if(Date.now()>autoDeadline){stopAuto();setMask(false);
-      tip.innerHTML='自动进入超时：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse画布大王」</b>；或点上方「自动进画布」重试。';
+      tip.innerHTML='自动进入超时：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse无限画布」</b>；或点上方「自动进画布」重试。';
       return;}
     let res={state:'waiting',step:''};
     try{const raw=await wv.executeJavaScript(PROBE);res=(typeof raw==='string')?JSON.parse(raw):raw;}
@@ -137,8 +137,8 @@ function startAuto(force){
     if(res.state==='in-canvas'){autoDone=true;stopAuto();setMask(false);
       tip.innerHTML='已进入<b>原画布空间</b>：跟空间里一模一样，原节点、真生成。';}
     else if(res.state==='login'){setMask(false);tip.innerHTML='请先<b>登录你的 Muse 账号</b>（只登录一次，保持登录），登录成功后自动进入画布，不用自己找。';}
-    else if(res.state==='stuck'){stopAuto();setMask(false);tip.innerHTML='自动进入已停下（不乱点）：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse画布大王」</b>；或点上方「自动进画布」重试。';}
-    else{setMask(true,'正在自动打开空间「Muse画布大王」，不用自己找。（剩余'+left+'秒）',res.step);}
+    else if(res.state==='stuck'){stopAuto();setMask(false);tip.innerHTML='自动进入已停下（不乱点）：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse无限画布」</b>；或点上方「自动进画布」重试。';}
+    else{setMask(true,'正在自动打开空间「Muse无限画布」，不用自己找。（剩余'+left+'秒）',res.step);}
   };
   tick();autoTimer=setInterval(tick,1400);
 }

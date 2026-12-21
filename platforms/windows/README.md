@@ -1,11 +1,16 @@
-# Muse画布大王 · Windows 端 v0.8.1
+# Muse无限画布 Windows 版 v0.8.2
 
-**下载（便携版 exe，免安装）**：https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.1/MuseCanvasWindows.exe
+**下载**：https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.2/MuseCanvasWindows.exe
 
-**与原画布空间一模一样**：打开 exe → 登录你自己的 Muse 账号（只登录一次，保持登录）→ 自动进入空间「Muse画布大王」。创作台首页、218 Skill、短剧工作室、Agent 全自动、电商工坊、艺术字助手、API Key 设置中心全部原样，原节点、真生成（用自己账号额度）。
+**流程：登录自己的 Muse 账号，自动进入原画布空间「Muse无限画布」。**
 
-- 不再有本地画布壳子，不再过卡密门。
-- 自动进入只点四宫格空间入口与空间名，找不到就停下提示手动点，绝不乱点；顶部「自动进画布」可重试。
-- 便携版 exe，未签名，SmartScreen 点「更多信息 → 仍要运行」。
-- 三端总览（安卓/Windows/网页）：../README.md
-- 构建：本目录 `npm install && npm run dist`（electron-builder portable x64），或 GitHub Actions 自动构建发 Release。
+1. 双击运行（便携版免安装；未签名，SmartScreen 点「更多信息 → 仍要运行」）。
+2. 在窗口里登录你的 Muse 账号（只登录一次，保持登录）。
+3. 登录后遮罩盖住聊天页，自动点四宫格空间入口再点空间名
+   「Muse无限画布」进入，不停聊天页；找不到停下提示手动，绝不乱点。
+   与原画布空间一模一样：原节点、原媒体、真生成。
+
+v0.8.2 改名：Muse画布大王 → Muse无限画布（窗口标题、产品名、
+自动进空间的名字匹配全部改为新名；旧版 v0.8.1 搜旧名，改名后
+进不去，不要再用）。
+三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md

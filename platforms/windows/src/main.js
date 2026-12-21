@@ -4,7 +4,7 @@ let win;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 950, minWidth: 980, minHeight: 620,
-    backgroundColor: '#0b0e14', title: 'Muse画布大王',
+    backgroundColor: '#0b0e14', title: 'Muse无限画布',
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { contextIsolation: true, nodeIntegration: false, webviewTag: true, partition: 'persist:muse-canvas' }
   });
@@ -13,7 +13,7 @@ function createWindow() {
   // 登录弹窗等在同登录态子窗口打开；其它外链走系统浏览器
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https:\/\/(muse\.ai|.*\.meta\.ai|accounts\.google\.com|.*\.facebook\.com)/.test(url)) {
-      return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 800, title: 'Muse画布大王', webPreferences: { partition: 'persist:muse-canvas', contextIsolation: true, nodeIntegration: false } } };
+      return { action: 'allow', overrideBrowserWindowOptions: { width: 1100, height: 800, title: 'Muse无限画布', webPreferences: { partition: 'persist:muse-canvas', contextIsolation: true, nodeIntegration: false } } };
     }
     shell.openExternal(url); return { action: 'deny' };
   });
@@ -28,7 +28,7 @@ function createWindow() {
       { label: '退出', role: 'quit' }
     ]},
     { label: '说明', submenu: [
-      { label: '怎么打开原画布', click: () => win.webContents.executeJavaScript("alert('1. 在本窗口登录你的 Muse 账号（只登录一次，保持登录）\\n2. 登录后自动进入空间「Muse画布大王」\\n3. 跟原画布空间一模一样：原节点、原媒体、真生成')") }
+      { label: '怎么打开原画布', click: () => win.webContents.executeJavaScript("alert('1. 在本窗口登录你的 Muse 账号（只登录一次，保持登录）\\n2. 登录后自动进入空间「Muse无限画布」\\n3. 跟原画布空间一模一样：原节点、原媒体、真生成')") }
     ]}
   ]);
   Menu.setApplicationMenu(menu);

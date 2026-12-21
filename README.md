@@ -10,12 +10,12 @@
 
 ## 三端入口（安卓 / Windows / 网页 · 与原画布空间一模一样）
 
-三端都是同一件事：**登录你自己的 Muse 账号 → 自动进入原画布空间「Muse无限画布」**，原功能、原节点、真生成（用自己账号额度）。不再有本地画布壳子。
+安卓双路并存：打开直进**原生创作台**（本地画布/Skill/Agent，厂商 API Key+卡密生成），另有「登录 Muse 打开原画布」入口，登录后直达原空间；Windows/网页是**登录你自己的 Muse 账号 → 自动进入原画布空间「Muse无限画布」**，原功能、原节点、真生成（用自己账号额度）。
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.4.0/muse-canvas.apk) | v0.4.0 | 打开 App 登录 Muse，自动进原空间；支持上传参考素材、语音输入、下载成片。**应用内更新**：启动自动检测新版、弹窗更新内容、下载进度条满后直链安装不跳浏览器；统一固定签名 v1+v2+v3，可直接覆盖安装不用卸载（v0.3.0 及更早升 v0.4.0 需先卸载一次）。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.1/MuseCanvasWindows.exe) | v0.8.1 | 便携版免安装：登录 Muse 自动进原空间。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.2/muse-canvas.apk) | v0.5.2 | 打开直进原生创作台（创作台/Skill中心218/画布节点/Agent，厂商APIKey+卡密生成）；醒目入口「登录 Muse 打开原画布」登录后遮罩自动直达原空间「Muse无限画布」，不停聊天页。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.2/MuseCanvasWindows.exe) | v0.8.2 | 便携版免安装：登录 Muse 后遮罩自动进入原空间「Muse无限画布」（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
@@ -149,3 +149,4 @@
 ## 未包含的内容
 
 数据库与用户数据、生成的媒体原文件、账号信息、任何密钥/token/密码/卡密、公开版画布代码（未完成功能不进仓库）。
+
