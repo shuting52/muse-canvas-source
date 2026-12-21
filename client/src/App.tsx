@@ -27,7 +27,7 @@ import { useQuery } from "@tanstack/react-query";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError } from "./standalone/backend";
-import { openMuseLogin, getCachedMuseAuth } from "./standalone/museClient";
+import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
 import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "@moerat/liquid-glass/react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -5062,6 +5062,12 @@ export function CanvasWorkspace({
   // Shown when a generation / Agent action hits LOCAL_OFFLINE: one-tap
   // "登录 Muse.ai" right inside the canvas.
   const [museHint, setMuseHint] = useState(false);
+  useEffect(() => {
+    if (!museHint) return;
+    return subscribeMuseAuth((status) => {
+      if (status.loggedIn) setMuseHint(false);
+    });
+  }, [museHint]);
   const [agentOpen, setAgentOpen] = useState(Boolean(initialAgentSessionId));
   const [agentSignal, setAgentSignal] = useState<AgentSignal>(
     initialAgentSessionId

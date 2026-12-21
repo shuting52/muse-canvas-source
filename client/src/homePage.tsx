@@ -920,6 +920,13 @@ export function HomePage({
     void load();
   }, [authKey, load]);
 
+  // Once Muse.ai is connected, clear a stale "离线本地模式" composer error.
+  useEffect(() => {
+    if (muse.loggedIn && muse.spaceAccess) {
+      setComposerError((cur) => (cur.includes("离线本地") || cur.includes("Muse") ? "" : cur));
+    }
+  }, [muse.loggedIn, muse.spaceAccess]);
+
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
