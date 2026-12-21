@@ -1,6 +1,10 @@
-v0.8.4 提示词弹窗精简 + 海边椰树自拍提示词 + 热门模型扩展
+v0.8.5 首页接入原版 @moerat/liquid-glass（WebGL2 液态玻璃）+ 全站首页控件升级
 
-- 精简 X 精选提示词详情弹窗：删掉封面左下角「X 精选提示词 · Muse Video2」角标胶囊，以及标题下方「9:16 · 10秒 · @Allin1828 · 原文照录，仅含提示词」元信息行；保留视频/封面、标题、简介、完整提示词与「装入输入框 / 复制提示词」按钮
-- 新增第 2 张 @Allin1828 提示词卡「海边椰树自拍 · Muse Video」（原帖 2134925793042301332）：海边沙滩椰树下 · 浅蓝针织 · 10 秒竖屏前置自拍，内置 3412 字原文提示词与 jpg / mp4 内联预览
-- 首页「热门模型」横向卡片条扩展：在智能模型 / Muse Video / Muse Image / Muse Audio 之外新增外部视频模型 Kling 可灵、Veo 3、Sora 2、Seedance 即梦、Wan 万相、Runway Gen-4，以及外部图片模型 Midjourney、Flux；点选写入 muse-canvas-gen-prefs-v1，选中外部模型时底部轻提示将通过已配置的 API Key / 后端路由，横滑容器增加顶部内边距避免角标裁切
-- 版本号 0.8.4（versionCode 17）
+- 首页根节点由原版 <GlassScene appearance="dark" adaptive specular backdrop="#0d1424"> 包裹（仅限首页，画布页完全在 GlassScene 之外，不闪屏、底部按钮不消失）
+- 底部导航升级为原版 @moerat/liquid-glass/react 的 GlassTabBar + GlassTab（真实 WebGL2 折射 / 凸透镜拉伸 / 拖拽），--lg-tab-width: 78px、--lg-tab-icon-size: 24px、--lg-tab-selected-color: #38bdf8；下滑自动收起、上滑/点按展开；进入首页时调用 preloadGlassEngine() 预热
+- 首页分类筛选条、成片画幅 9:16 / 16:9 / 1:1、我的作品 / 推荐案例 切换全部升级为原版 GlassSegmented + GlassSegmentedItem
+- 首页右上角 ··· 菜单升级为原版 GlassMenu + GlassMenuTrigger + GlassMenuPopup + GlassMenuItem + GlassMenuSeparator
+- 首页顶栏 Muse.ai 连接状态胶囊升级为原版 GlassButton（44px 触控高度）
+- 移除旧 CSS 仿制 .lg-tabbar / .app-tabbar 规则，避免与真实玻璃画布冲突；画布工作区（App.tsx）继续使用纯 CSS 控件（GlassSegmented / GlassMenu），零闪烁
+- 保留首页滚动容器 pb-36，卡片可从真实折射玻璃底栏后滑过
+- 版本号 0.8.5（versionCode 18），继续使用同一永久发布签名证书（v1+v2+v3）
