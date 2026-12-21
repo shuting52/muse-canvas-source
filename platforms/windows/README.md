@@ -1,20 +1,41 @@
-# Muse无限画布 Windows 版 v0.8.5
+# Muse无限画布 Windows 版 v0.9.0（原项目独立版）
 
-**下载**：https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe
+**下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
 ![Windows预览图](docs/preview-windows.jpg)
 
-**流程：登录自己的 Muse 账号，自动进入原画布空间「Muse无限画布」。**
+**直接运行原项目 `client/` 的完整独立界面**：不再套壳打开 `muse.ai/s/libtvshi-wu-xian-hua-bu`，也没有 `PROBE` 自动点击脚本。Electron 直接加载 `client/` 的独立构建（`platforms/windows/web/index.html`，本地开发时也可回退读 `client/dist/index.html`）。
 
-1. 双击运行（便携版免安装；未签名，SmartScreen 点「更多信息 → 仍要运行」）。
-2. 在窗口里登录你的 Muse 账号（只登录一次，保持登录）。
-3. 登录后遮罩盖住聊天页，自动点四宫格空间入口再点空间名
-   「Muse无限画布」进入，不停聊天页；找不到停下提示手动，绝不乱点。
-   与原画布空间一模一样：原节点、原媒体、真生成。
+## 功能（与原项目一致）
 
-v0.8.2 改名：Muse画布大王 → Muse无限画布（窗口标题、产品名、
-自动进空间的名字匹配全部改为新名；旧版 v0.8.1 搜旧名，改名后
-进不去，不要再用）。
+- 创作台首页（一句话全自动出片）、精选技能卡、Skill 中心 218 个技能、短剧工作室、Agent 全自动、电商大师 / 短剧大师、艺术字助手、工具箱 / 电商工坊、待发布中心、API Key 设置中心（各大厂商自有 Key，只存本机）全部内置。
+- 无限画布：文本 / 图片 / 视频 / 音频 / 剧本 / 视频合成 / 生成配置 / 序列节点，连线、分组、一键整理、A/B 对比、待回填等与网页版/安卓版同一套代码。
+
+## 后端 / 流量池地址配置
+
+- 菜单「画布 → 后端 / 流量池地址…」（`Ctrl+,`）打开设置窗口：填你的 action 网关或流量池后端地址（如 `https://pool.example.com`，会自动拼成 `https://pool.example.com/actions`），可选填 Bearer Token。
+- 配置存在本机 `localStorage`（`muse-canvas-api-base` / `muse-canvas-api-token`），下一次请求立即生效；留空默认 `./actions`（在 Muse 空间里直接可用）。
+- 画布操作统一 `POST {base}/actions`，JSON 请求体 `{ "action": "...", "args": { ... } }`，返回对应 action 的结果，与 Muse 空间 action 协议一致。
+
+## 本地开发 / 构建
+
+1. 仓库根目录安装依赖并构建独立前端：
+   ```bash
+   bun install
+   bun run build:standalone:windows   # 输出到 platforms/windows/web
+   ```
+2. 在 `platforms/windows/`：
+   ```bash
+   npm install
+   npm start        # 本地运行（需先完成上一步）
+   npm run dist     # 打包便携 exe
+   ```
+3. 也可以只在根目录 `bun run build:standalone` 构建到 `client/dist`，桌面端会自动回退读取它。
+4. GitHub Actions「Build Windows exe」已改为先构建独立前端再打包便携 exe。
+
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
-v0.8.5 删壳子：打开即全屏原空间，无顶栏按钮，就是原空间界面；直达空间深链，修卡「正在进入画布」，超时露出页面并出现「重试进画布」。
+## 版本记录
+
+- **v0.9.0（2026-12-22）**：重构为原项目独立架构：直接加载 `client/` 独立构建，删除 `muse.ai` webview 套壳与 `PROBE` 模拟点击；清理旧版 `shell.html` / `index.html` / `app.js`；新增「后端 / 流量池地址」设置窗口。
+- v0.8.5–v0.8.2：旧版套壳进原空间（已被 v0.9.0 取代）。

@@ -1,17 +1,39 @@
-# Muse无限画布 · 安卓版 v0.5.5（全屏直进原空间，无壳子）
+# Muse无限画布 · 安卓版 v0.6.0（原项目独立版）
 
-**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk
+**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk
 
 ![安卓预览图](docs/preview-android.jpg)
 
-**打开即全屏原画布空间**：无顶部按钮、无底部 Tab、无原生备用，就是原空间界面。直达空间深链，登录一次保持登录；深链没直达自动改走主页空间入口，超时露出页面并出现「重试进画布」。
+**直接加载打包在 APK 里的原项目独立构建**：WebView 打开 `file:///android_asset/web/index.html`（由 `client/` 独立构建而来），不再套壳打开 `muse.ai/s/libtvshi-wu-xian-hua-bu`，也没有 `PROBE` 自动点击脚本。
 
-- 原空间全部功能：创作台、Skill 中心、短剧工作室、艺术字助手、工具箱、Agent 全自动、一键整理自动编组锁定、点节点看详情——与空间画布一模一样，原节点原媒体、Muse 额度真生成
-- 安装：点开 APK，未知来源提示时允许本次安装。v0.4.0 及以后
-  统一签名，可直接覆盖安装，不用卸载旧版。
+- 原项目全部功能：创作台首页（一句话全自动出片）、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、电商大师 / 短剧大师、艺术字助手、工具箱 / 电商工坊、待发布中心、API Key 设置中心（Key 只存本机）。
+- 首次打开若缺少打包资源会提示先构建前端产物；正常 CI / 本地构建会把 `client/dist` 同步进 `app/src/main/assets/web/`。
 - 三端总览（安卓/Windows/网页）：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
-## 应用内更新与统一签名（v0.4.0 起）
+## 后端 / 流量池地址配置
+
+- 页面首页顶栏「后端」按钮：填写 action 网关或流量池后端地址（如 `https://pool.example.com`，会自动拼成 `https://pool.example.com/actions`），可选填 Bearer Token。
+- 配置存在 WebView 本机 `localStorage`（`muse-canvas-api-base` / `muse-canvas-api-token`），留空默认 `./actions`（Muse 空间内直接可用）。
+- 可选自定义独立页面地址：`SharedPreferences`（`muse-canvas` / `standalone_url`），或用
+  `adb shell am start -n top.muse.canvas/.MainActivity --es standalone_url https://...` 启动一次即可记住。
+- 画布操作统一 `POST {base}/actions`，JSON `{ "action": "...", "args": { ... } }`，与 Muse 空间 action 协议一致。
+
+## 本地构建
+
+```bash
+# 仓库根目录
+bun install
+bun run build:standalone:android   # 先构建独立前端到 platforms/android/app/src/main/assets/web
+
+# 再构建 APK
+cd platforms/android
+gradle assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+GitHub Actions「Build Android APK」已加入前面两步：先 `bun install && bun run build:standalone:android`，再 `gradle assembleDebug`。
+
+## 应用内更新与统一签名（v0.4.0 起沿用）
 
 - 固定 release 签名（v1+v2+v3 全开），所有版本同一证书，可直接覆盖安装，
   不用手动卸载旧版。keystore 只存本地 `signing/`（不进仓库）与 GitHub
@@ -31,3 +53,8 @@
 3. 写 `release-notes.txt`（就是 App 更新弹窗里显示的更新内容）。
 4. 推送到 main，Actions 自动构建、验签（v1/v2/v3 必须全 true）、
    生成 version.json 并发布 Release（APK + version.json 两个附件缺一不可）。
+
+## 版本记录
+
+- **v0.6.0（2026-12-22）**：原项目独立版：WebView 直接加载打包的 `client/` 独立构建，删掉 `muse.ai` 套壳与 `PROBE` 自动进入脚本；新增「后端」设置与可选 `standalone_url`。
+- v0.5.5–v0.5.0：旧版套壳 / 原生备用版本（已被 v0.6.0 取代）。
