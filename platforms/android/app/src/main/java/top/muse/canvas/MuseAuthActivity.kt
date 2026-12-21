@@ -2,24 +2,24 @@
 //
 // Opens https://muse.ai inside a full-screen WebView. The user signs in with
 // their Muse account (mobile/email or the linked Meta/Facebook/Instagram
-// flow). While the sheet is open we watch for the session automatically:
-//   1. JS probe injected into muse.ai pages reports document.cookie,
-//      localStorage token hints, GET /api/me status and a real POST to the
-//      space actions endpoint (`.../s/libtvshi-wu-xian-hua-bu/actions`).
-//   2. Native polling reads the shared CookieManager and probes the space
-//      actions endpoint with the collected cookies (HttpURLConnection).
-// Once authenticated (HTTP 2xx from the space actions endpoint, or /api/me
-// 200, or an auth-looking session cookie), the profile is saved and the sheet
-// closes itself so the main WebView can continue with `window.MuseAndroid`
-// museFetch routing (cookies included, zero CORS).
+// flow). The WebView uses a standard Chrome Mobile UA (no "; wv" WebView
+// marker) and shared cookies so muse.ai's security-code / OTP check works.
+// Only when onPageFinished lands on a non-auth page (/, /s/..., /dashboard)
+// do we inject a JS probe (document.cookie, localStorage hints, GET /api/me
+// and a real POST to the space actions endpoint) and do one native
+// CookieManager check. No timers or background polling run while the user is
+// on login / OTP pages; the toolbar 「我已登录」「刷新」「系统浏览器登录」
+// buttons provide manual fallbacks. Once authenticated (HTTP 2xx from the
+// space actions endpoint or a verified /api/me user), the profile is saved and
+// the sheet closes itself so the main WebView can continue with
+// `window.MuseAndroid` museFetch routing (cookies included, zero CORS).
 package top.muse.canvas
 
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.ViewGroup
@@ -27,6 +27,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -60,36 +61,31 @@ class MuseAuthActivity : Activity() {
     private var popup: WebView? = null
     private val finished = AtomicBoolean(false)
     private val checking = AtomicBoolean(false)
-    private val handler = Handler(Looper.getMainLooper())
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            if (finished.get() || isFinishing || isDestroyed) return
-            checkCookiesAndSpace()
-            handler.postDelayed(this, 1600)
-        }
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Color.parseColor("#0B0C10")
-        window.navigationBarColor = Color.parseColor("#0B0C10")
+        window.statusBarColor = Color.parseColor("#0D1424")
+        window.navigationBarColor = Color.parseColor("#0D1424")
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0B0C10"))
+            setBackgroundColor(Color.parseColor("#0D1424"))
         }
 
-        // Compact top bar: status hint + close button
+        // Compact top bar: status hint + close button, plus a second row with
+        // manual fallbacks (我已登录 / 刷新 / 系统浏览器登录). Background polling
+        // is intentionally removed: muse.ai's security-code page must not be
+        // hammered with /api/me or /actions requests while the user types OTP.
+        val pad = (12 * resources.displayMetrics.density).toInt()
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#111318"))
-            val pad = (12 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(Color.parseColor("#131B2E"))
+            setPadding(pad, pad, pad, pad / 2)
         }
         headerText = TextView(this).apply {
-            text = "登录 Muse.ai · 登录成功会自动识别并返回"
-            setTextColor(Color.parseColor("#F2F5FA"))
+            text = "登录 Muse.ai · 完成登录后自动返回"
+            setTextColor(Color.parseColor("#EEF4FF"))
             textSize = 14f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -97,7 +93,7 @@ class MuseAuthActivity : Activity() {
         }
         val closeBtn = TextView(this).apply {
             text = "✕ 返回"
-            setTextColor(Color.parseColor("#9AA7BD"))
+            setTextColor(Color.parseColor("#A9B8D4"))
             textSize = 14f
             gravity = Gravity.CENTER
             val p = (10 * resources.displayMetrics.density).toInt()
@@ -107,6 +103,33 @@ class MuseAuthActivity : Activity() {
         bar.addView(headerText)
         bar.addView(closeBtn)
         column.addView(bar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#131B2E"))
+            setPadding(pad, 0, pad, pad / 2)
+        }
+        fun chip(label: String, color: String, onClick: () -> Unit): TextView =
+            TextView(this).apply {
+                text = label
+                textSize = 12.5f
+                setTextColor(Color.parseColor(color))
+                gravity = Gravity.CENTER
+                val hp = (9 * resources.displayMetrics.density).toInt()
+                val vp = (6 * resources.displayMetrics.density).toInt()
+                setPadding(hp, vp, hp, vp)
+                setOnClickListener { onClick() }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = (8 * resources.displayMetrics.density).toInt()
+                }
+            }
+        actions.addView(chip("我已登录", "#7FF0FF") { manualCheck() })
+        actions.addView(chip("刷新", "#DCE7FA") { reloadCurrent() })
+        actions.addView(chip("系统浏览器登录", "#C4B5FD") { openInSystemBrowser() })
+        column.addView(actions, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         root = FrameLayout(this).apply {
@@ -134,9 +157,14 @@ class MuseAuthActivity : Activity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
-                if (url.startsWith("https://muse.ai")) {
+                // Only probe once the user has actually left the login / OTP
+                // pages and landed on a normal muse.ai page (/, /s/...,
+                // /dashboard). Never fire /api/me or /actions while the OTP
+                // form is open — that is what triggered the security-code
+                // "我们无法完成该请求，请重试" error.
+                if (isNonAuthPage(url)) {
                     injectProbe(view)
-                    checkCookiesAndSpace()
+                    checkCookiesAndSpace(manual = false)
                 }
             }
         }
@@ -153,9 +181,9 @@ class MuseAuthActivity : Activity() {
                 p.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(v: WebView, url: String) {
                         CookieManager.getInstance().flush()
-                        if (url.contains("muse.ai")) {
+                        if (isNonAuthPage(url)) {
                             injectProbe(webView)
-                            checkCookiesAndSpace()
+                            checkCookiesAndSpace(manual = false)
                         }
                     }
                 }
@@ -192,7 +220,6 @@ class MuseAuthActivity : Activity() {
             it.startsWith("https://muse.ai")
         } ?: MUSE_ORIGIN
         webView.loadUrl(startUrl)
-        handler.postDelayed(pollRunnable, 1500)
     }
 
     private fun configureWebView(view: WebView) {
@@ -207,11 +234,86 @@ class MuseAuthActivity : Activity() {
             displayZoomControls = false
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
-            userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            // Muse.ai's security-code / OTP check rejects embedded Android
+            // WebViews whose UA carries the "wv" token. Start from the real
+            // default UA, then strip the WebView markers so Muse sees a
+            // standard Chrome Mobile browser.
+            val defaultUa = try {
+                WebSettings.getDefaultUserAgent(applicationContext)
+            } catch (_: Exception) {
+                ""
+            }
+            val fallbackUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            userAgentString = (defaultUa.ifBlank { fallbackUa })
+                .replace("; wv", "")
+                .replace(" wv", "")
+                .replace("Version/4.0 ", "")
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+        try {
+            CookieManager.getInstance().flush()
+        } catch (_: Exception) {
+            // best-effort cookie flush
+        }
+    }
+
+    /** Login / OTP / challenge pages where muse.ai must not be probed. */
+    private fun isAuthPage(url: String): Boolean {
+        val path = (Uri.parse(url).path ?: "").lowercase()
+        val markers = listOf(
+            "login", "signin", "sign-in", "signup", "sign-up", "register", "auth",
+            "otp", "verify", "verification", "security", "challenge", "2fa", "mfa",
+            "password", "reset", "callback", "code",
+        )
+        return path.split("/").filter { it.isNotEmpty() }.any { seg ->
+            markers.any { m -> seg == m || seg.startsWith("$m-") || seg.contains("-$m") }
+        }
+    }
+
+    /**
+     * A normal post-login muse.ai page: landing (/), a space (/s/...), the
+     * dashboard, or the home path. Only these pages are auto-probed.
+     */
+    private fun isNonAuthPage(url: String): Boolean {
+        if (!url.startsWith("https://muse.ai")) return false
+        if (isAuthPage(url)) return false
+        val path = Uri.parse(url).path ?: "/"
+        return path.isEmpty() || path == "/" || path.startsWith("/s/") ||
+            path.startsWith("/dashboard") || path.startsWith("/home")
+    }
+
+    private fun currentWebView(): WebView {
+        val p = popup
+        return if (p != null && p.visibility == android.view.View.VISIBLE) p else webView
+    }
+
+    private fun reloadCurrent() {
+        if (finished.get()) return
+        try {
+            currentWebView().reload()
+        } catch (_: Exception) {
+            Toast.makeText(this, "刷新失败，请重试", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openInSystemBrowser() {
+        val url = currentWebView().url?.takeIf { it.startsWith("https://muse.ai") } ?: MUSE_ORIGIN
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+            Toast.makeText(this, "没有可用的系统浏览器", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun manualCheck() {
+        if (finished.get()) return
+        Toast.makeText(this, "正在确认 Muse.ai 登录…", Toast.LENGTH_SHORT).show()
+        val current = currentWebView()
+        if (isNonAuthPage(current.url ?: "")) injectProbe(current)
+        checkCookiesAndSpace(manual = true)
     }
 
     // JS probe runs inside the muse.ai page origin: cookies are attached
@@ -332,10 +434,10 @@ class MuseAuthActivity : Activity() {
         }
     }
 
-    // Native poller: CookieManager is shared across WebViews (main app +
-    // login sheet + popup), so once the session shows up we can probe the
-    // space actions endpoint from Kotlin with those cookies.
-    private fun checkCookiesAndSpace() {
+    // CookieManager is shared across WebViews (main app + login sheet +
+    // popup). This is called only from onPageFinished on a non-auth page or
+    // from the toolbar 「我已登录」 button — never on a timer.
+    private fun checkCookiesAndSpace(manual: Boolean = false) {
         if (finished.get() || checking.get()) return
         checking.set(true)
         thread {
@@ -343,7 +445,18 @@ class MuseAuthActivity : Activity() {
                 val cookie = try {
                     CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
                 } catch (_: Exception) { "" }
-                if (cookie.isEmpty()) return@thread
+                if (cookie.isEmpty()) {
+                    if (manual) runOnUiThread {
+                        if (!finished.get()) {
+                            Toast.makeText(
+                                this@MuseAuthActivity,
+                                "还没有检测到 Muse.ai 登录，请先在页面里完成登录",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    }
+                    return@thread
+                }
                 var code = 0
                 var body = ""
                 try {
@@ -384,6 +497,12 @@ class MuseAuthActivity : Activity() {
                         finishSuccess(extractProfile(body), spaceAccess = true)
                     } else if (verifiedUser) {
                         finishSuccess(extractProfile(meBody), spaceAccess = false)
+                    } else if (manual) {
+                        Toast.makeText(
+                            this@MuseAuthActivity,
+                            "还没有检测到已完成的登录，请先在页面里完成验证码后重试",
+                            Toast.LENGTH_SHORT,
+                        ).show()
                     }
                 }
             } finally {
@@ -484,7 +603,6 @@ class MuseAuthActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(pollRunnable)
         super.onDestroy()
     }
 }

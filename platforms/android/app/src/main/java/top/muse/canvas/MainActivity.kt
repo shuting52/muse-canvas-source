@@ -40,10 +40,9 @@ import org.json.JSONObject
 class MainActivity : Activity() {
 
     companion object {
-        // Fallback mirrors for the in-app update manifest. The primary URL is
-        // BuildConfig.UPDATE_URL (muse-canvas-source releases/latest).
-        private const val LEGACY_UPDATE_URL =
-            "https://github.com/shuting52/muse-canvas-android/releases/latest/download/version.json"
+        // In-app update manifest. The primary URL is BuildConfig.UPDATE_URL
+        // (muse-canvas-source releases/latest). The old muse-canvas-android
+        // repo is stuck at v0.5.5 and is deliberately no longer queried.
         private const val SOURCE_UPDATE_URL =
             "https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json"
         private const val REQ_FILE = 2003
@@ -58,7 +57,7 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    private val cBg = Color.parseColor("#05070D")
+    private val cBg = Color.parseColor("#0D1424")
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -149,7 +148,7 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:#05070d;color:#f2f5fa;font-family:sans-serif;padding:24px;text-align:center}
+                        background:#0d1424;color:#f2f5fa;font-family:sans-serif;padding:24px;text-align:center}
                         h1{font-size:20px;margin:0 0 10px}p{color:#9aa7bd;font-size:14px;line-height:1.8;margin:0}
                         code{color:#c4b5fd}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
@@ -454,16 +453,22 @@ class MainActivity : Activity() {
         if (custom.startsWith("http://") || custom.startsWith("https://")) urls.add(custom)
         urls.add(BuildConfig.UPDATE_URL)
         urls.add(SOURCE_UPDATE_URL)
-        urls.add(LEGACY_UPDATE_URL)
         return urls.distinct()
     }
 
     private fun fetchUpdateManifest(url: String): JSONObject {
-        val conn = URL(url).openConnection() as HttpURLConnection
+        // Cache-bust the manifest so Android WebView/HttpURLConnection and
+        // GitHub's CDN never hand back a stale version.json after a release.
+        val sep = if (url.contains("?")) "&" else "?"
+        val bustedUrl = "$url${sep}t=${System.currentTimeMillis()}"
+        val conn = URL(bustedUrl).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = true
+        conn.useCaches = false
         conn.connectTimeout = 15000
         conn.readTimeout = 15000
         conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("Cache-Control", "no-cache")
+        conn.setRequestProperty("Pragma", "no-cache")
         conn.setRequestProperty("User-Agent", "MuseCanvas/${BuildConfig.VERSION_NAME}")
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)

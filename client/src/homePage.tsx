@@ -1,8 +1,8 @@
 // Home page = LibTV-style dark minimalist creation desk (2026-12-22).
 //
-// Redesigned to the dark LibTV aesthetic: near-black background (#0b0c10 /
-// #121318), glass cards, compact top bar (brand + Muse.ai connection pill +
-// ··· menu), a prominent「+ 新建画布创作」hero card with a quick prompt input
+// Luminous deep-slate / aurora background (#0d1424 + cyan / indigo / violet
+// glows + dot grid), Liquid Glass cards & menus, compact top bar (brand +
+// Muse.ai connection pill + ··· GlassMenu), a prominent「+ 新建画布创作」hero card with a quick prompt input
 // that expands to the full composer, a horizontal rail of recent projects, a
 // 热门模型 horizontal strip, and「创作精选」category-filtered 2-column cover
 // cards (full-bleed cover + dark bottom gradient, crisp text never clipped)
@@ -76,7 +76,18 @@ import {
   IconUser,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
-import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "./liquidGlass";
+import {
+  GlassMenu,
+  GlassMenuItem,
+  GlassMenuPopup,
+  GlassMenuSeparator,
+  GlassMenuTrigger,
+  GlassSegmented,
+  GlassSegmentedItem,
+  GlassTab,
+  GlassTabBar,
+  GlassMenuHeading,
+} from "./liquidGlass";
 const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -831,7 +842,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.1");
+  const [versionName, setVersionName] = useState("0.8.2");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const bumpView = useCallback((key: string) => {
@@ -930,7 +941,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.1");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.2");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2897,17 +2908,19 @@ export function HomePage({
       className="relative h-dvh overflow-hidden text-[#eef1f7]"
       data-device-tier={tier}
       style={{
-        backgroundColor: "#0b0c10",
+        // Luminous deep-slate / aurora backdrop so Liquid Glass blur, rim
+        // highlights and translucent pills visibly refract over the home.
+        backgroundColor: "#0d1424",
         backgroundImage:
-          "radial-gradient(72% 420px at 16% -80px, rgba(34,211,238,0.16) 0%, transparent 62%), radial-gradient(60% 420px at 96% -40px, rgba(168,85,247,0.13) 0%, transparent 60%), linear-gradient(180deg, #0b0c10 0%, #0a0b0f 50%, #0c0d12 100%)",
+          "radial-gradient(62% 46% at 10% -6%, rgba(8,145,178,0.25) 0%, transparent 64%), radial-gradient(56% 44% at 94% 4%, rgba(79,70,229,0.25) 0%, transparent 66%), radial-gradient(70% 52% at 80% 104%, rgba(147,51,234,0.20) 0%, transparent 64%), radial-gradient(48% 40% at 4% 88%, rgba(8,145,178,0.16) 0%, transparent 62%), linear-gradient(180deg, #0f1830 0%, #0d1424 52%, #0c1222 100%)",
       }}
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-70"
+        className="pointer-events-none absolute inset-0 opacity-80"
         style={{
           backgroundImage:
-            "radial-gradient(circle, rgba(255,255,255,0.055) 1px, transparent 1.2px)",
+            "radial-gradient(circle, rgba(148,197,255,0.16) 1px, transparent 1.3px)",
           backgroundSize: "26px 26px",
         }}
       />
@@ -2962,112 +2975,76 @@ export function HomePage({
               </button>
             )}
 
-            <div className="relative shrink-0">
-              <button
-                type="button"
+            <GlassMenu open={menuOpen} onOpenChange={setMenuOpen}>
+              <GlassMenuTrigger
                 aria-label="更多设置：后端、API Key、三端下载、检查更新"
-                aria-expanded={menuOpen}
-                onClick={() => setMenuOpen((open) => !open)}
-                className="glass grid h-11 w-11 place-items-center rounded-full text-white transition active:scale-[0.97]"
+                className="glass grid h-11 w-11 shrink-0 place-items-center rounded-full text-white transition active:scale-[0.97]"
               >
                 <IconMore size={18} />
-              </button>
-              {menuOpen && (
-                <>
-                  <button
-                    type="button"
-                    aria-label="关闭更多菜单"
-                    className="fixed inset-0 z-30 cursor-default"
-                    onClick={() => setMenuOpen(false)}
-                  />
-                  <div
-                    className="glass-pop-center absolute right-0 top-full z-40 mt-2 w-52 rounded-2xl border border-white/10 bg-[#14161c]/95 p-1.5 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-xl"
-                    role="menu"
-                    aria-label="更多设置"
+              </GlassMenuTrigger>
+              <GlassMenuPopup
+                aria-label="更多设置"
+                side="bottom"
+                align="end"
+                width={272}
+                radius={26}
+                maxHeight={480}
+              >
+                <GlassMenuHeading>设置与更新</GlassMenuHeading>
+                <GlassMenuItem
+                  icon={<IconSliders size={16} />}
+                  subtitle="流量池 / 独立后端地址"
+                  onSelect={() => setBackendOpen(true)}
+                >
+                  后端设置
+                </GlassMenuItem>
+                <GlassMenuItem
+                  icon={<IconBolt size={16} />}
+                  subtitle="厂商 API Key 管理"
+                  onSelect={() => setApiKeysOpen(true)}
+                >
+                  API Key
+                </GlassMenuItem>
+                <GlassMenuItem
+                  icon={<IconDownload size={16} />}
+                  subtitle="安卓 / Windows / 网页"
+                  onSelect={() => setDownloadsOpen(true)}
+                >
+                  三端下载
+                </GlassMenuItem>
+                {canCheckUpdate && (
+                  <GlassMenuItem
+                    icon={<IconUpload size={16} />}
+                    subtitle={`当前 v${versionName} · 应用内安装`}
+                    onSelect={() => window.MuseAndroid?.checkUpdate?.()}
                   >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label="打开后端 / 流量池地址设置"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setBackendOpen(true);
-                      }}
-                      className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-white/85 transition hover:bg-white/10"
-                    >
-                      <IconSliders size={15} /> 后端设置
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label="打开 API Key 设置中心"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setApiKeysOpen(true);
-                      }}
-                      className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-white/85 transition hover:bg-white/10"
-                    >
-                      <IconBolt size={15} /> API Key
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-label="打开三端下载"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        setDownloadsOpen(true);
-                      }}
-                      className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-white/85 transition hover:bg-white/10"
-                    >
-                      <IconDownload size={15} /> 三端下载
-                    </button>
-                    {canCheckUpdate && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-label="检查应用内更新"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          window.MuseAndroid?.checkUpdate?.();
-                        }}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-white/85 transition hover:bg-white/10"
-                      >
-                        <IconUpload size={15} /> 检查更新
-                      </button>
-                    )}
-                    <div className="my-1 h-px bg-white/8" />
-                    {muse.loggedIn ? (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-label="退出 Muse.ai 登录"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          logoutMuse();
-                          refreshMuse();
-                        }}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-rose-200 transition hover:bg-rose-500/15"
-                      >
-                        <MuseCloudIcon size={15} /> 退出 Muse.ai
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        aria-label="登录 Muse.ai"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          startMuseLogin();
-                        }}
-                        className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-cyan-200 transition hover:bg-cyan-300/15"
-                      >
-                        <MuseCloudIcon size={15} /> 登录 Muse.ai
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
+                    检查更新
+                  </GlassMenuItem>
+                )}
+                <GlassMenuSeparator />
+                {muse.loggedIn ? (
+                  <GlassMenuItem
+                    destructive
+                    icon={<MuseCloudIcon size={16} />}
+                    subtitle="清除本机 Muse.ai 会话"
+                    onSelect={() => {
+                      logoutMuse();
+                      refreshMuse();
+                    }}
+                  >
+                    退出 Muse.ai
+                  </GlassMenuItem>
+                ) : (
+                  <GlassMenuItem
+                    icon={<MuseCloudIcon size={16} />}
+                    subtitle="自动识别登录并返回"
+                    onSelect={() => startMuseLogin()}
+                  >
+                    登录 Muse.ai
+                  </GlassMenuItem>
+                )}
+              </GlassMenuPopup>
+            </GlassMenu>
           </header>
 
           {tab === "home" && <TypewriterSlogan />}
@@ -3521,7 +3498,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.1</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.8.2</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

@@ -28,7 +28,17 @@ import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError } from "./standalone/backend";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
-import { GlassSegmented, GlassSegmentedItem } from "./liquidGlass";
+import {
+  GlassMenu,
+  GlassMenuActions,
+  GlassMenuHeading,
+  GlassMenuItem,
+  GlassMenuPopup,
+  GlassMenuSeparator,
+  GlassMenuTrigger,
+  GlassSegmented,
+  GlassSegmentedItem,
+} from "./liquidGlass";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
@@ -12352,10 +12362,13 @@ export function CanvasWorkspace({
           ref={surfaceRef}
           className={`absolute inset-0 touch-none select-none ${spaceDown ? "cursor-grabbing" : "cursor-grab"}`}
           style={{
+            // Luminous deep-slate / aurora canvas backdrop (v0.8.2): cyan,
+            // indigo and violet glows over #0d1424 so Liquid Glass panels &
+            // pills have real light to refract; crisp dot grid follows pan.
             backgroundImage:
-              "radial-gradient(circle, rgba(148,197,255,0.20) 1.1px, transparent 1.3px), radial-gradient(110% 65% at 50% -8%, #173a5c 0%, transparent 56%), radial-gradient(80% 55% at 92% 108%, #0d2f45 0%, transparent 55%), linear-gradient(180deg, #070b14 0%, #05070d 100%)",
-            backgroundSize: `${26 * k}px ${26 * k}px, 100% 100%, 100% 100%, 100% 100%`,
-            backgroundPosition: `${viewport.x}px ${viewport.y}px, 0 0, 0 0, 0 0`,
+              "radial-gradient(circle, rgba(148,197,255,0.16) 1px, transparent 1.3px), radial-gradient(70% 55% at 14% 0%, rgba(8,145,178,0.25) 0%, transparent 62%), radial-gradient(65% 55% at 92% 8%, rgba(79,70,229,0.25) 0%, transparent 64%), radial-gradient(75% 60% at 76% 100%, rgba(147,51,234,0.20) 0%, transparent 64%), linear-gradient(180deg, #0f1830 0%, #0d1424 55%, #0c1222 100%)",
+            backgroundSize: `${26 * k}px ${26 * k}px, 100% 100%, 100% 100%, 100% 100%, 100% 100%`,
+            backgroundPosition: `${viewport.x}px ${viewport.y}px, 0 0, 0 0, 0 0, 0 0`,
           }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -13754,26 +13767,80 @@ export function CanvasWorkspace({
             )}
 
             {/* Mobile floating Liquid Glass controls (pure CSS, restored in v0.8.1):
-                bottom-left `+` (node/template sheet) + bottom-right [撤销 | 重做 | ···]
-                capsule. Positioned fixed above the safe-area inset so they are
-                ALWAYS visible and clickable on Android WebView. */}
+                bottom-left `+` GlassMenu (node types + quick tools) and
+                bottom-right [撤销 | 重做 | ···] capsule whose `···` opens a
+                GlassMenu (zoom / mode / publish / tools). Both popups render
+                through a portal with fixed positioning, so Android WebView
+                never clips them; zero WebGL, zero flicker. */}
             {!timelineOpen && (
               <>
-                <button
-                  type="button"
-                  aria-label="添加节点和快捷工具"
-                  title="添加节点 / 快捷工具"
-                  aria-expanded={mobilePlusOpen}
-                  onClick={() => {
-                    setMobilePlusOpen((cur) => !cur);
-                    setMobileMoreOpen(false);
-                    setProjectMenu(false);
-                    setRailPanel(null);
+                <GlassMenu
+                  open={mobilePlusOpen}
+                  onOpenChange={(next) => {
+                    setMobilePlusOpen(next);
+                    if (next) {
+                      setMobileMoreOpen(false);
+                      setProjectMenu(false);
+                      setRailPanel(null);
+                    }
                   }}
-                  className="glass-circle pointer-events-auto fixed bottom-[calc(env(safe-area-inset-bottom,0px)+20px)] left-4 z-40 grid h-12 w-12 place-items-center rounded-full text-white"
                 >
-                  {mobilePlusOpen ? <IconX size={22} /> : <IconPlus size={24} />}
-                </button>
+                  <GlassMenuTrigger
+                    aria-label="添加节点和快捷工具"
+                    title="添加节点 / 快捷工具"
+                    className="glass-circle pointer-events-auto fixed bottom-[calc(env(safe-area-inset-bottom,0px)+20px)] left-4 z-40 grid h-12 w-12 place-items-center rounded-full text-white"
+                  >
+                    {mobilePlusOpen ? <IconX size={22} /> : <IconPlus size={24} />}
+                  </GlassMenuTrigger>
+                  <GlassMenuPopup
+                    aria-label="添加节点和快捷工具"
+                    side="top"
+                    align="start"
+                    width={340}
+                    radius={28}
+                    maxHeight={560}
+                  >
+                    <GlassMenuHeading>添加节点</GlassMenuHeading>
+                    <GlassMenuActions aria-label="节点类型" className="lg-menu-actions-grid">
+                      {(["text", "image", "video", "audio", "script", "compose", "config", "sequence"] as NodeType[]).map((type) => {
+                        const meta = TYPE_META[type];
+                        const Icon = meta.icon;
+                        return (
+                          <GlassMenuItem
+                            key={type}
+                            icon={<span style={{ color: meta.color }}><Icon size={18} /></span>}
+                            onSelect={() => addNode(type)}
+                          >
+                            {meta.label}
+                          </GlassMenuItem>
+                        );
+                      })}
+                    </GlassMenuActions>
+                    <GlassMenuSeparator />
+                    <GlassMenuHeading>快捷工具</GlassMenuHeading>
+                    {([
+                      { label: "从素材开始", desc: "上传本地素材", icon: <IconFolder size={17} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
+                      { label: "从模板开始", desc: "挑模板自由编辑", icon: <IconTemplate size={17} />, color: "#a78bfa", action: () => setTemplatePickerOpen(true) },
+                      { label: "从角色开始", desc: "设计角色形象", icon: <IconCharacter size={17} />, color: "#fb7185", action: startFromCharacter },
+                      { label: "从灵感开始", desc: "流程卡一键套用", icon: <IconBulb size={17} />, color: "#22d3ee", action: () => setInspirationOpen(true) },
+                      { label: "电商大师", desc: "套图9张·主图视频", icon: <IconCart size={17} />, color: "#fcd34d", action: () => setEcommerceMasterOpen(true) },
+                      { label: "短剧大师", desc: "剧本/出海·28风格", icon: <IconClapper size={17} />, color: "#fda4af", action: () => setDramaMasterOpen(true) },
+                      { label: "从短剧开始", desc: "大纲→三视图→成片", icon: <IconFilm size={17} />, color: "#fb7185", action: openStudio },
+                      { label: "计划表建节点", desc: "按计划批量建节点", icon: <IconScript size={17} />, color: "#34d399", action: () => setPlanOpen(true) },
+                      { label: "Skill 中心", desc: "218 技能一键跑", icon: <IconWand size={17} />, color: "#c4b5fd", action: () => setSkillCenterOpen(true) },
+                      { label: "上传文件", desc: "图片/视频/音频", icon: <IconUpload size={17} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
+                    ] as Array<{ label: string; desc: string; icon: ReactNode; color: string; action: () => void }>).map((card) => (
+                      <GlassMenuItem
+                        key={card.label}
+                        icon={<span style={{ color: card.color }}>{card.icon}</span>}
+                        subtitle={card.desc}
+                        onSelect={card.action}
+                      >
+                        {card.label}
+                      </GlassMenuItem>
+                    ))}
+                  </GlassMenuPopup>
+                </GlassMenu>
 
                 <div className="glass pointer-events-auto fixed bottom-[calc(env(safe-area-inset-bottom,0px)+20px)] right-4 z-40 flex items-center gap-0.5 rounded-full p-1">
                   <button
@@ -13797,226 +13864,152 @@ export function CanvasWorkspace({
                     <IconRedo size={18} />
                   </button>
                   <span className="mx-0.5 h-5 w-px bg-white/15" />
-                  <button
-                    type="button"
-                    aria-label="更多画布功能"
-                    aria-expanded={mobileMoreOpen}
-                    title="缩放/适应 · 导演台/剪辑台 · 待发布 · 更多工具"
-                    onClick={() => {
-                      setMobileMoreOpen((cur) => !cur);
-                      setMobilePlusOpen(false);
-                      setProjectMenu(false);
-                      setRailPanel(null);
-                    }}
-                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10"
-                  >
-                    <IconMore size={20} />
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* ··· sheet: zoom/fit, director/editor desk, publish, more tools */}
-            {mobileMoreOpen && (
-              <>
-                <button
-                  type="button"
-                  aria-label="关闭更多画布功能"
-                  onClick={() => setMobileMoreOpen(false)}
-                  className="fixed inset-0 z-40 cursor-default bg-black/45"
-                />
-                <div
-                  role="dialog"
-                  aria-label="更多画布功能"
-                  className="glass-strong sheet-up fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom,0px)+92px)] z-50 max-h-[66dvh] overflow-y-auto rounded-[28px] p-3"
-                >
-                  <div className="flex items-center gap-2 px-2 pb-2">
-                    <p className="flex-1 text-sm font-semibold">画布与工具</p>
-                    <button type="button" aria-label="关闭更多画布功能" onClick={() => setMobileMoreOpen(false)}
-                      className="grid h-9 w-9 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
-                      <IconX size={16} />
-                    </button>
-                  </div>
-
-                  {/* zoom / fit row */}
-                  <div className="flex items-center justify-around rounded-2xl bg-white/5 p-1.5">
-                    <button type="button" aria-label="缩小画布" onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / 1.25)}
-                      className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 active:scale-95">
-                      <IconMinus size={18} />
-                    </button>
-                    <button type="button" aria-label="重置缩放为 100%" onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / k)}
-                      className="min-h-11 rounded-full px-4 font-mono text-sm text-[var(--dim)] hover:bg-white/10">
-                      {Math.round(k * 100)}%
-                    </button>
-                    <button type="button" aria-label="放大画布" onClick={() => zoomAt(size.w / 2, size.h / 2, 1.25)}
-                      className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 active:scale-95">
-                      <IconPlus size={18} />
-                    </button>
-                    <span className="h-6 w-px bg-white/10" />
-                    <button type="button" aria-label="适应全部节点" onClick={() => { fitAll(nodes); setMobileMoreOpen(false); }}
-                      className="flex h-11 items-center gap-1.5 rounded-full px-3 text-xs font-medium hover:bg-white/10 active:scale-95">
-                      <IconFit size={16} /> 适应全部
-                    </button>
-                    <button type="button" aria-label="一键整理画布" onClick={() => { autoLayout(); setMobileMoreOpen(false); }}
-                      className="flex h-11 items-center gap-1.5 rounded-full px-3 text-xs font-medium hover:bg-white/10 active:scale-95">
-                      <IconLayout size={16} /> 整理
-                    </button>
-                  </div>
-
-                  {/* undo / redo (moved here from the old bottom capsule) */}
-                  <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="撤销重做">
-                    <button
-                      type="button"
-                      aria-label="撤销"
-                      disabled={undoCount === 0}
-                      onClick={undo}
-                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-2xl bg-white/5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98] disabled:opacity-30"
-                    >
-                      <IconUndo size={16} /> 撤销
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="重做"
-                      disabled={redoCount === 0}
-                      onClick={redo}
-                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-2xl bg-white/5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98] disabled:opacity-30"
-                    >
-                      <IconRedo size={16} /> 重做
-                    </button>
-                  </div>
-
-                  {/* director / editor desk switch — Liquid Glass Segmented */}
-                  <p className="px-2 pb-1.5 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
-                  <GlassSegmented
-                    kind="radio"
-                    value={deskMode}
-                    onValueChange={(v) => {
-                      if (v === "director" || v === "editor") {
-                        switchDeskMode(v);
-                        setMobileMoreOpen(false);
+                  <GlassMenu
+                    open={mobileMoreOpen}
+                    onOpenChange={(next) => {
+                      setMobileMoreOpen(next);
+                      if (next) {
+                        setMobilePlusOpen(false);
+                        setProjectMenu(false);
+                        setRailPanel(null);
                       }
                     }}
-                    aria-label="导演台剪辑台切换"
-                    className="seg-glass w-full"
                   >
-                    <GlassSegmentedItem value="director">导演台</GlassSegmentedItem>
-                    <GlassSegmentedItem value="editor">剪辑台</GlassSegmentedItem>
-                  </GlassSegmented>
-
-                  {/* pending publish */}
-                  <button
-                    type="button"
-                    aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
-                    onClick={() => { setMobileMoreOpen(false); setPublishOpen(true); }}
-                    className="mt-2 flex min-h-12 w-full items-center gap-2.5 rounded-2xl bg-rose-400/15 px-3 py-2 text-left text-sm font-medium text-rose-100 hover:bg-rose-400/25"
-                  >
-                    <span className="text-rose-300"><IconFilm size={17} /></span>
-                    <span className="flex-1">待发布</span>
-                    <span className="rounded-full bg-rose-400 px-2 py-0.5 text-[11px] font-bold leading-none text-black">
-                      {publishQueue.filter((it) => it.status !== "published").length}
-                    </span>
-                  </button>
-
-                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">更多工具</p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([
-                      { label: "资产库", icon: <IconAsset size={17} />, action: () => setRailPanel("assets") },
-                      { label: "节点库", icon: <IconListManage size={17} />, action: () => setRailPanel("library") },
-                      { label: "生成历史", icon: <IconHistory size={17} />, action: () => setRailPanel("history") },
-                      { label: "Skill 中心", icon: <IconWand size={17} />, action: () => setSkillCenterOpen(true) },
-                      { label: "灵感库", icon: <IconBulb size={17} />, action: () => setInspirationOpen(true) },
-                      { label: "工具箱", icon: <IconBolt size={17} />, action: () => setPowerToolsKind((cur) => cur ?? "commerce") },
-                      { label: "艺术字助手", icon: <IconText size={17} />, action: () => setArtTextOpen(true) },
-                      { label: "API Key", icon: <IconSliders size={17} />, action: () => setApiKeysOpen(true) },
-                      { label: "额度", icon: <IconGauge size={17} />, action: () => { setUsageOpen(true); void fetchUsage(); } },
-                    ] as Array<{ label: string; icon: ReactNode; action: () => void }>).map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        aria-label={`打开${item.label}`}
-                        onClick={() => { setMobileMoreOpen(false); item.action(); }}
-                        className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-2xl bg-white/5 px-1 py-2 text-[12px] text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
-                      >
-                        <span className="text-cyan-300">{item.icon}</span>
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {/* + sheet: node creation + quick tools (Text/Image/Video/Audio/Script/Templates/大师…) */}
-            {mobilePlusOpen && (
-              <>
-                <button
-                  type="button"
-                  aria-label="关闭添加面板"
-                  onClick={() => setMobilePlusOpen(false)}
-                  className="fixed inset-0 z-40 cursor-default bg-black/45"
-                />
-                <div
-                  role="dialog"
-                  aria-label="添加节点和快捷工具"
-                  className="glass-strong sheet-up fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom,0px)+92px)] z-50 max-h-[66dvh] overflow-y-auto rounded-[28px] p-3"
-                >
-                  <div className="flex items-center gap-2 px-2 pb-2">
-                    <p className="flex-1 text-sm font-semibold">添加节点</p>
-                    <button type="button" aria-label="关闭添加面板" onClick={() => setMobilePlusOpen(false)}
-                      className="grid h-9 w-9 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
-                      <IconX size={16} />
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(["text", "image", "video", "audio", "script", "compose", "config", "sequence"] as NodeType[]).map((type) => {
-                      const meta = TYPE_META[type];
-                      const Icon = meta.icon;
-                      return (
-                        <button
-                          key={type}
-                          type="button"
-                          aria-label={`添加${meta.label}节点`}
-                          onClick={() => { setMobilePlusOpen(false); addNode(type); }}
-                          className="flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-2xl bg-white/5 px-1 py-2 text-[12px] text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+                    <GlassMenuTrigger
+                      aria-label="更多画布功能"
+                      title="缩放/适应 · 导演台/剪辑台 · 待发布 · 更多工具"
+                      className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10"
+                    >
+                      <IconMore size={20} />
+                    </GlassMenuTrigger>
+                    <GlassMenuPopup
+                      aria-label="更多画布功能"
+                      side="top"
+                      align="end"
+                      width={324}
+                      radius={28}
+                      maxHeight={600}
+                    >
+                      <GlassMenuHeading>{`画布与工具 · 缩放 ${Math.round(k * 100)}%`}</GlassMenuHeading>
+                      <GlassMenuActions aria-label="缩放与适应" className="lg-menu-actions-grid">
+                        <GlassMenuItem
+                          icon={<IconMinus size={17} />}
+                          closeOnSelect={false}
+                          label="缩小画布"
+                          onSelect={() => zoomAt(size.w / 2, size.h / 2, 1 / 1.25)}
                         >
-                          <span style={{ color: meta.color }}><Icon size={19} /></span>
-                          {meta.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                          缩小
+                        </GlassMenuItem>
+                        <GlassMenuItem
+                          icon={<IconPlus size={17} />}
+                          closeOnSelect={false}
+                          label="放大画布"
+                          onSelect={() => zoomAt(size.w / 2, size.h / 2, 1.25)}
+                        >
+                          放大
+                        </GlassMenuItem>
+                        <GlassMenuItem
+                          icon={<IconTarget size={17} />}
+                          closeOnSelect={false}
+                          label="重置缩放为 100%"
+                          onSelect={() => zoomAt(size.w / 2, size.h / 2, 1 / k)}
+                        >
+                          {`${Math.round(k * 100)}%`}
+                        </GlassMenuItem>
+                        <GlassMenuItem
+                          icon={<IconFit size={17} />}
+                          label="适应全部节点"
+                          onSelect={() => fitAll(nodes)}
+                        >
+                          适应全部
+                        </GlassMenuItem>
+                      </GlassMenuActions>
 
-                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">快捷工具</p>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {([
-                      { label: "从素材开始", desc: "上传本地素材", icon: <IconFolder size={18} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
-                      { label: "从模板开始", desc: "挑模板自由编辑", icon: <IconTemplate size={18} />, color: "#a78bfa", action: () => setTemplatePickerOpen(true) },
-                      { label: "从角色开始", desc: "设计角色形象", icon: <IconCharacter size={18} />, color: "#fb7185", action: startFromCharacter },
-                      { label: "从灵感开始", desc: "流程卡一键套用", icon: <IconBulb size={18} />, color: "#22d3ee", action: () => setInspirationOpen(true) },
-                      { label: "电商大师", desc: "套图9张·主图视频", icon: <IconCart size={18} />, color: "#fcd34d", action: () => setEcommerceMasterOpen(true) },
-                      { label: "短剧大师", desc: "剧本/出海·28风格", icon: <IconClapper size={18} />, color: "#fda4af", action: () => setDramaMasterOpen(true) },
-                      { label: "从短剧开始", desc: "大纲→三视图→成片", icon: <IconFilm size={18} />, color: "#fb7185", action: openStudio },
-                      { label: "计划表建节点", desc: "按计划批量建节点", icon: <IconScript size={18} />, color: "#34d399", action: () => setPlanOpen(true) },
-                      { label: "Skill 中心", desc: "218 技能一键跑", icon: <IconWand size={18} />, color: "#c4b5fd", action: () => setSkillCenterOpen(true) },
-                      { label: "上传文件", desc: "图片/视频/音频", icon: <IconUpload size={18} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
-                    ] as Array<{ label: string; desc: string; icon: ReactNode; color: string; action: () => void }>).map((card) => (
-                      <button
-                        key={card.label}
-                        type="button"
-                        aria-label={card.label}
-                        onClick={() => { setMobilePlusOpen(false); card.action(); }}
-                        className="flex min-h-14 items-center gap-2.5 rounded-2xl bg-white/5 px-2.5 py-2 text-left transition hover:bg-white/10 active:scale-[0.99]"
+                      <GlassMenuSeparator />
+                      <GlassMenuItem
+                        icon={<IconUndo size={16} />}
+                        disabled={undoCount === 0}
+                        label="撤销"
+                        onSelect={undo}
                       >
-                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/5" style={{ color: card.color }}>
-                          {card.icon}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-[13px] font-semibold leading-tight">{card.label}</span>
-                          <span className="mt-0.5 block truncate text-[11px] leading-tight text-[var(--dim)]">{card.desc}</span>
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                        撤销
+                      </GlassMenuItem>
+                      <GlassMenuItem
+                        icon={<IconRedo size={16} />}
+                        disabled={redoCount === 0}
+                        label="重做"
+                        onSelect={redo}
+                      >
+                        重做
+                      </GlassMenuItem>
+                      <GlassMenuItem
+                        icon={<IconLayout size={16} />}
+                        subtitle="自动编组 + 锁定防误触 · 可撤销"
+                        label="一键整理画布"
+                        onSelect={autoLayout}
+                      >
+                        一键整理画布
+                      </GlassMenuItem>
+
+                      <GlassMenuSeparator />
+                      <GlassMenuHeading>模式</GlassMenuHeading>
+                      <GlassMenuItem
+                        role="menuitemradio"
+                        checked={deskMode === "director"}
+                        icon={<IconClapper size={16} />}
+                        subtitle="分镜、分镜表与镜头编排"
+                        label="导演台"
+                        onSelect={() => switchDeskMode("director")}
+                      >
+                        导演台
+                      </GlassMenuItem>
+                      <GlassMenuItem
+                        role="menuitemradio"
+                        checked={deskMode === "editor"}
+                        icon={<IconFilm size={16} />}
+                        subtitle="时间线剪辑与合成"
+                        label="剪辑台"
+                        onSelect={() => switchDeskMode("editor")}
+                      >
+                        剪辑台
+                      </GlassMenuItem>
+
+                      <GlassMenuSeparator />
+                      <GlassMenuItem
+                        icon={<IconFilm size={16} />}
+                        detail={`${publishQueue.filter((it) => it.status !== "published").length} 条待发`}
+                        label="待发布"
+                        onSelect={() => setPublishOpen(true)}
+                      >
+                        待发布
+                      </GlassMenuItem>
+
+                      <GlassMenuSeparator />
+                      <GlassMenuHeading>更多工具</GlassMenuHeading>
+                      <GlassMenuActions aria-label="更多工具" className="lg-menu-actions-3">
+                        {([
+                          { label: "资产库", icon: <IconAsset size={17} />, action: () => setRailPanel("assets") },
+                          { label: "节点库", icon: <IconListManage size={17} />, action: () => setRailPanel("library") },
+                          { label: "生成历史", icon: <IconHistory size={17} />, action: () => setRailPanel("history") },
+                          { label: "Skill 中心", icon: <IconWand size={17} />, action: () => setSkillCenterOpen(true) },
+                          { label: "灵感库", icon: <IconBulb size={17} />, action: () => setInspirationOpen(true) },
+                          { label: "工具箱", icon: <IconBolt size={17} />, action: () => setPowerToolsKind((cur) => cur ?? "commerce") },
+                          { label: "艺术字助手", icon: <IconText size={17} />, action: () => setArtTextOpen(true) },
+                          { label: "API Key", icon: <IconSliders size={17} />, action: () => setApiKeysOpen(true) },
+                          { label: "额度", icon: <IconGauge size={17} />, action: () => { setUsageOpen(true); void fetchUsage(); } },
+                        ] as Array<{ label: string; icon: ReactNode; action: () => void }>).map((item) => (
+                          <GlassMenuItem
+                            key={item.label}
+                            icon={item.icon}
+                            label={`打开${item.label}`}
+                            onSelect={item.action}
+                          >
+                            {item.label}
+                          </GlassMenuItem>
+                        ))}
+                      </GlassMenuActions>
+                    </GlassMenuPopup>
+                  </GlassMenu>
                 </div>
               </>
             )}

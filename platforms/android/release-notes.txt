@@ -1,11 +1,12 @@
-v0.8.1 修复假登录 / JavaBridge 报错 + 找回画布底部按钮 / 去闪屏 + 推特视频预览
+v0.8.2 修复 Muse.ai 验证码 / 更新检测 + Liquid Glass Menu 与极光背景
 
-- 修复 JavaBridge 崩溃：museFetch / getMuseAuthStatus 等 @JavascriptInterface 方法不再在 JavaBridge 后台线程里读取 webView.settings，改为在 onCreate 主线程缓存 User-Agent（cachedUserAgent），所有 WebView 操作都回到主线程执行
-- 修复「假登录 Muse.ai」：登录态只认真正通过校验的会话（MuseAuthActivity 探测 /api/me 返回真实用户身份，或空间 actions 接口返回 HTTP 2xx）；匿名 cookie / 403 不再被判为已登录，未登录时显示干净的「登录 Muse.ai」按钮
-- 去除 @moerat/liquid-glass 的 WebGL2 <GlassScene> 循环，改用纯 CSS/SVG Liquid Glass 组件（磨砂 backdrop blur + saturate(180%)、方向性镜面高光边框、弹性滑动胶囊指示器）：首页与画布统一材质，Android WebView 零闪屏 / 零抖动
-- 手机画布底部控制回归：左下角悬浮 + 按钮（添加节点 / 快捷工具 / 模板）与右下角 [撤销 | 重做 | ···] 悬浮胶囊，固定在安全区之上、始终可见可点
-- 首页 Hero 卡、最近项目卡、热门模型卡、分类筛选胶囊与底部 Tab Bar 全部换用同一套磨砂琉璃材质，分类筛选改为滑动胶囊
-- 画布顶栏、底部按钮、分段控件与弹出面板 / 底部抽屉统一 Liquid Glass 材质
-- @Allin1828 精选提示词卡新增真实视频预览：点开即可播放「古镇夜市手势舞」MP4，卡片带播放角标
-- 去掉页面回弹 / 双击缩放延迟（overscroll-behavior: none、touch-action: manipulation、稳定 100dvh 布局），消除飘屏闪屏
-- 版本号 0.8.1（versionCode 14）
+- 修复 Muse.ai 安全码 / OTP「我们无法完成该请求，请重试」：登录页 WebView 的 User-Agent 去掉 Android WebView 的 "; wv" 标记，按标准 Chrome Mobile 展示；补全 Cookie（含第三方 Cookie）、DOM Storage、Database、弹窗与混合内容兼容设置
+- 登录页不再后台定时轮询 /api/me 与 /actions：只在验证码结束并落到非登录页面（/、/s/…、/dashboard）时自动检测，或由用户点顶栏「我已登录」手动确认
+- 登录页顶栏新增「我已登录」「刷新」「系统浏览器登录」工具栏，作为干净的备用登录方式
+- 修复应用内更新检测「旧版本拉取后还是定位旧版本」：移除已停在 v0.5.5 的旧仓库 muse-canvas-android 回退，只检查 muse-canvas-source 与自定义 update_url；请求 version.json 增加时间戳防缓存（?t=…）、useCaches=false 与 Cache-Control: no-cache
+- 发布 v0.8.2 GitHub Release（含 muse-canvas.apk 与 version.json），releases/latest/download/version.json 现在会返回最新版本
+- 新增 Liquid Glass Menu（GlassMenu / GlassMenuTrigger / GlassMenuPopup / GlassMenuItem / GlassMenuHeading / GlassMenuSeparator / GlassMenuActions）：磨砂半透明弹层、发光镜面边框、从触发按钮弹性缩放展开、图标 + 副标题 + 当前项胶囊 + 危险操作样式，支持方向键与 Esc
+- 首页右上角「···」、画布左下角「+」、画布右下角「···」全部切换为 Liquid Glass Menu
+- 背景由纯黑 #0b0c10 升级为明亮深蓝极光背景（#0d1424 基底 + 青色 #0891b2/25、靛蓝 #4f46e5/25、紫色 #9333ea/20 柔和径向渐变 + 清晰点阵），首页与画布统一，让 Liquid Glass 的模糊、镜面高光与半透明胶囊真正可见
+- Liquid Glass Tab Bar 对齐 moerat.dev/liquid-glass/tab-bar：支持 --lg-tab-width / --lg-tab-icon-size / --lg-tab-selected-color，滑动半透明镜片胶囊 + 更亮的镜面边框
+- 版本号 0.8.2（versionCode 15）
