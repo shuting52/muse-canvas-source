@@ -21,6 +21,7 @@ import {
 IconArrowUp,
 IconCanvasTab,
 IconCheck,
+IconDownload,
 IconEye,
 IconFilm,
 IconLayers,
@@ -651,6 +652,7 @@ export function HomePage({
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -1358,15 +1360,15 @@ export function HomePage({
               : ""}
           </span>
           <span className="flex-1 sm:hidden" />
-          <a
-            href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.2/muse-canvas.apk"
-            target="_blank"
-            rel="noreferrer"
-            aria-label="下载安卓 v0.5.2 App（原生创作台直接进，也可登录 Muse 打开原画布）"
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-[#e86a17] px-2.5 py-2 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] sm:px-4 sm:text-sm"
+          <button
+            type="button"
+            aria-label="打开三端下载：安卓、Windows 安装包与网页端说明"
+            onClick={() => setDownloadsOpen(true)}
+            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#e86a17] px-2.5 py-2 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] sm:px-4 sm:text-sm"
           >
-            安卓 v0.5.2
-          </a>
+            <IconDownload size={15} />
+            三端下载
+          </button>
           <button
             type="button"
             aria-label="打开 API Key 设置中心"
@@ -2225,6 +2227,84 @@ export function HomePage({
                 {deleteBusy ? "正在删除…" : "确认删除"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {downloadsOpen && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-end bg-black/45 p-3 sm:place-items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-label="三端下载"
+          onClick={() => setDownloadsOpen(false)}
+        >
+          <div
+            className="sheet-up w-full max-w-md rounded-[24px] bg-[#fffaf2] p-5 text-[#2b2118] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold">三端下载</h2>
+                <p className="mt-1 text-[13px] leading-relaxed text-[#7a6a55]">
+                  三端统一：安卓与 Windows 打开默认登录 Muse 直进原空间，与当前空间画布一模一样；安卓原生仅作备用。安装包在 GitHub Releases。
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭三端下载"
+                onClick={() => setDownloadsOpen(false)}
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#8a7a63] transition hover:bg-black/[0.05]"
+              >
+                <IconX size={17} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              <a
+                href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.4/muse-canvas.apk"
+                target="_blank"
+                rel="noreferrer"
+                aria-label="下载安卓 v0.5.4 安装包（GitHub Releases）"
+                className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
+              >
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#e86a17] text-white">
+                  <IconDownload size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-bold">安卓 App · v0.5.4</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">默认登录 Muse 直进原空间 · 与空间一模一样</span>
+                </span>
+                <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
+              </a>
+              <a
+                href="https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.4/MuseCanvasWindows.exe"
+                target="_blank"
+                rel="noreferrer"
+                aria-label="下载 Windows v0.8.4 安装包（GitHub Releases）"
+                className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
+              >
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#2b2118] text-white">
+                  <IconDownload size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-bold">Windows · v0.8.4</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">默认登录 Muse 直进原空间 · 与空间一模一样</span>
+                </span>
+                <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
+              </a>
+              <div className="flex min-h-14 items-center gap-3 rounded-2xl bg-orange-100/70 px-4 py-3 ring-1 ring-orange-200/70">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-[#b44d08]">
+                  <IconSparkles size={18} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-bold">网页端 · 当前空间</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">免安装 · 原空间本身，三端功能一致</span>
+                </span>
+                <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">使用中</span>
+              </div>
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-[#8a7a63]">
+              三端与空间一致，安装包直链指向 GitHub Releases 最新版；安卓原生创作台在 App 底部「备用」。
+            </p>
           </div>
         </div>
       )}

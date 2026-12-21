@@ -1,18 +1,17 @@
-# Muse无限画布 · 安卓版 v0.5.3（原生创作台 + 登录直开原画布）
+# Muse无限画布 · 安卓版 v0.5.4（默认登录直进原空间，原生备用）
 
-**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.3/muse-canvas.apk
+**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.4/muse-canvas.apk
 
 ![安卓预览图](docs/preview-android.jpg)
 
-**双路并存，打开直接进原生创作台**：创作台首页、Skill 中心
-（218 个内置技能）、无限画布节点、Agent 全自动，全部跑在 App
-本地；画布本地保存，多画布管理。
-另有醒目入口「**登录 Muse 打开原画布**」（创作台 + 我的）：
+**打开默认登录 Muse 直进原画布空间**，与空间画布一模一样：
 App 内打开 muse.ai 登录，登录成功后遮罩盖住聊天页、自动直达
 原画布空间「Muse无限画布」（先试深链，不行自动点底部四宫格
 空间入口再点空间名，找不到停下提示手动，绝不乱点），不停聊天
-页；与原空间一模一样，原节点、原媒体、Muse 额度真生成，
-登录一次保持登录。两条路都在，不用二选一。
+页；原节点、原媒体、Muse 额度真生成，登录一次保持登录。
+原生创作台降为备用（底部「备用」）：创作台首页、Skill 中心
+（218 个内置技能）、本地无限画布节点、Agent 全自动，全部跑在
+App 本地，本地数据保留。
 
 - 创作台：一句话/语音下单、精选 Skill、我的画布
 - Skill 中心：218 个技能搜索/分类/详情/一键运行

@@ -1,20 +1,20 @@
 # Muse无限画布 · 三端入口
 
-安卓**双路并存**：打开直进原生创作台，另有「登录 Muse 打开原画布」入口直达原空间；Windows/网页是登录 Muse 自动进入原画布空间。
+三端统一：安卓/Windows 打开默认登录 Muse 直进原画布空间，与空间画布一模一样；安卓原生创作台仅作备用（底部「备用」）。
 
-## 🤖 安卓版（APK v0.5.3 · 原生创作台 + 登录直开原画布）
+## 🤖 安卓版（APK v0.5.4 · 默认直进原空间，原生备用）
 
-- **下载**：[muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.3/muse-canvas.apk)
-- **打开直接用（原生路）**：不用登录 Muse 账号。创作台首页、Skill 中心（218 个内置技能）、无限画布节点（文本/图片/视频/音频/剧本，拖动/缩放/连线/参考图）、Agent 全自动建节点生成，全部在 App 本地，画布本地保存。
-- **原画布路**：创作台/「我的」醒目入口「登录 Muse 打开原画布」，App 内登录 muse.ai，登录完遮罩盖住聊天页、自动直达原空间「Muse无限画布」（先试深链，不行自动点底部四宫格空间入口再点空间名，找不到停下提示手动），不停聊天页；与原空间一模一样，登录一次保持登录。
+- **下载**：[muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.4/muse-canvas.apk)
+- **默认原画布**：打开 App 直接登录 muse.ai，登录完遮罩盖住聊天页、自动直达原空间「Muse无限画布」（先试深链，不行自动点底部四宫格空间入口再点空间名，找不到停下提示手动），不停聊天页；与空间画布一模一样，原节点原媒体真生成，登录一次保持登录。
+- **原生备用**：底部「备用」进入本地创作台（Skill 中心 218 个技能、本地画布节点、Agent），本地数据保留，不再是默认入口。
 - **生成通道**：各大厂商 API Key（OpenAI/Claude/Gemini/DeepSeek/通义/豆包/智谱/Kimi/即梦·可灵中转/自定义，Key 只存本机）+ 卡密登录查余额；没填 Key 时走卡密后端，接口待接入如实提示不扣分。
 - **安装**：点开 APK 安装；未知来源提示时允许本次安装。v0.4.0 起统一固定签名 v1+v2+v3，可直接覆盖安装不用卸载。
 - **应用内更新**：启动自动检测，弹窗显示更新内容，应用内下载进度条，满后直接安装替换，不跳浏览器；「我的」里可手动检查。
 - **源码**：[`android/`](android/)；独立仓库 https://github.com/shuting52/muse-canvas-android
 
-## 🪟 Windows 端（exe v0.8.3）
+## 🪟 Windows 端（exe v0.8.4）
 
-- **下载**：[MuseCanvasWindows.exe（便携版）](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.3/MuseCanvasWindows.exe)
+- **下载**：[MuseCanvasWindows.exe（便携版）](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.4/MuseCanvasWindows.exe)
 - **使用**：双击运行免安装，登录 Muse（只登录一次，保持登录），遮罩自动进入原空间「Muse无限画布」（v0.8.2 改名匹配新名）。未签名，SmartScreen 点「更多信息 → 仍要运行」。
 - **源码**：[`windows/`](windows/)；独立仓库 https://github.com/shuting52/muse-canvas-windows
 - **构建**：主仓库 Actions「Build Windows exe」一键构建；本地在 `platforms/windows/` 执行 `npm install && npm run dist`。
@@ -32,6 +32,8 @@
 
 | 日期 | 端 | 版本 | 内容 |
 |---|---|---|---|
+| 2026-12-21 | 安卓 | v0.5.4 | 三端统一：默认登录 Muse 直进原空间，原生降为备用；删科幻导演台/Nana导演台 |
+| 2026-12-21 | Windows | v0.8.4 | 三端统一：默认登录 Muse 直进原空间；删科幻导演台/Nana导演台 |
 | 2026-12-21 | 安卓 | v0.5.3 | 一键整理自动编组锁定防误触、点节点详情；双路并存保留 |
 | 2026-12-21 | 安卓 | v0.5.2 | 双路并存：原生创作台保留 +「登录 Muse 打开原画布」登录后遮罩直达原空间，不停聊天页 |
 | 2026-12-21 | Windows | v0.8.3 | 同步空间一键整理自动编组锁定、点节点详情（进原空间） |
@@ -46,6 +48,8 @@
 
 
 
-![三端预览图](../docs/preview/three-ends-grouping.jpg)
+![安卓预览图](../docs/preview/preview-android.jpg)
 
-一键整理后自动编组、编组锁定防误触、点节点打开详情，三端同步。
+![Windows预览图](../docs/preview/preview-windows.jpg)
+
+三端统一：安卓/Windows 默认登录 Muse 直进原空间，与空间画布一模一样；安卓原生仅备用。

@@ -1,4 +1,4 @@
-// Actions for the Muse画布大王 infinite AI creation canvas (v2, media-first).
+// Actions for the Muse无限画布 infinite AI creation canvas (v2, media-first).
 //
 // Each canvas project (nodes + edges + groups + workflow templates +
 // generation history) is stored as one JSON row in `canvases` and
@@ -145,6 +145,15 @@ const edgeSchema = z.object({
 const groupSchema = z.object({
   id: z.string().min(1).max(64),
   title: z.string().max(120),
+  // 编组锁定（防误触）: set automatically when 一键整理 auto-groups
+  // the board (and when the user 打组 manually). A locked group's
+  // members cannot be dragged (singly or by the group title),
+  // deleted or ungrouped until the user unlocks the group from its
+  // header; clicking a member still opens its detail, and explicit
+  // actions （整组生成/确认/生成单个节点） still work. Distinct from
+  // the per-node asset lock above. Defaults false so every older
+  // document parses unlocked.
+  locked: z.boolean().default(false),
 });
 
 const templateSchema = z.object({
@@ -327,17 +336,56 @@ function isPresetNodeId(id: string): boolean {
   return extra > 0 && PRESET_NODE_IDS.has(id.slice(0, extra));
 }
 
+// Retired director-desk entries (2026-12-21, user: 把画布里面的
+// "科幻导演台"和Nana导演台删了): no built-in entry carries these
+// names, so any node/group/template/publish item/custom skill
+// titled exactly one of them (spacing/case-insensitive) is removed
+// from every loaded/saved document and can never be re-added by the
+// Agent or the skill menu. Exact-title only: nodes that merely
+// mention the words in their content are untouched.
+const RETIRED_ENTRY_TITLES = new Set(["科幻导演台", "nana导演台"]);
+
+function isRetiredEntryTitle(title: string): boolean {
+  return RETIRED_ENTRY_TITLES.has(title.replace(/\s+/g, "").toLowerCase());
+}
+
 function stripPresetExample(data: CanvasData): { data: CanvasData; changed: boolean } {
-  const nodes = data.nodes.filter((n) => !isPresetNodeId(n.id));
+  const removedNodeIds = new Set(
+    data.nodes
+      .filter((n) => isPresetNodeId(n.id) || isRetiredEntryTitle(n.title))
+      .map((n) => n.id),
+  );
+  const removedGroupIds = new Set(
+    data.groups.filter((g) => isRetiredEntryTitle(g.title)).map((g) => g.id),
+  );
+  const nodes = data.nodes
+    .filter((n) => !removedNodeIds.has(n.id))
+    .map((n) =>
+      n.groupId && removedGroupIds.has(n.groupId) ? { ...n, groupId: null } : n,
+    );
   const edges = data.edges.filter(
-    (e) => !isPresetNodeId(e.from) && !isPresetNodeId(e.to),
+    (e) => !removedNodeIds.has(e.from) && !removedNodeIds.has(e.to),
+  );
+  const groups = data.groups.filter((g) => !removedGroupIds.has(g.id));
+  const templates = data.templates.filter((t) => !isRetiredEntryTitle(t.title));
+  const publishQueue = data.publishQueue.filter(
+    (p) => !isRetiredEntryTitle(p.title) && !removedNodeIds.has(p.nodeId),
   );
   const title = data.title === "雨夜橘猫 · 示例项目" ? "未命名项目" : data.title;
   const changed =
     nodes.length !== data.nodes.length ||
+    nodes.some((n, i) => n !== data.nodes[i]) ||
     edges.length !== data.edges.length ||
+    groups.length !== data.groups.length ||
+    templates.length !== data.templates.length ||
+    publishQueue.length !== data.publishQueue.length ||
     title !== data.title;
-  return { data: changed ? { ...data, nodes, edges, title } : data, changed };
+  return {
+    data: changed
+      ? { ...data, nodes, edges, groups, templates, publishQueue, title }
+      : data,
+    changed,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -944,7 +992,7 @@ function generationTaskMessage(job: GenerationJob): string {
                       .join("；")}）。有媒体链接的必须全部下载成本地文件、作为参考图真实传入生成工具（多参模式，一张都不能漏）：主图锁定商品整体款式/配色/材质/Logo，细节图锁定材质、做工与接口，场景图只参考使用场景与氛围、商品外观仍以主图为准。同一商品只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。参考图下载不下来就调用 failGeneration 说明，不要凭空画一个别的商品凑数。标「商品定版图」且还没生成好的，是纯文字模式：严格按提示词里的外观设定文字生成同一件商品（款式/配色/材质/细节逐项对齐，设定没写的 Logo/图案/配件不要自己加），保证全套素材是同一件货。`
                   : "";
   return [
-    `你是「Muse画布大王」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
+    `你是「Muse无限画布」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `canvasId：${job.canvasId}（这个 job 只属于这一张画布，回填靠 jobId 自动落到该画布，不要改其他画布）`,
@@ -1001,7 +1049,7 @@ function timelineMergeTaskMessage(job: GenerationJob): string {
     ? audios.map((r) => `- 「${r.title}」 ${r.url}`).join("\n")
     : "（无配音轨）";
   return [
-    `你是「Muse画布大王」的后台视频合成任务。用户在视频合成/时间线节点「${job.title}」点了「合成」，你要把连入的视频片段按顺序拼成一条成片视频（有音频轨就混音）并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
+    `你是「Muse无限画布」的后台视频合成任务。用户在视频合成/时间线节点「${job.title}」点了「合成」，你要把连入的视频片段按顺序拼成一条成片视频（有音频轨就混音）并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `canvasId：${job.canvasId}（这个合成 job 只属于这一张画布，回填靠 jobId 自动落到该画布，不要改其他画布）`,
@@ -1044,7 +1092,7 @@ function posterBackfillTaskMessage(
     .map((n, i) => `${i + 1}. nodeId=${n.id}「${n.title}」 mediaUrl=${n.mediaUrl}`)
     .join("\n");
   return [
-    `你是「Muse画布大王」的后台封面补抽任务。画布上有 ${missing.length} 个视频节点已经有视频、但还没有封面图，用户在画布上看不到画面。你的任务是逐个抽一帧封面图回填，不要给用户发消息，不要改动任何其他节点内容。`,
+    `你是「Muse无限画布」的后台封面补抽任务。画布上有 ${missing.length} 个视频节点已经有视频、但还没有封面图，用户在画布上看不到画面。你的任务是逐个抽一帧封面图回填，不要给用户发消息，不要改动任何其他节点内容。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `canvasId：${canvasId}（只补这一张画布的节点）`,
@@ -1075,7 +1123,7 @@ function thumbBackfillTaskMessage(
     .map((n, i) => `${i + 1}. nodeId=${n.id}「${n.title}」 mediaUrl=${n.mediaUrl}`)
     .join("\n");
   return [
-    `你是「Muse画布大王」的后台缩略图补做任务。画布上有 ${missing.length} 个图片节点只有约 1MB 的原图、还没有小图缩略图，用户在画布上看不到画面（全是黑卡）。你的任务是逐个把原图缩小成缩略图回填，不要给用户发消息，不要改动任何其他节点内容，更不要重新生成图片（不花生成额度，只下载已有原图缩小）。`,
+    `你是「Muse无限画布」的后台缩略图补做任务。画布上有 ${missing.length} 个图片节点只有约 1MB 的原图、还没有小图缩略图，用户在画布上看不到画面（全是黑卡）。你的任务是逐个把原图缩小成缩略图回填，不要给用户发消息，不要改动任何其他节点内容，更不要重新生成图片（不花生成额度，只下载已有原图缩小）。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `canvasId：${canvasId}（只补这一张画布的节点）`,
@@ -1521,7 +1569,7 @@ const SKILL_GUIDES: Record<string, string> = {
     "科普视频制作：把科学问题做成讲解视频链路——讲解脚本节点（分镜表，台词通俗易懂）+ 每段分镜图节点（有讲解员/主体设定图就以它为参考生成）+ 镜头视频节点（以分镜图为首帧）+ 讲解配音音频节点。",
   Goal: "Goal 模式：用户描述的是最终目标，你自己拆解达成目标需要的节点链路（脚本/图片/视频/音频），说明规划后执行。",
   整理画布:
-    "整理画布：按项目/分组语义重新排布现有节点（不是简单网格）。详细排布规则见下方「整理画布规则」一节；只移动节点位置，不改内容、不删节点、不生成媒体，排完汇报分区结果。",
+    "整理画布：按项目/分组语义重新排布现有节点（不是简单网格）。详细排布规则见下方「整理画布规则」一节；只移动节点位置并自动编组锁定防误触，不改内容、不删节点、不生成媒体，排完汇报分区与编组结果。",
   发布文案生成:
     "发布文案生成：为待发布条目按目标平台分别写发布文案（标题/正文/话题标签/活动标签），贴合各平台风格，用 updatePublishItem 回填 copies 并把状态置为 copy-ready。详细规则见下方「待发布规则」一节。",
   舞蹈复刻:
@@ -1556,6 +1604,7 @@ const CREATION_FLOW_GUIDE = [
 // QR/SMS verification whenever a platform asks.
 const PUBLISH_GUIDE = [
   `【待发布规则 — 本次运行按这个执行】`,
+  `发布确认门（铁律）：对外发布是高风险动作，每条都必须有用户当场明确确认（待发布中心点「全自动发布」后在确认框点「确认发布」，或用户消息里明确说发布这一条到哪些平台）。没有明确确认时只许生成/修改文案并汇报待确认，绝不打开创作者中心上传、绝不代发；确认只对当次这一条和所选平台有效，不沿用到其他条目。`,
   `平台入口（首批五家，浏览器自动化真实路径）：抖音 https://creator.douyin.com/（内容管理→发布视频）、快手 https://cp.kuaishou.com/（内容发布）、小红书 https://creator.xiaohongshu.com/（发布笔记→上传视频）、微信视频号 https://channels.weixin.qq.com/（内容管理→视频→发表动态）、微博 https://weibo.com/（发微博上传视频/创作者中心）。其余平台（B站、今日头条/西瓜、百家号等）尚未接入，用户勾了也不要假装能发，在汇报里说明待接入。`,
   `文案生成（发布文案生成技能）：先 getCanvas 读 publishQueue 里对应条目（用户需求里带条目 id）和视频节点内容/分镜，理解视频讲什么；为每个目标平台分别写：抖音=钩子标题+口语正文+热门话题；快手=直白标题+接地气描述+最多3个话题；小红书=笔记体标题（关键词靠前）+分段正文+3-5个精准话题；视频号=稳重短标题（6-16字）+简洁描述+2-3个话题；微博=话题体正文（#话题#）+一句话钩子。activity 写适合的平台活动/挑战标签（没有把握的活动不要编造活动名，写通用活动标签方向即可）。写好后调用 updatePublishItem：{canvasId, itemId, status:"copy-ready", copies:[{platform,title,body,hashtags,activity}]}，platform 用条目 platforms 里的 id。不要建画布节点冒充文案。`,
   `全自动发布（全自动发布技能）：先 getCanvas 读 publishQueue 对应条目，核对视频 url、封面 url、各平台文案和已有 results——results 里 status=published 的平台直接跳过（防重复发布），只发未成功的目标平台。逐平台用浏览器打开创作者中心：先检查登录态（页面显示用户昵称/头像才算已登录）。未登录、要扫码、要短信验证码、要人脸/风控验证时：立即停下该平台，调用 updatePublishItem 把该平台 result 置 needs-login（message 写清去哪个平台扫码/短信），条目状态置 needs-login，继续下一个平台；绝不代输密码、验证码，绝不绕过风控。已登录则上传视频文件（videoUrl 是 ./blobs/ 相对路径就拼 daemon 空间地址下载成本地文件再上传，http(s) 直接下载）、选/传封面、填该平台标题/正文/话题/活动标签、按条目 scheduledAt 设平台定时（有的话）、发布；发布后回作品管理确认真的出现，拿到作品链接再回填 result {platform,status:"published",url,message:"",at:当前时间ISO}。上传失败/审核拦截/页面异常就回填 failed+具体原因，不要重试到触发风控。全部平台处理完：全成功条目状态 published；有 needs-login 则 needs-login；其余失败则 failed。最后 postAgentReply 汇报逐平台结果（成功链接/待登录平台/失败原因），没真发出去的绝不写已发布。`,
@@ -1625,7 +1674,8 @@ const ORGANIZE_GUIDE = [
   `1. 先 getCanvas 读全部节点、连线、分组。按语义归类分区：优先用 groupId 分组，其次 studioRole/episode（短剧资产区、第N集），再看标题前缀与内容主题（如「荒诞舞蹈」「第1集·镜01」），连线连通的节点尽量同区。每个项目/分组一个区，不要把不同项目混排，也不要简单按行列网格硬排。`,
   `2. 布局：各区自上而下排成横向泳道（区与区纵向间隔 ≥220）；区内左→右按创作流程分列：剧本/文本 → 资产/角色图 → 图片/分镜图 → 视频/镜头 → 音频/配音 → 合成/成片 → 封面；同列节点竖排，间距横向 ≥110、纵向 ≥60，节点不重叠（宽度参考：脚本 420、图片/视频 240-340、文本 300、音频 320；高度约 200-420）。生成配置（config）节点放在它上游与下游之间。`,
   `3. 只用 applyCanvasOps 的 updates 改 x/y（归属明显错位时可同时改 groupId），一次最多 60 个节点，节点多就分多次调用。绝不改标题、内容、媒体、状态，不删节点、不删连线、不新建无关节点。`,
-  `4. 纯整理任务不生成任何媒体、不合成、不做封面（除非用户在同一条需求里另外要求）。排完用 postAgentReply 汇报：分了几区、每区叫什么几个节点、总共移动了多少个节点。`,
+  `3.1 整理后自动编组并锁定防误触：还没有分组的节点按所在区建组（applyCanvasOps 的 groups 传 [{id,title,locked:true}]，updates 里把成员 groupId 指到新组）；已有分组保持原组。locked=true 是编组锁定：组内节点不能被拖动/删除/解组防误触，点节点仍可打开详情，用户点组标题的锁图标可解锁。不要把 locked 资产节点（node.locked=true）挪进新组或移动它的位置。`,
+  `4. 纯整理任务不生成任何媒体、不合成、不做封面（除非用户在同一条需求里另外要求）。排完用 postAgentReply 汇报：分了几区、每区叫什么几个节点、总共移动了多少个节点、新编了几组并已锁定防误触。`,
 ].join("\n");
 
 // 舞蹈复刻 (dance-video-ref2v) skill, built in from the user's own
@@ -1721,7 +1771,7 @@ function studioPipelineGuide(settings: AgentSettings): string {
       ? `【短剧大师流水线 — 本次运行按这个执行】`
       : `【短剧工作室流水线 — 本次运行按这个执行】`,
     `参数：起点=${sourceLabel}；集数=${st.episodes}；题材=${st.genres.length ? st.genres.join("、") : "按内容自选"}；风格=${settings.style || "真人写实"}；画幅=${aspect}；市场=${st.market === "overseas" ? `出海${st.region ? `（${st.region}）` : ""}（台词用${st.language || "英文"}，画面避免中文招牌文字）` : "国内（中文台词）"}；单集时长目标≈${st.episodeDuration}秒${st.durationBand ? `（每集 ${st.durationBand}）` : ""}（每集 ${shotsPerEpisode} 个镜头，每镜 5-10 秒）。`,
-    `通用规则：所有新建节点 review="pending"（待确认）、version="R01"；资产节点 asset=true。applyCanvasOps 的 nodes 每项可带 groupId/asset/review/version/studioRole/episode，groups 参数可新建分组 [{id,title}]。分阶段执行：每完成一个阶段，先 postAgentReply 进度「阶段X/7 <阶段名>：<做了什么>」，再 applyCanvasOps 建该阶段节点（可多次调用，一次最多 60 节点）。布局：先 getCanvas 找空白区，整体左→右：剧本组 → 资产区（三视图/场景/道具）→ 第1集组（组内左→右：分镜表 → 分镜图列 → 镜头视频列 → 配音/时间线）→（第2集组在第1集组下方，依次向下）。节点间距横向≥90、纵向≥50，不重叠。`,
+    `通用规则：所有新建节点 review="pending"（待确认）、version="R01"；资产节点 asset=true。applyCanvasOps 的 nodes 每项可带 groupId/asset/review/version/studioRole/episode，groups 参数可新建分组 [{id,title,locked}]（整理/编组完成时 locked=true 锁定防误触，正在搭建的分组 locked=false）。分阶段执行：每完成一个阶段，先 postAgentReply 进度「阶段X/7 <阶段名>：<做了什么>」，再 applyCanvasOps 建该阶段节点（可多次调用，一次最多 60 节点）。布局：先 getCanvas 找空白区，整体左→右：剧本组 → 资产区（三视图/场景/道具）→ 第1集组（组内左→右：分镜表 → 分镜图列 → 镜头视频列 → 配音/时间线）→（第2集组在第1集组下方，依次向下）。节点间距横向≥90、纵向≥50，不重叠。`,
     `阶段一 剧本：建分组「剧本」，内含 2 个文本节点（studioRole=outline）：「故事梗概与人物关系」（梗概、主角/反派/配角人设、人物关系、核心冲突与反转、题材钩子）和「分集大纲」（逐集一行：第N集 标题｜本集冲突｜集尾钩子；集数多时每集一行写满 ${st.episodes} 集）。内容直接写好，不用生成。`,
     `阶段二 资产：建分组「资产区」。自动提取主要角色（最多 4 个）、主要场景（最多 3 个）、关键道具（最多 2 个），各建图片节点：角色=「角色卡-<名字>」studioRole=character、aspect=3:4，提示词锁脸写死：「同一角色三视图：正面/侧面/背面全身并排，纯色背景；长相（脸型/五官/发型发色）、服装、体型三面完全一致；<具体长相服装描述>；${settings.style || "真人写实"}风格，角色设定图」；场景=「场景-<名字>」studioRole=scene、aspect=${aspect}，空镜无人物；道具=「道具-<名字>」studioRole=prop、aspect=1:1，设定板。`,
     `阶段三 拆分镜表：为第 1 集建分组「第1集」：1 个脚本节点「第1集·分镜表」studioRole=episode-script、episode=1，shots 粒度到秒级子镜头——no=镜号（01、02…），duration=时间码（如 0-6s、6-12s，累计≈${st.episodeDuration}s），shot=景别+运镜（如 近景·缓慢推镜），visual=画面提示词（主体动作、场景、光线、情绪，并写明出场资产 @角色卡-<名字> @场景-<名字>，末尾写「尾帧：<定格画面描述>，衔接下一镜」），dialogue=台词+音色（如 林晚（清冷女声，压低）：「……」${st.market === "overseas" ? `，台词用${st.language || "英文"}` : ""}；无台词写音效/BGM 提示）。`,
@@ -1790,7 +1840,7 @@ function agentTaskMessage(args: {
     ? args.history.map((m) => `${m.role === "user" ? "用户" : "Agent"}：${m.content.slice(0, 500)}`).join("\n")
     : "（这是本会话第一条）";
   return [
-    `你是「Muse画布大王」里的创作 Agent。用户在画布右侧 Agent 面板里发了一条创作需求，你要直接在画布上建节点、连线，并按模式生成，最后在面板里汇报。不要让用户复制任何东西到聊天，也不要给用户发聊天消息。`,
+    `你是「Muse无限画布」里的创作 Agent。用户在画布右侧 Agent 面板里发了一条创作需求，你要直接在画布上建节点、连线，并按模式生成，最后在面板里汇报。不要让用户复制任何东西到聊天，也不要给用户发聊天消息。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `canvasId：${args.canvasId}（本次运行只属于这一张画布；下面所有 getCanvas / applyCanvasOps / enqueueGeneration / generationStatus 调用都必须带 "canvasId":"${args.canvasId}"，绝不要读写其他画布）`,
@@ -1847,7 +1897,7 @@ function agentTaskMessage(args: {
     s.mode === "fullauto"
       ? `3. 规划好后用 postAgentReply 发阶段进度（格式固定，面板靠它显示阶段清单）：{"runId":"${args.runId}","kind":"progress","content":"【全自动·规划】<一句话说清全链计划：建什么节点、生成什么、最后成片/封面是什么>"}；开始建节点时再发一条「【全自动·建节点】…」。`
       : `3. 规划好后用 postAgentReply 发一条进度：{"runId":"${args.runId}","kind":"progress","content":"正在建节点：<一句话说清要建什么>"}。`,
-    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4/4:5/4:3：用户比例是这六种就用它，是 21:9/3:2/2:3 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。资产锁定（只改指定资产）：locked=true 的节点是用户锁定的资产，绝不修改、移动、删除或对它 enqueueGeneration（服务端也会拒绝）；用户说「只改/只重做某一个资产」时，只动他指定的那个节点，其余节点（尤其锁定的）一律不动，不要顺手重生成整组。标题以「对标视频」开头的视频节点是对标反推源：用户要反推/改编时，下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板建下游文本节点，只拆方法不照抄原台词与人物。`,
+    `4. 用 applyCanvasOps 批量建节点和连线（可多次调用分阶段建）：参数 {"canvasId":"${args.canvasId}","runId":"${args.runId}","groups":[{id,title,locked}],"nodes":[{id,type,title,content,x,y,aspect,duration,count,resolution,shots?,groupId?,asset?,referenceVideo?,review?,version?,studioRole?,episode?,sequenceIds?,genStage?,sampleNodeId?}]（video/compose 节点 referenceVideo=true 表示设为参考视频，连入下游计参考视频槽位、生成时以 role=reference-video 真传）,"edges":[{id,from,to}],"updates":[]}。id 用你自拟的唯一字符串（如 agent-${args.runId.slice(-6)}-1）。type 只能是 text/image/video/audio/script/compose/config/sequence（sequence=序列节点，sequenceIds 按播放顺序填镜头 nodeId、镜头连线到它，它是镜头入时间线的桥梁；compose=视频合成节点，连入多个视频/音频后点「合成」拼成片；config=生成配置枢纽节点，上游提示词/参考连入、点「开始生成」生成到下游，建 config 节点时带 genKind=image/text/video/audio 表示生成类型，content 写补充提示词）。aspect 只能是 9:16/16:9/1:1/3:4/4:5/4:3：用户比例是这六种就用它，是 21:9/3:2/2:3 就选最接近的并在提示词里写明目标比例，是「智能」就按内容选（短视频 9:16、横屏 16:9、海报 3:4）。content 是可直接生成的完整提示词（主体、场景、光线、风格、镜头），引用主体时写 @节点标题。script 节点带 shots 分镜表（每行 id/no/duration/shot/visual/dialogue）。分镜图节点 type=image、studioRole=storyboard-frame；镜头视频 studioRole=shot-video；角色三视图 studioRole=character。只新增/更新你负责的节点，不要覆盖或删除用户已有内容。资产锁定（只改指定资产）：locked=true 的节点是用户锁定的资产，绝不修改、移动、删除或对它 enqueueGeneration（服务端也会拒绝）；用户说「只改/只重做某一个资产」时，只动他指定的那个节点，其余节点（尤其锁定的）一律不动，不要顺手重生成整组。标题以「对标视频」开头的视频节点是对标反推源：用户要反推/改编时，下载它抽帧+转写，拆剧情结构/剪辑逻辑/提示词模板建下游文本节点，只拆方法不照抄原台词与人物。`,
     s.mode === "fullauto"
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
@@ -2020,7 +2070,7 @@ function transcriptionTaskMessage(job: {
   mimeType: string;
 }): string {
   return [
-    `你是「Muse画布大王」的后台语音转写任务。用户在画布里用麦克风说了一段话，浏览器没有语音识别，录音已上传，你要把录音转成中文文字回填，不要给用户发消息，不要改画布。`,
+    `你是「Muse无限画布」的后台语音转写任务。用户在画布里用麦克风说了一段话，浏览器没有语音识别，录音已上传，你要把录音转成中文文字回填，不要给用户发消息，不要改画布。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
     `jobId：${job.id}`,
@@ -3995,6 +4045,8 @@ export const Actions = {
       const addedNodeIds: string[] = [];
       for (const spec of args.nodes) {
         if (byId.has(spec.id) || isPresetNodeId(spec.id)) continue;
+        // Retired 科幻导演台/Nana导演台 entries never come back.
+        if (isRetiredEntryTitle(spec.title)) continue;
         const created = node({
           id: spec.id,
           type: spec.type,
@@ -4043,6 +4095,9 @@ export const Actions = {
         // is unlocking it, which only the user asks for explicitly.
         if (existing.locked && update.locked !== false) continue;
         const { id: _id, ...patch } = update;
+        if (patch.title !== undefined && isRetiredEntryTitle(patch.title)) {
+          delete patch.title;
+        }
         byId.set(update.id, {
           ...existing,
           ...patch,
@@ -4079,7 +4134,9 @@ export const Actions = {
       );
       const edges = [...data.edges, ...addedEdges].slice(0, 1000);
       const existingGroupIds = new Set(data.groups.map((g) => g.id));
-      const addedGroups = args.groups.filter((g) => !existingGroupIds.has(g.id));
+      const addedGroups = args.groups.filter(
+        (g) => !existingGroupIds.has(g.id) && !isRetiredEntryTitle(g.title),
+      );
       const groups = [...data.groups, ...addedGroups].slice(0, 100);
       await storeCanvas(ctx, canvasId, { ...data, nodes, edges, groups });
       if (args.runId) {
@@ -4448,8 +4505,18 @@ export const Actions = {
         .from(schema.agentSkills)
         .orderBy(desc(schema.agentSkills.createdAt))
         .limit(100);
+      // Retired 科幻导演台/Nana导演台 entries are deleted for good,
+      // not just hidden (user order, 2026-12-21).
+      const retired = rows.filter((row) => isRetiredEntryTitle(row.name));
+      if (retired.length > 0) {
+        await db
+          .delete(schema.agentSkills)
+          .where(inArray(schema.agentSkills.id, retired.map((row) => row.id)));
+      }
       return {
-        skills: rows.map((row) => ({
+        skills: rows
+          .filter((row) => !isRetiredEntryTitle(row.name))
+          .map((row) => ({
           id: row.id,
           name: row.name,
           description: row.description,
@@ -4470,6 +4537,9 @@ export const Actions = {
     }),
     response: z.object({ ok: z.literal(true), id: z.string() }),
     async handler(ctx, args) {
+      if (isRetiredEntryTitle(args.name.replace(/^\//, ""))) {
+        throw new Error("「科幻导演台 / Nana导演台」已删除，不能再建同名技能，换个名字吧");
+      }
       const db = ctx.db<typeof schema>();
       const id = `skill-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
       await db.insert(schema.agentSkills).values({

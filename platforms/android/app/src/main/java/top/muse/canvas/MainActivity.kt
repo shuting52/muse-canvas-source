@@ -1,8 +1,9 @@
-// Muse无限画布 · 安卓版（v0.5.3 一键整理自动编组锁定）
+// Muse无限画布 · 安卓版（v0.5.4 默认直进原空间）
 //
-// 打开即进原生创作台：创作台首页 / Skill 中心（218 个内置技能）/
-// 无限画布节点 / Agent 全自动建节点生成，全部跑在 App 本地。
-// 创作台另有醒目入口「登录 Muse 打开原画布」：App 内打开 muse.ai
+// 打开默认登录 Muse 直进原画布空间，与空间画布一模一样
+// （原节点、原媒体、Muse 额度真生成）；原生创作台降为备用
+// （底部「备用」进入：创作台 / Skill / 本地画布 / Agent）。
+// 原画布入口：App 内打开 muse.ai
 // 登录，登录成功后遮罩盖住聊天页、自动直达原画布空间
 // 「Muse无限画布」（先试深链，不行自动点底部四宫格空间入口再点
 // 空间名，找不到停下提示手动，绝不乱点、绝不搜旧名）。
@@ -285,7 +286,7 @@ class MainActivity : Activity() {
 
     private lateinit var content: FrameLayout
     private lateinit var navBar: LinearLayout
-    private var screen = "home"
+    private var screen = "space"
 
     private val canvases = mutableListOf<CanvasDoc>()
     private var currentCanvasId = ""
@@ -344,6 +345,9 @@ class MainActivity : Activity() {
             val arr = JSONArray(text)
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                // 科幻导演台/Nana导演台已删除，任何来源都不再出现
+                val skillName = o.optString("name").replace(" ", "").lowercase()
+                if (skillName == "科幻导演台" || skillName == "nana导演台") continue
                 skills.add(
                     Skill(
                         o.optString("name"), o.optString("desc"),
@@ -465,7 +469,7 @@ class MainActivity : Activity() {
         root.addView(navBar, lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         setContentView(root)
 
-        showScreen("home")
+        showScreen("space")
         checkUpdate(manual = false)
     }
 
@@ -478,9 +482,10 @@ class MainActivity : Activity() {
         }
     }
 
+    // 默认原画布空间（与空间一致）；原生创作台等降为备用入口。
     private val navItems = listOf(
-        "home" to "创作台", "canvas" to "画布", "skills" to "Skill",
-        "agent" to "Agent", "me" to "我的",
+        "space" to "原画布", "home" to "备用", "canvas" to "本地画布",
+        "skills" to "Skill", "agent" to "Agent", "me" to "我的",
     )
 
     private fun showScreen(name: String) {
@@ -501,7 +506,7 @@ class MainActivity : Activity() {
             val active = key == name
             val b = btn(label, if (active) cAccent else Color.TRANSPARENT,
                 if (active) Color.BLACK else cDim, bold = active) { showScreen(key) }
-            b.textSize = 13f
+            b.textSize = 12f
             navBar.addView(b, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
     }
@@ -510,7 +515,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         val wv = spaceWebView
         if (screen == "space" && wv != null && wv.canGoBack()) wv.goBack()
-        else if (screen != "home") { stopAutoEnter(); showScreen("home") }
+        else if (screen != "space") { stopAutoEnter(); showScreen("space") }
         else super.onBackPressed()
     }
 
@@ -519,7 +524,7 @@ class MainActivity : Activity() {
         val box = vbox(18)
         box.addView(tv("👑 Muse无限画布", 24f, cText, bold = true))
         box.addView(gap(4))
-        box.addView(tv("原生版 · 打开直接创作。填好厂商 API Key 或卡密就能真生成；也可以登录 Muse 打开原画布空间。", 13f, cDim))
+        box.addView(tv("原生备用版 · 本地创作。默认请用底部「原画布」登录 Muse 直进原空间，与空间画布一模一样；这里填厂商 API Key 或卡密也能本地真生成。", 13f, cDim))
         box.addView(gap(14))
         box.addView(btn("🔑 登录 Muse 打开原画布", cAccent, Color.BLACK, bold = true) {
             showScreen("space")
@@ -2098,7 +2103,7 @@ class MainActivity : Activity() {
         box.addView(gap(26))
         box.addView(tv("原画布空间", 17f, cText, bold = true))
         box.addView(gap(4))
-        box.addView(tv("登录你的 Muse 账号，登录完直接打开原画布「Muse无限画布」，跟空间里一模一样；原生创作台不受影响，两条路都在。", 12f, cDim))
+        box.addView(tv("打开 App 默认就是原画布：登录你的 Muse 账号，登录完直接打开原画布「Muse无限画布」，跟空间里一模一样；原生创作台仅作备用。", 12f, cDim))
         box.addView(gap(10))
         box.addView(btn("🔑 登录 Muse 打开原画布", cAccent, Color.BLACK, bold = true) {
             showScreen("space")
@@ -2229,7 +2234,7 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#0B0F1A"))
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
-        bar.addView(btn("← 原生创作台", cSurface2) {
+        bar.addView(btn("原生备用", cSurface2) {
             stopAutoEnter(); showScreen("home")
         })
         bar.addView(View(this), lp(dp(8), 1))

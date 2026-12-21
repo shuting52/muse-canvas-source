@@ -2596,7 +2596,7 @@ const CORE_SKILLS: BuiltinSkill[] = [
   { name: "海报设计", desc: "生成更有创意的海报内容，擅长营销场景和节日热点", category: "设计", steps: ["建海报图片节点（默认竖版）", "主视觉+标题文字+营销氛围"], constraints: ["标题文字逐字锁定并自动验字，错字重生成、验不过不交付；可建备选版式"], runPrompt: "/海报设计 设计一张营销海报：主视觉+标题大字（逐字锁定原文，enqueue 带 textLock 自动验字）+氛围。" },
   { name: "品牌设计", desc: "根据公司名称、业务与客群，生成品牌 Logo 与视觉体系", category: "设计", steps: ["Logo方向图2个", "品牌色与字体说明", "应用场景图（名片/招牌/包装）"], constraints: ["先说清公司名、业务与客群"], runPrompt: "/品牌设计 为我的公司做品牌视觉：Logo方向+品牌色字体+应用场景。" },
   { name: "科普视频制作", desc: "输入科学问题或参考资料，生成画面直观、讲解易懂的科普视频", category: "视频", steps: ["讲解脚本分镜表", "分镜图→镜头视频", "讲解配音音频"], constraints: ["台词通俗易懂"], runPrompt: "/科普视频制作 把我的科学问题做成讲解视频链路。" },
-  { name: "整理画布", desc: "按项目/分组语义重新排布节点，流程左→右、分区成泳道，不动内容", category: "画布", steps: ["按项目/分组语义分区", "区内左→右按创作流程分列", "只动位置，汇报分区结果"], constraints: ["不改内容、不删节点、不生成媒体"], runPrompt: "/整理画布 按项目/分组语义重新排布画布节点，只动位置。" },
+  { name: "整理画布", desc: "按项目/分组语义重新排布节点，流程左→右、分区成泳道，整理后自动编组并锁定防误触，不动内容", category: "画布", steps: ["按项目/分组语义分区", "区内左→右按创作流程分列", "未编组节点按区自动编组并锁定防误触", "汇报分区与编组结果"], constraints: ["不改内容、不删节点、不生成媒体", "锁定组内节点拖不动删不掉，点节点看详情"], runPrompt: "/整理画布 按项目/分组语义重新排布画布节点，整理后自动编组并锁定防误触，只动位置和编组。" },
 ];
 
 // 电脑里盘点去重的 92 个 Skill 全部内置：用途 + 核心流程来自清单，
@@ -2618,7 +2618,10 @@ const PC_BUILTIN_SKILLS: BuiltinSkill[] = PC_SKILLS.map(([name, desc, category, 
 export const BUILTIN_SKILLS: BuiltinSkill[] = (() => {
   const seen = new Set<string>();
   const merged: BuiltinSkill[] = [];
+  // 科幻导演台/Nana导演台已按用户要求删除，任何来源都不再出现。
+  const retired = new Set(["科幻导演台", "nana导演台"]);
   for (const skill of [...CORE_SKILLS, ...PC_BUILTIN_SKILLS]) {
+    if (retired.has(skill.name.replace(/\s+/g, "").toLowerCase())) continue;
     const key = skill.name.replace(/\s*v\d+(\.\d+)?(\s*pro)?$/i, "").trim().toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
