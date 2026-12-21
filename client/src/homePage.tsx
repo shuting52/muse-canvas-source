@@ -76,7 +76,7 @@ import {
   IconUser,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
-import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "@moerat/liquid-glass/react";
+import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "./liquidGlass";
 const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -831,7 +831,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.0");
+  const [versionName, setVersionName] = useState("0.8.1");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const bumpView = useCallback((key: string) => {
@@ -930,7 +930,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.0");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.1");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1579,7 +1579,7 @@ export function HomePage({
             setXCopied(false);
             setXPrompt(xp);
           }}
-          className="group relative block w-full overflow-hidden rounded-[22px] border border-white/[0.08] bg-[#14161c] text-left shadow-[0_16px_40px_rgba(0,0,0,0.35)] transition active:scale-[0.98]"
+          className="lg-card group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98]"
           style={{ aspectRatio: "3 / 4" }}
         >
           <img
@@ -1596,6 +1596,11 @@ export function HomePage({
           <span className="absolute left-2.5 top-2.5 rounded-full bg-gradient-to-r from-cyan-300 to-violet-300 px-2.5 py-1 text-[10px] font-bold leading-none text-[#08101c]">
             X 精选提示词
           </span>
+          {xp.video && (
+            <span className="glass absolute right-2.5 top-2.5 grid h-8 w-8 place-items-center rounded-full text-white shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
+              <IconPlay size={14} />
+            </span>
+          )}
           <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 p-3">
             <span className="whitespace-normal break-words text-[15px] font-bold leading-snug text-white">
               {xp.title}
@@ -1619,8 +1624,8 @@ export function HomePage({
         aria-label={selected ? `技能已装入输入框：${item.name}` : `用这个技能：${item.name}`}
         aria-pressed={selected}
         onClick={() => pickSkill(item)}
-        className={`group relative block w-full overflow-hidden rounded-[22px] border bg-[#14161c] text-left shadow-[0_16px_40px_rgba(0,0,0,0.35)] transition active:scale-[0.98] ${
-          selected ? "border-cyan-300/80 ring-2 ring-cyan-300/50" : "border-white/[0.08]"
+        className={`lg-card group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98] ${
+          selected ? "glass-active ring-2 ring-cyan-300/50" : ""
         }`}
         style={{ aspectRatio: "3 / 4" }}
       >
@@ -1659,31 +1664,20 @@ export function HomePage({
   };
 
   const categoryPills = (
-    <div
-      className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
-      role="tablist"
-      aria-label="精选分类"
-    >
-      {SKILL_CATEGORIES.map((cat) => {
-        const active = skillCategory === cat;
-        return (
-          <button
-            key={cat}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            aria-label={`分类：${cat}`}
-            onClick={() => setSkillCategory(cat)}
-            className={`min-h-10 shrink-0 whitespace-nowrap rounded-full px-4 text-[13px] font-medium transition active:scale-[0.97] ${
-              active
-                ? "bg-white font-bold text-[#0b0c10]"
-                : "border border-white/[0.08] bg-white/[0.04] text-white/65 hover:bg-white/[0.08] hover:text-white"
-            }`}
-          >
+    <div className="lg-chip-scroll no-scrollbar" role="tablist" aria-label="精选分类">
+      <GlassSegmented
+        kind="tabs"
+        value={skillCategory}
+        onValueChange={(v) => setSkillCategory(v)}
+        aria-label="精选分类"
+        className="seg-glass"
+      >
+        {SKILL_CATEGORIES.map((cat) => (
+          <GlassSegmentedItem key={cat} value={cat}>
             {cat}
-          </button>
-        );
-      })}
+          </GlassSegmentedItem>
+        ))}
+      </GlassSegmented>
     </div>
   );
 
@@ -1920,7 +1914,7 @@ export function HomePage({
   const renderHomeView = () => (
     <>
       <section
-        className="mt-4 rounded-[30px] border border-white/[0.08] bg-white/[0.045] p-3 shadow-[0_24px_70px_rgba(0,0,0,0.45)] sm:p-5"
+        className="lg-card mt-4 rounded-[30px] p-3 sm:p-5"
         aria-label="新建画布创作"
       >
         <button
@@ -2315,7 +2309,7 @@ export function HomePage({
               type="button"
               aria-label={`打开最近项目：${c.title}`}
               onClick={() => openMine(c)}
-              className="relative h-[96px] w-[136px] shrink-0 overflow-hidden rounded-[20px] border border-white/[0.07] bg-white/[0.045] text-left transition active:scale-[0.97]"
+              className="lg-card relative h-[96px] w-[136px] shrink-0 overflow-hidden rounded-[20px] text-left transition active:scale-[0.97]"
             >
               {c.thumbnailUrl ? (
                 <img
@@ -2380,10 +2374,8 @@ export function HomePage({
                   persistHotModelPick(m.id);
                   setModelPick(m.id);
                 }}
-                className={`relative w-[102px] shrink-0 rounded-[20px] border px-2 pb-2.5 pt-1.5 text-center transition active:scale-[0.97] ${
-                  active
-                    ? "border-cyan-300/70 bg-cyan-300/[0.12] shadow-[0_0_0_1px_rgba(34,211,238,0.3)]"
-                    : "border-white/[0.07] bg-white/[0.045] hover:bg-white/[0.07]"
+                className={`lg-card relative w-[102px] shrink-0 rounded-[20px] px-2 pb-2.5 pt-1.5 text-center transition active:scale-[0.97] ${
+                  active ? "glass-active" : ""
                 }`}
               >
                 <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-cyan-400/90 px-2 py-0.5 text-[9px] font-bold leading-none text-[#04121d]">
@@ -2942,7 +2934,7 @@ export function HomePage({
                 type="button"
                 aria-label="已连接 Muse.ai，查看账号"
                 onClick={() => switchTab("me")}
-                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-emerald-300/25 bg-emerald-400/10 px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
                 <span className="whitespace-nowrap">已连接 Muse.ai</span>
@@ -2952,7 +2944,7 @@ export function HomePage({
                 type="button"
                 aria-label="已登录 Muse.ai，查看空间权限"
                 onClick={() => switchTab("me")}
-                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-amber-300/25 bg-amber-300/10 px-3 text-xs font-semibold text-amber-200 transition active:scale-[0.97]"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-amber-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-amber-300" />
                 Muse.ai
@@ -2963,7 +2955,7 @@ export function HomePage({
                 aria-label="登录 Muse.ai"
                 disabled={museBusy}
                 onClick={startMuseLogin}
-                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-xs font-semibold text-white transition hover:bg-white/[0.1] active:scale-[0.97] disabled:opacity-60"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white transition active:scale-[0.97] disabled:opacity-60"
               >
                 <MuseCloudIcon size={14} />
                 {museBusy ? "打开中…" : "登录 Muse.ai"}
@@ -2976,7 +2968,7 @@ export function HomePage({
                 aria-label="更多设置：后端、API Key、三端下载、检查更新"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((open) => !open)}
-                className="grid h-10 w-10 place-items-center rounded-full border border-white/[0.08] bg-white/[0.05] text-white transition hover:bg-white/[0.1] active:scale-[0.97]"
+                className="glass grid h-11 w-11 place-items-center rounded-full text-white transition active:scale-[0.97]"
               >
                 <IconMore size={18} />
               </button>
@@ -3119,13 +3111,33 @@ export function HomePage({
             aria-modal="true"
             aria-label={`X 精选提示词：${xPrompt.title}`}
           >
-            <div className="relative aspect-[16/10] w-full shrink-0 overflow-hidden bg-[#0b0c10]">
-              <img
-                src={xPrompt.cover}
-                alt={xPrompt.coverAlt}
-                className="h-full w-full object-cover"
-              />
-              <span className="absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/50 to-transparent" />
+            <div
+              className={`relative w-full shrink-0 overflow-hidden bg-black ${
+                xPrompt.video ? "aspect-[3/4] max-h-[46dvh]" : "aspect-[16/10]"
+              }`}
+            >
+              {xPrompt.video ? (
+                <video
+                  key={xPrompt.id}
+                  src={xPrompt.video}
+                  poster={xPrompt.cover}
+                  controls
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  preload="metadata"
+                  aria-label={xPrompt.coverAlt}
+                  className="h-full w-full object-contain"
+                />
+              ) : (
+                <img
+                  src={xPrompt.cover}
+                  alt={xPrompt.coverAlt}
+                  className="h-full w-full object-cover"
+                />
+              )}
+              <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/50 to-transparent" />
               <button
                 type="button"
                 aria-label="关闭提示词预览"
@@ -3134,7 +3146,7 @@ export function HomePage({
               >
                 <IconX size={16} />
               </button>
-              <div className="absolute inset-x-0 bottom-0 p-4">
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4">
                 <span className="inline-block rounded-full bg-gradient-to-r from-cyan-300 to-violet-300 px-2.5 py-1 text-[10px] font-bold leading-none text-[#08101c]">
                   X 精选提示词 · Muse Video2
                 </span>
@@ -3157,7 +3169,7 @@ export function HomePage({
                 </p>
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-white/35">
-                提示词与预览图来自 {xPrompt.authorHandle} 的 X 帖子（
+                提示词与预览画面来自 {xPrompt.authorHandle} 的 X 帖子（
                 <a
                   href={xPrompt.sourceUrl}
                   target="_blank"
@@ -3509,7 +3521,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.0</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.8.1</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

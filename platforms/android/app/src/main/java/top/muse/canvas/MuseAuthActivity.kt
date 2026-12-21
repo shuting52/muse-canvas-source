@@ -255,26 +255,80 @@ class MuseAuthActivity : Activity() {
             val o = JSONObject(json)
             val actionsStatus = o.optInt("actionsStatus", 0)
             val meStatus = o.optInt("meStatus", 0)
-            val cookieStr = o.optString("cookies", "")
-            val storageCount = o.optJSONArray("storage")?.length() ?: 0
+            val meBody = o.optString("meBody", "")
+            // Real proof of a Muse space session: HTTP 2xx from the space's own
+            // actions endpoint with the page cookies.
             if (actionsStatus in 200..299) {
-                val profile = extractProfile(o.optString("meBody", ""))
-                finishSuccess(profile, spaceAccess = true)
+                finishSuccess(extractProfile(meBody), spaceAccess = true)
                 return
             }
-            if (meStatus == 200) {
-                val profile = extractProfile(o.optString("meBody", ""))
-                // Logged in; space access will be decided by the next probe.
-                finishSuccess(profile, spaceAccess = actionsStatus == 0)
-                return
-            }
-            if (actionsStatus == 403 && (looksLikeAuthCookieString(cookieStr) || storageCount > 0)) {
-                val profile = extractProfile(o.optString("meBody", ""))
-                finishSuccess(profile, spaceAccess = false)
+            // Otherwise require a verified user identity from /api/me. A 200
+            // with `{user:null}` (anonymous visitor) is NOT a login.
+            if (meStatus == 200 && hasVerifiedMuseUser(meBody)) {
+                finishSuccess(extractProfile(meBody), spaceAccess = false)
                 return
             }
         } catch (_: Exception) {
             // ignore malformed probe payload
+        }
+    }
+
+    /**
+     * True only when the JSON body describes a real signed-in Muse user:
+     * an object carrying a non-empty identity field (id / email / username /
+     * handle, or a nested user/profile/account object). `{user:null}`,
+     * error payloads and empty objects return false.
+     */
+    private fun hasVerifiedMuseUser(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return try {
+            val root = JSONObject(raw)
+            fun looksLikeUser(o: JSONObject): Boolean {
+                for (k in listOf("id", "user_id", "userId", "uid", "email", "username", "handle")) {
+                    val v = o.optString(k, "").trim()
+                    if (v.isNotEmpty() && v != "null" && v != "0" && v != "false") return true
+                }
+                if (o.optBoolean("authenticated", false) || o.optBoolean("loggedIn", false)) return true
+                // A display name alone only counts inside a nested user object.
+                for (k in listOf("name", "display_name", "displayName")) {
+                    val v = o.optString(k, "").trim()
+                    if (v.isNotEmpty() && v != "null") return true
+                }
+                return false
+            }
+            for (k in listOf("user", "profile", "account", "data", "me", "viewer", "currentUser")) {
+                val nested = root.optJSONObject(k)
+                if (nested != null && nested.length() > 0 && looksLikeUser(nested)) return true
+            }
+            // Root-level identity fields (but not error objects with only "name").
+            for (k in listOf("id", "user_id", "userId", "uid", "email", "username", "handle")) {
+                val v = root.optString(k, "").trim()
+                if (v.isNotEmpty() && v != "null" && v != "0" && v != "false") return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun probeMe(cookie: String): Pair<Int, String> {
+        return try {
+            val conn = URL("https://muse.ai/api/me").openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 10000
+            conn.readTimeout = 15000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Origin", "https://muse.ai")
+            conn.setRequestProperty("Referer", MUSE_ORIGIN)
+            conn.setRequestProperty("Cookie", cookie)
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+            conn.disconnect()
+            code to text
+        } catch (_: Exception) {
+            0 to ""
         }
     }
 
@@ -290,8 +344,6 @@ class MuseAuthActivity : Activity() {
                     CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
                 } catch (_: Exception) { "" }
                 if (cookie.isEmpty()) return@thread
-                val authCookie = looksLikeAuthCookieString(cookie)
-                if (!authCookie) return@thread
                 var code = 0
                 var body = ""
                 try {
@@ -316,12 +368,22 @@ class MuseAuthActivity : Activity() {
                 } catch (_: Exception) {
                     // network hiccup: try again on the next poll
                 }
+                var meBody = ""
+                var verifiedUser = false
+                if (code !in 200..299) {
+                    // Space actions didn't succeed. Only a verified /api/me
+                    // user counts as "logged in but no space access" — an
+                    // anonymous 403 stays NOT logged in.
+                    val me = probeMe(cookie)
+                    meBody = me.second
+                    verifiedUser = me.first == 200 && hasVerifiedMuseUser(meBody)
+                }
                 runOnUiThread {
                     if (finished.get()) return@runOnUiThread
                     if (code in 200..299) {
                         finishSuccess(extractProfile(body), spaceAccess = true)
-                    } else if (code == 403 && authCookie) {
-                        finishSuccess(JSONObject(), spaceAccess = false)
+                    } else if (verifiedUser) {
+                        finishSuccess(extractProfile(meBody), spaceAccess = false)
                     }
                 }
             } finally {

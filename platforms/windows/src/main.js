@@ -56,11 +56,13 @@ async function computeMuseAuthStatus() {
   }
   const saved = readMuseAuth();
   const authCookie = looksLikeAuthCookie(cookies);
-  const loggedIn = authCookie || (Boolean(saved.loggedIn) && cookies.length > 0);
+  // STRICT: only the verified flag written by museLoginSuccess() counts.
+  // Anonymous visitor cookies must never be reported as a login.
+  const loggedIn = Boolean(saved.loggedIn) && cookies.length > 0;
   return {
     loggedIn,
     hasSessionCookies: cookies.length > 0,
-    authCookie,
+    authCookie: authCookie && loggedIn,
     spaceAccess: Boolean(saved.spaceAccess) && loggedIn,
     profile: saved.profile && typeof saved.profile === "object" ? saved.profile : {},
     updatedAt: saved.updatedAt || 0,
@@ -178,6 +180,40 @@ function extractMuseProfile(raw) {
   return out;
 }
 
+// True only when the JSON body describes a real signed-in Muse user.
+// `{user:null}`, error payloads and empty objects return false.
+function hasVerifiedMuseUser(raw) {
+  if (!raw) return false;
+  try {
+    const root = JSON.parse(String(raw));
+    if (!root || typeof root !== "object") return false;
+    const hasId = (o) => {
+      if (!o || typeof o !== "object") return false;
+      for (const k of ["id", "user_id", "userId", "uid", "email", "username", "handle"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim() && v !== "null") return true;
+        if (typeof v === "number" && v > 0) return true;
+      }
+      if (o.authenticated === true || o.loggedIn === true) return true;
+      for (const k of ["name", "display_name", "displayName"]) {
+        if (typeof o[k] === "string" && o[k].trim() && o[k] !== "null") return true;
+      }
+      return false;
+    };
+    for (const k of ["user", "profile", "account", "data", "me", "viewer", "currentUser"]) {
+      if (root[k] && typeof root[k] === "object" && hasId(root[k])) return true;
+    }
+    for (const k of ["id", "user_id", "userId", "uid", "email", "username", "handle"]) {
+      const v = root[k];
+      if (typeof v === "string" && v.trim() && v !== "null") return true;
+      if (typeof v === "number" && v > 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function museLoginSuccess(profile, spaceAccess) {
   const prev = readMuseAuth();
   const merged = { ...(prev.profile || {}) };
@@ -211,16 +247,13 @@ async function checkMuseLoginWindow() {
     .fromPartition(MUSE_PARTITION)
     .cookies.get({ domain: "muse.ai" })
     .catch(() => []);
-  const authCookie = looksLikeAuthCookie(cookies);
   if (probe && probe.actionsStatus >= 200 && probe.actionsStatus < 300) {
     await museLoginSuccess(extractMuseProfile(probe.meBody), true);
     return;
   }
-  if (probe && probe.meStatus === 200) {
-    await museLoginSuccess(extractMuseProfile(probe.meBody), false);
-    return;
-  }
-  if (probe && probe.actionsStatus === 403 && authCookie) {
+  // Only a verified /api/me user counts as logged in without space access;
+  // anonymous 200/403 responses must not trigger "logged in".
+  if (probe && probe.meStatus === 200 && hasVerifiedMuseUser(probe.meBody)) {
     await museLoginSuccess(extractMuseProfile(probe.meBody), false);
   }
 }

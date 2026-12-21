@@ -20,7 +20,6 @@ type ComponentType,
 } from "react";
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
-import { GlassScene, preloadGlassEngine } from "@moerat/liquid-glass/react";
 import {
 consumeReopenTarget,
 hardReopenCanvas,
@@ -47,14 +46,6 @@ function importCanvasWorkspace(
 }
 
 const CanvasWorkspace = lazy(importCanvasWorkspace);
-
-// Warm the Liquid Glass WebGL2 worker as soon as the shell loads so the first
-// glass surface (home tab bar / segmented controls) appears without delay.
-try {
-  preloadGlassEngine();
-} catch {
-  /* engine warm-up is best-effort */
-}
 
 let canvasChunkPrefetched = false;
 function prefetchCanvasChunk(): void {
@@ -259,15 +250,20 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [screen.kind]);
 
+  // Plain full-viewport shell: v0.8.1 dropped @moerat/liquid-glass's WebGL2
+  // <GlassScene> (its worker loop flickered in Android WebView and made the
+  // mobile canvas bottom controls vanish). All glass surfaces now use the
+  // pure CSS materials in theme.css / liquidGlass.tsx. `overflow-hidden` +
+  // `100dvh` keep the layout stable so the page never bounces or flashes.
   if (screen.kind === "home") {
     return (
-      <GlassScene className="h-dvh w-full" appearance="dark" adaptive specular>
+      <div className="relative h-dvh w-full overflow-hidden">
         <HomePage onOpenCanvas={openCanvas} />
-      </GlassScene>
+      </div>
     );
   }
   return (
-    <GlassScene className="h-dvh w-full" appearance="dark" adaptive specular>
+    <div className="relative h-dvh w-full overflow-hidden">
       <Suspense
         fallback={
           <CanvasChunkFallback onBackHome={() => void backHome()} />
@@ -282,6 +278,6 @@ export function App() {
           onRegisterFlush={registerFlush}
         />
       </Suspense>
-    </GlassScene>
+    </div>
   );
 }

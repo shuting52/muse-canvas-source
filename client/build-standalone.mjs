@@ -99,8 +99,12 @@ try {
   /* no index.html output: nothing to clean */
 }
 
-// Bun emits imported-image URLs inside the JS bundle as `./<name>-<hash>.jpg`
-// while the files themselves are written under `assets/` (naming.asset).
+// Bun emits imported-asset URLs (images `.jpg/.png/.svg/.webp` and videos
+// like `.mp4`, plus any emitted CSS) inside the JS bundle as
+// `./<name>-<hash>.<ext>` while the files themselves are written under
+// `assets/` (naming.asset). Every emitted file under assets/ is collected
+// below — images, video (.mp4) and stylesheets alike — so all of them get
+// rewritten to `./assets/<file>`.
 // Relative to index.html, `./aerial-xxxx.jpg` resolved to
 // `file:///android_asset/web/aerial-xxxx.jpg` (and `/aerial-xxxx.jpg` on
 // the web) — 404, so every skill/plaza preview showed a broken image.

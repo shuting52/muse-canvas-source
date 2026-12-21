@@ -26,7 +26,9 @@ export const MUSE_SPACE_SLUG = "libtvshi-wu-xian-hua-bu";
 export const MUSE_SPACE_URL = `${MUSE_ORIGIN}/s/${MUSE_SPACE_SLUG}`;
 export const MUSE_ACTION_ENDPOINT = `${MUSE_SPACE_URL}/actions`;
 
-const AUTH_CACHE_KEY = "muse-canvas-muse-auth-v1";
+// v2 (v0.8.1): v1 caches could contain the old false-positive
+// "loggedIn: true" from anonymous cookies — start clean.
+const AUTH_CACHE_KEY = "muse-canvas-muse-auth-v2";
 const CHANGE_EVENT = "muse-auth-changed";
 
 export type MuseProfile = {
@@ -383,6 +385,7 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
       const bridge = hasNativeMuseBridge();
       if (bridge) {
         const native = await readNativeAuth(bridge);
+        // No cookies at all and no verified login → definitely signed out.
         if (!native || (!native.hasSessionCookies && !native.loggedIn)) {
           next = {
             loggedIn: false,
@@ -396,9 +399,15 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
         } else {
           const probe = await probeMuseSpace();
           const parsed = parseJsonSafe(probe.body);
-          const looksLikeCanvases =
-            parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).canvases);
-          if (probe.ok && (looksLikeCanvases || parsed !== null)) {
+          const parsedObj =
+            parsed && typeof parsed === "object" && !Array.isArray(parsed)
+              ? (parsed as Record<string, unknown>)
+              : null;
+          const looksLikeCanvases = Boolean(parsedObj && Array.isArray(parsedObj.canvases));
+          // STRICT: spaceAccess requires a real HTTP 2xx JSON answer from the
+          // space's own actions endpoint. Anonymous visitors can get 403 (or
+          // an HTML/error 200) — that must never be reported as logged in.
+          if (probe.ok && parsedObj !== null && (looksLikeCanvases || Object.keys(parsedObj).length > 0)) {
             next = {
               loggedIn: true,
               spaceAccess: true,
@@ -418,21 +427,30 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
               note: "Muse.ai 登录已失效，请重新登录",
             };
           } else if (probe.status === 403) {
+            // 403 without a verified native login = still not signed in.
+            // Only a session that MuseAuthActivity actually verified (saved
+            // PREF_MUSE_LOGGED_IN) can be "logged in, no space access".
+            const verified = native.loggedIn && native.hasSessionCookies;
             next = {
-              loggedIn: native.loggedIn || native.authCookie || native.hasSessionCookies,
+              loggedIn: verified,
               spaceAccess: false,
               spaceChecked: true,
-              profile: native.profile,
+              profile: verified ? native.profile : {},
               source: bridge,
               checkedAt: Date.now(),
-              note: "已登录 Muse.ai，但当前账号无法访问空间「Muse无限画布」",
+              note: verified
+                ? "已登录 Muse.ai，但当前账号无法访问空间「Muse无限画布」"
+                : "还没有登录 Muse.ai",
             };
           } else {
+            // Network error / unexpected status: only trust a previously
+            // verified native login, never cookie heuristics.
+            const verified = native.loggedIn && native.hasSessionCookies;
             next = {
-              loggedIn: native.loggedIn || native.authCookie,
+              loggedIn: verified,
               spaceAccess: false,
               spaceChecked: probe.status > 0,
-              profile: native.profile,
+              profile: verified ? native.profile : {},
               source: bridge,
               checkedAt: Date.now(),
               note:
@@ -451,7 +469,12 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
         const probe = await probeMuseSpace().catch(
           (): BaseFetchResult => ({ ok: false, status: 0, body: "", error: "CORS" }),
         );
-        if (probe.ok) {
+        const webParsed = parseJsonSafe(probe.body);
+        const webObj =
+          webParsed && typeof webParsed === "object" && !Array.isArray(webParsed)
+            ? (webParsed as Record<string, unknown>)
+            : null;
+        if (probe.ok && webObj !== null && Object.keys(webObj).length > 0) {
           next = {
             loggedIn: true,
             spaceAccess: true,

@@ -1,6 +1,7 @@
 // X 精选提示词：@Allin1828 的 Muse Video2「古镇夜市手势舞」完整提示词
 // （原文照录，仅收录提示词本身；预览图为对应帖子 2135043114683248998 的缩略图）。
 import allin1828Cover from "./assets/allin1828-gesture-dance.jpg";
+import allin1828Video from "./assets/allin1828-gesture-dance.mp4";
 
 export type XFeaturedPrompt = {
   id: string;
@@ -13,6 +14,8 @@ export type XFeaturedPrompt = {
   spec: string;
   cover: string;
   coverAlt: string;
+  /** Optional short MP4 preview (rendered in the detail modal, plays on tap). */
+  video?: string;
   prompt: string;
   category: string;
 };
@@ -31,6 +34,7 @@ export const X_FEATURED_PROMPTS: XFeaturedPrompt[] = [
     spec: "9:16 · 10秒 · @Allin1828",
     cover: allin1828Cover,
     coverAlt: "@Allin1828 的 Muse Video2 示例：古镇夜市里的酒红连衣裙手势舞",
+    video: allin1828Video,
     prompt: ALLIN1828_PROMPT,
     category: "精选提示词",
   },

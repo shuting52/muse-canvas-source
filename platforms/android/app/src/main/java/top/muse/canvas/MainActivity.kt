@@ -63,6 +63,16 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
 
+    // WebView methods may ONLY be called on the UI thread. @JavascriptInterface
+    // methods run on the background "JavaBridge" thread, and touching
+    // webView.settings there throws:
+    //   java.lang.Throwable: A WebView method was called on thread 'JavaBridge'.
+    // Cache the User-Agent on the main thread in onCreate and read this field
+    // from the bridge instead.
+    @Volatile private var cachedUserAgent: String =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
     private fun entryUrl(): String {
@@ -105,9 +115,10 @@ class MainActivity : Activity() {
             // fetch() requests across origins.
             allowFileAccessFromFileURLs = true
             allowUniversalAccessFromFileURLs = true
-            userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
-                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            userAgentString = cachedUserAgent
         }
+        // Main thread: snapshot the real WebView User-Agent for the JS bridge.
+        cachedUserAgent = webView.settings.userAgentString
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -309,7 +320,7 @@ class MainActivity : Activity() {
                         h.keys().forEach { key -> conn.setRequestProperty(key, h.optString(key)) }
                     }
                     if (headers == null || !headers.has("User-Agent")) {
-                        conn.setRequestProperty("User-Agent", webView.settings.userAgentString)
+                        conn.setRequestProperty("User-Agent", cachedUserAgent)
                     }
                     if (headers == null || !headers.has("Origin")) conn.setRequestProperty("Origin", "https://muse.ai")
                     if (headers == null || !headers.has("Referer")) conn.setRequestProperty("Referer", "https://muse.ai/")
@@ -403,15 +414,20 @@ class MainActivity : Activity() {
             val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
             val cookie = try { CookieManager.getInstance().getCookie("https://muse.ai") ?: "" } catch (_: Exception) { "" }
             val names = cookie.split(";").map { it.trim().substringBefore("=") }.filter { it.isNotEmpty() }
-            val authCookie = names.any { looksLikeAuthCookieName(it) }
+            val authCookieHint = names.any { looksLikeAuthCookieName(it) }
             val savedLoggedIn = prefs.getBoolean(PREF_MUSE_LOGGED_IN, false)
             val savedSpace = prefs.getBoolean(PREF_MUSE_SPACE_ACCESS, false)
             val profile = try { JSONObject(prefs.getString(PREF_MUSE_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
-            val loggedIn = authCookie || (savedLoggedIn && cookie.isNotEmpty())
+            // STRICT: PREF_MUSE_LOGGED_IN is only written by MuseAuthActivity
+            // after a verified Muse identity (HTTP 2xx space action or a real
+            // user object from /api/me). Anonymous visitor cookies must NEVER
+            // count as "logged in" — the old cookie-name heuristic caused the
+            // false "已登录 Muse.ai · 暂无空间权限" state before anyone signed in.
+            val loggedIn = savedLoggedIn && cookie.isNotEmpty()
             JSONObject()
                 .put("loggedIn", loggedIn)
                 .put("hasSessionCookies", cookie.isNotEmpty())
-                .put("authCookie", authCookie)
+                .put("authCookie", authCookieHint && loggedIn)
                 .put("spaceAccess", savedSpace && loggedIn)
                 .put("profile", profile)
                 .put("updatedAt", prefs.getLong(PREF_MUSE_CHECKED_AT, 0L))

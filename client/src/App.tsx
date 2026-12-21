@@ -28,7 +28,7 @@ import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError } from "./standalone/backend";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
-import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "@moerat/liquid-glass/react";
+import { GlassSegmented, GlassSegmentedItem } from "./liquidGlass";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
@@ -157,8 +157,6 @@ IconVolumeMute,
 IconWand,
 IconWorkflow,
 IconX,
-IconHome,
-IconCanvasTab
 } from "./icons";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -13755,49 +13753,67 @@ export function CanvasWorkspace({
               </div>
             )}
 
-            {/* Bottom floating Liquid Glass Tab Bar: 画布 · 添加 · 工具 · 主页 */}
+            {/* Mobile floating Liquid Glass controls (pure CSS, restored in v0.8.1):
+                bottom-left `+` (node/template sheet) + bottom-right [撤销 | 重做 | ···]
+                capsule. Positioned fixed above the safe-area inset so they are
+                ALWAYS visible and clickable on Android WebView. */}
             {!timelineOpen && (
-              <div className="pointer-events-none absolute inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] z-40 flex justify-center px-3">
-                <div className="app-tabbar pointer-events-auto">
-                  <GlassTabBar
-                    value={mobilePlusOpen ? "add" : mobileMoreOpen ? "tools" : "canvas"}
-                    onValueChange={(v) => {
-                      if (v === "canvas") {
-                        setMobilePlusOpen(false);
-                        setMobileMoreOpen(false);
-                        setProjectMenu(false);
-                        return;
-                      }
-                      if (v === "add") {
-                        setMobileMoreOpen(false);
-                        setProjectMenu(false);
-                        setRailPanel(null);
-                        setMobilePlusOpen(true);
-                        return;
-                      }
-                      if (v === "tools") {
-                        setMobilePlusOpen(false);
-                        setProjectMenu(false);
-                        setRailPanel(null);
-                        setMobileMoreOpen(true);
-                        return;
-                      }
-                      if (v === "home") {
-                        setMobilePlusOpen(false);
-                        setMobileMoreOpen(false);
-                        setProjectMenu(false);
-                        window.setTimeout(() => void handleBackHome(), 120);
-                      }
-                    }}
-                    aria-label="画布控制栏"
+              <>
+                <button
+                  type="button"
+                  aria-label="添加节点和快捷工具"
+                  title="添加节点 / 快捷工具"
+                  aria-expanded={mobilePlusOpen}
+                  onClick={() => {
+                    setMobilePlusOpen((cur) => !cur);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    setRailPanel(null);
+                  }}
+                  className="glass-circle pointer-events-auto fixed bottom-[calc(env(safe-area-inset-bottom,0px)+20px)] left-4 z-40 grid h-12 w-12 place-items-center rounded-full text-white"
+                >
+                  {mobilePlusOpen ? <IconX size={22} /> : <IconPlus size={24} />}
+                </button>
+
+                <div className="glass pointer-events-auto fixed bottom-[calc(env(safe-area-inset-bottom,0px)+20px)] right-4 z-40 flex items-center gap-0.5 rounded-full p-1">
+                  <button
+                    type="button"
+                    aria-label="撤销"
+                    title="撤销"
+                    disabled={undoCount === 0}
+                    onClick={undo}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
                   >
-                    <GlassTab value="canvas" icon={<IconCanvasTab size={26} />} label="画布" />
-                    <GlassTab value="add" icon={<IconPlus size={26} />} label="添加" />
-                    <GlassTab value="tools" icon={<IconSliders size={26} />} label="工具" />
-                    <GlassTab value="home" icon={<IconHome size={26} />} label="主页" />
-                  </GlassTabBar>
+                    <IconUndo size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="重做"
+                    title="重做"
+                    disabled={redoCount === 0}
+                    onClick={redo}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
+                  >
+                    <IconRedo size={18} />
+                  </button>
+                  <span className="mx-0.5 h-5 w-px bg-white/15" />
+                  <button
+                    type="button"
+                    aria-label="更多画布功能"
+                    aria-expanded={mobileMoreOpen}
+                    title="缩放/适应 · 导演台/剪辑台 · 待发布 · 更多工具"
+                    onClick={() => {
+                      setMobileMoreOpen((cur) => !cur);
+                      setMobilePlusOpen(false);
+                      setProjectMenu(false);
+                      setRailPanel(null);
+                    }}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10"
+                  >
+                    <IconMore size={20} />
+                  </button>
                 </div>
-              </div>
+              </>
             )}
 
             {/* ··· sheet: zoom/fit, director/editor desk, publish, more tools */}
