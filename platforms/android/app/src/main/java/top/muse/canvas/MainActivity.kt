@@ -1,4 +1,4 @@
-// Muse无限画布 · 安卓版（v0.5.2 起双路并存）
+// Muse无限画布 · 安卓版（v0.5.3 一键整理自动编组锁定）
 //
 // 打开即进原生创作台：创作台首页 / Skill 中心（218 个内置技能）/
 // 无限画布节点 / Agent 全自动建节点生成，全部跑在 App 本地。
@@ -84,12 +84,17 @@ data class CNode(
     var error: String = "",
     var x: Float = 0f,
     var y: Float = 0f,
+    var groupId: String = "",
+    var groupName: String = "",
+    var groupLocked: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id); put("type", type); put("title", title)
         put("prompt", prompt); put("content", content); put("media", media)
         put("refPath", refPath); put("status", status); put("error", error)
         put("x", x.toDouble()); put("y", y.toDouble())
+        put("groupId", groupId); put("groupName", groupName)
+        put("groupLocked", groupLocked)
     }
     companion object {
         fun fromJson(o: JSONObject): CNode = CNode(
@@ -104,6 +109,9 @@ data class CNode(
             error = o.optString("error"),
             x = o.optDouble("x", 0.0).toFloat(),
             y = o.optDouble("y", 0.0).toFloat(),
+            groupId = o.optString("groupId"),
+            groupName = o.optString("groupName"),
+            groupLocked = o.optBoolean("groupLocked", false),
         )
     }
 }
@@ -846,10 +854,10 @@ class MainActivity : Activity() {
         val bar = hbox().apply { setPadding(dp(14), dp(10), dp(10), dp(6)) }
         val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleCol.addView(tv(doc.title, 17f, cText, bold = true))
-        titleCol.addView(tv("拖节点移动 · 双指缩放 · 点节点编辑生成", 11f, cDim))
+        titleCol.addView(tv("一键整理自动编组锁定防误触 · 点节点打开详情", 11f, cDim))
         bar.addView(titleCol, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         bar.addView(btn("一键整理", cSurface2) {
-            tidyCanvas(doc); canvasViewRef?.invalidate(); toast("已整理排版")
+            tidyCanvas(doc); canvasViewRef?.invalidate(); toast("已一键整理并自动编组锁定，点节点看详情，防误触")
         })
         root.addView(bar)
 
@@ -932,6 +940,21 @@ class MainActivity : Activity() {
                 canvasView.invalidate(); renderPanel()
             })
             panel.addView(head)
+            if (node.groupName.isNotEmpty()) {
+                val grow = hbox()
+                grow.addView(tv("所属编组：${node.groupName}" +
+                    if (node.groupLocked) "（已锁定，防误触）" else "（未锁定）",
+                    12f, cAmber), lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                grow.addView(btn(if (node.groupLocked) "解锁组" else "锁定组", cSurface2) {
+                    val target = !node.groupLocked
+                    doc.nodes.filter { it.groupId == node.groupId && node.groupId.isNotEmpty() }
+                        .forEach { it.groupLocked = target }
+                    saveStore(); canvasView.invalidate(); renderPanel()
+                    toast(if (target) "编组已锁定" else "编组已解锁，可拖动")
+                })
+                panel.addView(grow)
+                panel.addView(gap(6))
+            }
             val titleEdit = input("节点标题").apply { setText(node.title) }
             panel.addView(titleEdit, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1007,6 +1030,7 @@ class MainActivity : Activity() {
                 row2.addView(View(this), lp(dp(8), 1))
             }
             row2.addView(btn("删除节点", Color.parseColor("#3A1620"), cRose) {
+                if (node.groupLocked) { toast("编组已锁定防误触，先点上方「解锁组」"); return@btn }
                 doc.nodes.remove(node)
                 doc.edges.removeAll { it.from == node.id || it.to == node.id }
                 doc.updatedAt = System.currentTimeMillis()
@@ -1038,10 +1062,28 @@ class MainActivity : Activity() {
     }
 
     private fun tidyCanvas(doc: CanvasDoc) {
-        val cols = 3
-        doc.nodes.forEachIndexed { i, node ->
-            node.x = (i % cols) * 300f
-            node.y = (i / cols) * 220f
+        // 与空间画布一致：一键整理按工位分区、自动编组并立即锁定防误触。
+        val zones = listOf(
+            "script" to "剧本区", "text" to "剧本区",
+            "image" to "资产/图片区", "video" to "视频区", "audio" to "音频区",
+        )
+        val zoneOrder = listOf("剧本区", "资产/图片区", "视频区", "音频区")
+        val grouped = doc.nodes.groupBy { n ->
+            zones.firstOrNull { it.first == n.type }?.second ?: "剧本区"
+        }
+        var zoneX = 0f
+        for (zone in zoneOrder) {
+            val nodes = grouped[zone].orEmpty()
+            if (nodes.isEmpty()) continue
+            val gid = "g-" + zone.hashCode().toUInt().toString(16)
+            nodes.forEachIndexed { i, node ->
+                node.x = zoneX + (i % 2) * 290f
+                node.y = 70f + (i / 2) * 210f
+                node.groupId = gid
+                node.groupName = zone
+                node.groupLocked = true
+            }
+            zoneX += 640f
         }
         doc.updatedAt = System.currentTimeMillis()
         saveStore()
@@ -1159,6 +1201,29 @@ class MainActivity : Activity() {
             canvas.save()
             canvas.translate(offsetX, offsetY)
             canvas.scale(scale, scale)
+
+            // 编组底框（锁定防误触）
+            val groupPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#141D33"); style = Paint.Style.FILL
+            }
+            val groupBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cAmber; style = Paint.Style.STROKE; strokeWidth = 2.5f; alpha = 170
+            }
+            val groupTitle = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cAmber; textSize = 26f; typeface = Typeface.DEFAULT_BOLD
+            }
+            for ((gid, members) in doc.nodes.filter { it.groupId.isNotEmpty() }.groupBy { it.groupId }) {
+                val minX = members.minOf { it.x } - 24f
+                val minY = members.minOf { it.y } - 58f
+                val maxX = members.maxOf { it.x } + nodeW + 24f
+                val maxY = members.maxOf { it.y } + nodeH + 24f
+                val gr = RectF(minX, minY, maxX, maxY)
+                canvas.drawRoundRect(gr, 26f, 26f, groupPaint)
+                canvas.drawRoundRect(gr, 26f, 26f, groupBorder)
+                val lock = if (members.any { it.groupLocked }) "🔒" else "🔓"
+                canvas.drawText("$lock ${members.first().groupName} · ${members.size}个节点",
+                    minX + 20f, minY + 38f, groupTitle)
+            }
 
             val byId = doc.nodes.associateBy { it.id }
             for (edge in doc.edges) {
@@ -1321,7 +1386,7 @@ class MainActivity : Activity() {
                     }
                     if (moved && !scaling) {
                         val node = dragNode
-                        if (node != null) {
+                        if (node != null && !node.groupLocked) {
                             node.x += dx / scale
                             node.y += dy / scale
                         } else {

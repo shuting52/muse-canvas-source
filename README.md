@@ -14,8 +14,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.2/muse-canvas.apk) | v0.5.2 | 打开直进原生创作台（创作台/Skill中心218/画布节点/Agent，厂商APIKey+卡密生成）；醒目入口「登录 Muse 打开原画布」登录后遮罩自动直达原空间「Muse无限画布」，不停聊天页。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.2/MuseCanvasWindows.exe) | v0.8.2 | 便携版免安装：登录 Muse 后遮罩自动进入原空间「Muse无限画布」（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.3/muse-canvas.apk) | v0.5.3 | 打开直进原生创作台（创作台/Skill中心218/画布节点/Agent，厂商APIKey+卡密生成）；醒目入口「登录 Muse 打开原画布」登录后遮罩自动直达原空间「Muse无限画布」，不停聊天页。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.3/MuseCanvasWindows.exe) | v0.8.3 | 便携版免安装：登录 Muse 后遮罩自动进入原空间「Muse无限画布」（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
@@ -150,3 +150,10 @@
 
 数据库与用户数据、生成的媒体原文件、账号信息、任何密钥/token/密码/卡密、公开版画布代码（未完成功能不进仓库）。
 
+
+
+## 三端同步预览（一键整理自动编组锁定）
+
+![三端预览图](docs/preview/three-ends-grouping.jpg)
+
+网页空间、安卓 v0.5.3、Windows v0.8.3 同步：一键整理后自动编组、编组锁定防误触、点节点打开详情。安卓原生画布已实现编组锁定，登录原画布与空间一模一样；Windows 登录后进入原空间，功能与空间一模一样。

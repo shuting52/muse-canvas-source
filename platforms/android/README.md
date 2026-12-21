@@ -1,6 +1,8 @@
-# Muse无限画布 · 安卓版 v0.5.2（原生创作台 + 登录直开原画布）
+# Muse无限画布 · 安卓版 v0.5.3（原生创作台 + 登录直开原画布）
 
-**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.2/muse-canvas.apk
+**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.3/muse-canvas.apk
+
+![安卓预览图](docs/preview-android.jpg)
 
 **双路并存，打开直接进原生创作台**：创作台首页、Skill 中心
 （218 个内置技能）、无限画布节点、Agent 全自动，全部跑在 App
@@ -15,7 +17,7 @@ App 内打开 muse.ai 登录，登录成功后遮罩盖住聊天页、自动直�
 - 创作台：一句话/语音下单、精选 Skill、我的画布
 - Skill 中心：218 个技能搜索/分类/详情/一键运行
 - 无限画布：文本/图片/视频/音频/剧本节点，拖动、双指缩放、
-  连线、参考图、一键整理、节点内直接生成、视频/音频播放
+  连线、参考图、一键整理自动编组锁定防误触（点节点打开详情、详情可解锁组）、节点内直接生成、视频/音频播放
 - Agent 全自动：一句话规划 → 建节点连线 → 逐个真生成
 - 生成通道（二选一或都填）：
   - 各大厂商 API Key：OpenAI / Claude / Gemini / DeepSeek /
