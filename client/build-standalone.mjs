@@ -58,6 +58,10 @@ const result = await Bun.build({
   publicPath: "./",
   define: {
     "process.env.NODE_ENV": JSON.stringify("production"),
+    // Marks the standalone bundle (no Muse space host behind ./actions), so
+    // the client can fall back to its localStorage canvas store when no
+    // backend URL is configured. See client/src/standalone/backend.ts.
+    __MUSE_STANDALONE__: "true",
   },
   naming: {
     entry: "[dir]/[name].[ext]",

@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import {
   getStoredApiBase,
   getStoredApiToken,
+  isLocalStandaloneMode,
   resolveActionEndpoint,
   setStoredApiBase,
   setStoredApiToken,
@@ -18,6 +19,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
   const [token, setToken] = useState(() => getStoredApiToken());
   const [saved, setSaved] = useState(false);
   const endpoint = resolveActionEndpoint(base.trim());
+  const localMode = isLocalStandaloneMode();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -63,6 +65,11 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
               。留空默认 ./actions（Muse 空间内直接可用）；独立版 / 桌面版 /
               安卓版填你的 action 网关或流量池后端地址。
             </p>
+            {localMode && (
+              <p className="mt-2 rounded-xl bg-amber-300/10 px-3 py-2 text-xs leading-relaxed text-amber-200 ring-1 ring-amber-300/20">
+                当前是离线本地模式：还没填后端地址，新建和编辑的画布会保存在本机（新建、打开、重命名、删除、导入导出都可用）；填好地址保存后，下一次请求立即切回后端，AI 生成 / Agent 也能用了。
+              </p>
+            )}
           </div>
           <button
             type="button"

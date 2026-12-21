@@ -61,6 +61,7 @@ export function VoiceInputButton({
   autoSend = false,
   showToast,
   label = "语音输入",
+  tone = "glass",
 }: {
   value: string;
   onChange: (text: string) => void;
@@ -69,6 +70,8 @@ export function VoiceInputButton({
   autoSend?: boolean;
   showToast: (msg: string) => void;
   label?: string;
+  // "glass" sits on the dark canvas; "paper" sits on the light home composer.
+  tone?: "glass" | "paper";
 }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [seconds, setSeconds] = useState(0);
@@ -318,6 +321,7 @@ export function VoiceInputButton({
   };
 
   const active = phase === "listening" || phase === "recording";
+  const paper = tone === "paper";
   const ariaLabel =
     phase === "listening"
       ? `停止语音输入（正在听，已 ${seconds} 秒）`
@@ -339,14 +343,22 @@ export function VoiceInputButton({
           active
             ? "voice-listening bg-rose-500 text-white"
             : phase === "transcribing"
-              ? "bg-cyan-400/20 text-cyan-200"
-              : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+              ? paper
+                ? "bg-orange-100 text-[#b44d08]"
+                : "bg-cyan-400/20 text-cyan-200"
+              : paper
+                ? "text-[#8a7a63] hover:bg-black/[0.05] hover:text-[#2b2118]"
+                : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
         }`}
       >
         {phase === "transcribing" ? (
           <span
             aria-hidden="true"
-            className="h-4.5 w-4.5 animate-spin rounded-full border-2 border-cyan-200/30 border-t-cyan-200"
+            className={`animate-spin rounded-full border-2 ${
+              paper
+                ? "border-orange-200 border-t-[#e86a17]"
+                : "border-cyan-200/30 border-t-cyan-200"
+            }`}
             style={{ width: 18, height: 18 }}
           />
         ) : active ? (
@@ -356,12 +368,15 @@ export function VoiceInputButton({
         )}
       </button>
       {active && (
-        <span className="flex items-center gap-1.5 text-xs font-medium text-rose-200" role="status">
+        <span
+          className={`flex items-center gap-1.5 text-xs font-medium ${paper ? "text-rose-600" : "text-rose-200"}`}
+          role="status"
+        >
           <span aria-hidden="true" className="flex h-4 items-center gap-[3px]">
             {[0, 1, 2, 3].map((i) => (
               <span
                 key={i}
-                className="voice-bar w-[3px] rounded-full bg-rose-300"
+                className={`voice-bar w-[3px] rounded-full ${paper ? "bg-rose-500" : "bg-rose-300"}`}
                 style={{ height: 14, animationDelay: `${i * 0.13}s` }}
               />
             ))}
@@ -370,7 +385,10 @@ export function VoiceInputButton({
         </span>
       )}
       {phase === "transcribing" && (
-        <span className="text-xs font-medium text-cyan-200" role="status">
+        <span
+          className={`text-xs font-medium ${paper ? "text-[#b44d08]" : "text-cyan-200"}`}
+          role="status"
+        >
           转写中…
         </span>
       )}

@@ -9,6 +9,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actionFields } from "./standalone/fields";
 import { fileToBase64 } from "./standalone/client";
+import { isLocalStandaloneMode, localOfflineMessage } from "./standalone/backend";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { BackendSettings } from "./backendSettings";
@@ -618,7 +619,7 @@ function TypewriterSlogan() {
   return (
     <p
       aria-label={SLOGAN}
-      className="mt-8 flex h-9 items-center justify-center text-center text-[clamp(12px,3.9vw,26px)] font-bold leading-none tracking-wide text-[#2b2118] sm:mt-10 sm:h-11"
+      className="mt-4 flex h-9 items-center justify-center text-center text-[clamp(12px,3.9vw,26px)] font-bold leading-none tracking-wide text-[#2b2118] sm:mt-10 sm:h-11"
     >
       <span aria-hidden="true" className="relative inline-block whitespace-nowrap">
         <span className="invisible">
@@ -655,6 +656,7 @@ export function HomePage({
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [backendOpen, setBackendOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
@@ -763,17 +765,18 @@ export function HomePage({
       );
       if (e.key === "Escape") {
         setMenu(null);
+        setMobileMenuOpen(false);
         return;
       }
       if (editing) return;
-      if (e.key === "/") {
+      if (e.key === "/" && !mobileMenuOpen) {
         e.preventDefault();
         searchRef.current?.focus();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [mobileMenuOpen]);
 
   useEffect(() => {
     if (renamingId) {
@@ -1190,6 +1193,12 @@ export function HomePage({
       promptRef.current?.focus();
       return;
     }
+    // 离线本地模式（独立版未配置后端地址）：AI 自动建画布需要后端，
+    // 不白建一张空画布，直接给出能照着操作的提示。
+    if (isLocalStandaloneMode()) {
+      setComposerError(localOfflineMessage("AI 自动建画布 / 全自动生成"));
+      return;
+    }
     setSending(true);
     setComposerError("");
     try {
@@ -1506,9 +1515,9 @@ export function HomePage({
       }}
     >
       <div className="mx-auto w-full max-w-[1240px] px-4 pb-16 pt-safe-offset-4 sm:px-6">
-        {/* 顶栏：待发布 / 新建画布保留在手边 */}
-        <header className="flex flex-wrap items-center gap-2">
-          <span className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-white/80 py-1.5 pl-2 pr-3.5 text-sm font-semibold shadow-sm ring-1 ring-black/[0.04]">
+        {/* 顶栏：手机一屏一行（品牌 + 待发布 + 新建 + 更多），三端下载 / API Key / 后端收进「更多」 */}
+        <header className="flex items-center gap-2">
+          <span className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-white/80 p-1.5 text-sm font-semibold shadow-sm ring-1 ring-black/[0.04] sm:py-1.5 sm:pl-2 sm:pr-3.5">
             <span className="grid h-7 w-7 place-items-center rounded-full bg-[#e86a17] text-white">
               <IconSparkles size={15} />
             </span>
@@ -1523,31 +1532,33 @@ export function HomePage({
               : ""}
           </span>
           <span className="flex-1 sm:hidden" />
-          <button
-            type="button"
-            aria-label="打开三端下载：安卓、Windows 安装包与网页端说明"
-            onClick={() => setDownloadsOpen(true)}
-            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#e86a17] px-2.5 py-2 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] sm:px-4 sm:text-sm"
-          >
-            <IconDownload size={15} />
-            三端下载
-          </button>
-          <button
-            type="button"
-            aria-label="打开 API Key 设置中心"
-            onClick={() => setApiKeysOpen(true)}
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
-          >
-            API Key
-          </button>
-          <button
-            type="button"
-            aria-label="打开后端 / 流量池地址设置"
-            onClick={() => setBackendOpen(true)}
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
-          >
-            后端
-          </button>
+          <div className="hidden items-center gap-2 sm:flex">
+            <button
+              type="button"
+              aria-label="打开三端下载：安卓、Windows 安装包与网页端说明"
+              onClick={() => setDownloadsOpen(true)}
+              className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#e86a17] px-4 py-2 text-sm font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98]"
+            >
+              <IconDownload size={15} />
+              三端下载
+            </button>
+            <button
+              type="button"
+              aria-label="打开 API Key 设置中心"
+              onClick={() => setApiKeysOpen(true)}
+              className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98]"
+            >
+              API Key
+            </button>
+            <button
+              type="button"
+              aria-label="打开后端 / 流量池地址设置"
+              onClick={() => setBackendOpen(true)}
+              className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98]"
+            >
+              后端
+            </button>
+          </div>
           <button
             type="button"
             aria-label={`打开待发布中心（共 ${publishPendingTotal} 条待发）`}
@@ -1558,11 +1569,11 @@ export function HomePage({
                 canvases.find((c) => c.publishPendingCount > 0) ?? canvases[0];
               if (target) openMine(target, { openPublish: true });
             }}
-            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[13px] font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm"
+            className="flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] disabled:opacity-50 sm:gap-2 sm:px-4 sm:text-sm"
           >
             <span className="max-sm:hidden"><IconFilm size={16} /></span>
             待发布
-            <span className="rounded-full bg-rose-500 px-2 py-0.5 text-xs font-bold leading-none text-white">
+            <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[11px] font-bold leading-none text-white sm:px-2 sm:text-xs">
               {publishPendingTotal}
             </span>
           </button>
@@ -1571,29 +1582,106 @@ export function HomePage({
             aria-label="新建空白画布"
             disabled={creating}
             onClick={() => void createBlank()}
-            className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-[#2b2118] px-3 py-2 text-[13px] font-semibold text-white shadow-sm transition hover:brightness-125 active:scale-[0.98] disabled:opacity-60 sm:gap-2 sm:px-4 sm:text-sm"
+            className="flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-[#2b2118] px-3 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-125 active:scale-[0.98] disabled:opacity-60 sm:gap-2 sm:px-4 sm:text-sm"
           >
-            <IconPlus size={16} />
+            <IconPlus size={15} />
             {creating ? "正在新建…" : (<><span className="sm:hidden">新建</span><span className="max-sm:hidden">新建画布</span></>)}
           </button>
+          <div className="relative shrink-0 sm:hidden">
+            <button
+              type="button"
+              aria-label="更多设置：三端下载、API Key、后端"
+              aria-expanded={mobileMenuOpen}
+              onClick={() => setMobileMenuOpen((open) => !open)}
+              className="grid h-10 w-10 place-items-center rounded-full bg-white text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98]"
+            >
+              <span className="text-base font-bold leading-none tracking-[0.18em]" aria-hidden="true">···</span>
+            </button>
+            {mobileMenuOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭更多菜单"
+                  className="fixed inset-0 z-30 cursor-default"
+                  onClick={() => setMobileMenuOpen(false)}
+                />
+                <div
+                  className="glass-pop-center absolute right-0 top-full z-40 mt-2 w-48 rounded-2xl bg-white p-1.5 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06]"
+                  role="menu"
+                  aria-label="更多设置"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="打开三端下载：安卓、Windows 安装包与网页端说明"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setDownloadsOpen(true);
+                    }}
+                    className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-[#2b2118] transition hover:bg-orange-50"
+                  >
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#e86a17] text-white">
+                      <IconDownload size={14} />
+                    </span>
+                    三端下载
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="打开 API Key 设置中心"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setApiKeysOpen(true);
+                    }}
+                    className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-[#2b2118] transition hover:bg-orange-50"
+                  >
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-orange-100 text-[11px] font-bold text-[#b44d08]">
+                      Key
+                    </span>
+                    API Key
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label="打开后端 / 流量池地址设置"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setBackendOpen(true);
+                    }}
+                    className="flex min-h-11 w-full items-center gap-2.5 rounded-xl px-3 text-left text-sm font-medium text-[#2b2118] transition hover:bg-orange-50"
+                  >
+                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-orange-100 text-[11px] font-bold text-[#b44d08]">
+                      后
+                    </span>
+                    后端
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </header>
 
         {/* 打字机标语：顶栏下方居中，不间断循环 */}
         <TypewriterSlogan />
 
         {/* 大标题 + 大输入框 */}
-        <section className="mx-auto mt-4 max-w-3xl text-center sm:mt-6" aria-label="创作台输入">
-          <h1 className="text-[34px] font-extrabold leading-tight tracking-tight sm:text-[46px]">
-            一句话，做成一条视频
+        <section className="mx-auto mt-3 max-w-3xl text-center sm:mt-6" aria-label="创作台输入">
+          <h1 className="text-balance text-[clamp(24px,7.2vw,34px)] font-extrabold leading-[1.16] tracking-tight sm:text-[46px] sm:leading-tight">
+            <span className="inline-block">一句话，</span><span className="inline-block">做成一条视频</span>
           </h1>
-          <p className="mx-auto mt-3 max-w-xl text-[15px] leading-relaxed text-[#7a6a55]">
+          <p className="mx-auto mt-2.5 max-w-xl text-balance text-[14px] leading-relaxed text-[#7a6a55] sm:mt-3 sm:text-[15px]">
             选个技能、说清想法，Agent 全自动建画布、生成画面、配音、合成成片再出封面，你只管看结果。
           </p>
 
           <div
             id="home-composer"
-            className="relative mt-7 scroll-mt-24 rounded-[28px] bg-white p-3 text-left shadow-[0_18px_50px_rgba(120,72,20,0.16)] ring-1 ring-black/[0.05] sm:p-4"
+            className="relative mt-4 scroll-mt-24 rounded-[26px] bg-white p-3 text-left shadow-[0_14px_40px_rgba(120,72,20,0.14)] ring-1 ring-black/[0.05] sm:mt-7 sm:rounded-[28px] sm:p-4 sm:shadow-[0_18px_50px_rgba(120,72,20,0.16)]"
           >
+            {actionError && (
+              <p role="alert" className="mb-2.5 rounded-2xl bg-rose-50 px-3.5 py-2.5 text-[13px] leading-relaxed text-rose-700 ring-1 ring-rose-200">
+                {actionError}
+              </p>
+            )}
             {skill && (
               <p className="mb-2 flex items-center gap-2 px-1.5">
                 <span className="flex items-center gap-1.5 rounded-full bg-orange-100 px-3 py-1 text-[13px] font-semibold text-[#b44d08]">
@@ -1629,12 +1717,12 @@ export function HomePage({
                   void sendComposer();
                 }
               }}
-              rows={3}
+              rows={2}
               placeholder={
                 featuredSkill?.placeholder ??
                 "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行"
               }
-              className="w-full resize-none rounded-2xl bg-transparent px-2 py-1.5 text-base leading-relaxed text-[#2b2118] outline-none placeholder:text-[#b3a48d]"
+              className="min-h-[76px] w-full resize-none rounded-2xl bg-transparent px-1.5 py-1 text-base leading-relaxed text-[#2b2118] outline-none placeholder:text-[#b3a48d] sm:min-h-[96px] sm:px-2 sm:py-1.5"
             />
             {files.length > 0 && (
               <ul className="mt-1 flex flex-wrap gap-1.5 px-1" aria-label="已选参考素材">
@@ -1663,12 +1751,12 @@ export function HomePage({
                 {composerError}
               </p>
             )}
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 sm:mt-2.5">
               <button
                 type="button"
                 aria-label="上传参考素材（图片/视频/音频）"
                 onClick={() => fileRef.current?.click()}
-                className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 px-3.5 text-sm text-[#5c4d3a] transition hover:bg-orange-50"
+                className="flex min-h-9 items-center gap-1.5 rounded-full border border-black/10 px-3 text-[13px] text-[#5c4d3a] transition hover:bg-orange-50 sm:min-h-10 sm:px-3.5 sm:text-sm"
               >
                 <IconUpload size={15} />
                 上传
@@ -1696,7 +1784,7 @@ export function HomePage({
                   aria-label={skill ? `已选技能：${skill}，点击更换` : "选择技能"}
                   aria-expanded={menu === "skill"}
                   onClick={() => setMenu(menu === "skill" ? null : "skill")}
-                  className={`flex min-h-10 items-center gap-1.5 rounded-full border px-3.5 text-sm transition ${
+                  className={`flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] transition sm:min-h-10 sm:px-3.5 sm:text-sm ${
                     skill
                       ? "border-orange-300 bg-orange-100 font-semibold text-[#b44d08]"
                       : "border-black/10 text-[#5c4d3a] hover:bg-orange-50"
@@ -1707,7 +1795,7 @@ export function HomePage({
                 </button>
                 {menu === "skill" && (
                   <div
-                    className="absolute bottom-full left-0 z-30 mb-2 max-h-[320px] w-[280px] overflow-y-auto rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06]"
+                    className="absolute bottom-full left-0 z-30 mb-2 max-h-[320px] w-[min(280px,calc(100vw-120px))] overflow-y-auto rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06] sm:w-[280px]"
                     role="menu"
                     aria-label="精选技能菜单"
                   >
@@ -1769,14 +1857,14 @@ export function HomePage({
                   aria-label={`配音音色：${voice}，点击更换`}
                   aria-expanded={menu === "voice"}
                   onClick={() => setMenu(menu === "voice" ? null : "voice")}
-                  className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 px-3.5 text-sm text-[#5c4d3a] transition hover:bg-orange-50"
+                  className="flex min-h-9 items-center gap-1.5 rounded-full border border-black/10 px-3 text-[13px] text-[#5c4d3a] transition hover:bg-orange-50 sm:min-h-10 sm:px-3.5 sm:text-sm"
                 >
                   <IconVolume size={15} />
                   {voice}
                 </button>
                 {menu === "voice" && (
                   <div
-                    className="absolute bottom-full left-0 z-30 mb-2 w-[200px] rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06]"
+                    className="absolute bottom-full left-0 z-30 mb-2 w-[min(200px,calc(100vw-200px))] rounded-3xl bg-white p-2 shadow-[0_18px_50px_rgba(80,55,20,0.25)] ring-1 ring-black/[0.06] sm:w-[200px]"
                     role="menu"
                     aria-label="配音音色菜单"
                   >
@@ -1808,8 +1896,10 @@ export function HomePage({
                   </div>
                 )}
               </div>
+            </div>
+            <div className="mt-2 flex items-center gap-1.5 sm:gap-2">
               <div
-                className="flex rounded-full border border-black/10 p-0.5"
+                className="flex shrink-0 rounded-full border border-black/10 p-0.5"
                 role="group"
                 aria-label="成片画幅"
               >
@@ -1820,7 +1910,7 @@ export function HomePage({
                     aria-label={`画幅：${item}`}
                     aria-pressed={aspect === item}
                     onClick={() => setAspect(item)}
-                    className={`min-h-9 rounded-full px-3 text-[13px] transition ${
+                    className={`min-h-8 rounded-full px-2 text-xs transition sm:min-h-9 sm:px-3 sm:text-[13px] ${
                       aspect === item
                         ? "bg-[#2b2118] font-semibold text-white"
                         : "text-[#8a7a63] hover:text-[#2b2118]"
@@ -1836,21 +1926,25 @@ export function HomePage({
                 onChange={setPrompt}
                 showToast={(msg) => setComposerError(msg)}
                 label="语音输入想法"
+                tone="paper"
               />
               <button
                 type="button"
                 aria-label={sending ? "正在发送并建画布" : "发送，全自动建画布生成"}
                 disabled={sending}
                 onClick={() => void sendComposer()}
-                className="flex min-h-11 items-center gap-1.5 rounded-full bg-[#e86a17] px-5 text-sm font-bold text-white shadow-[0_8px_24px_rgba(232,106,23,0.4)] transition hover:brightness-110 active:scale-[0.97] disabled:opacity-60"
+                className="flex min-h-10 shrink-0 items-center gap-1 rounded-full bg-[#e86a17] px-3.5 text-[13px] font-bold text-white shadow-[0_8px_24px_rgba(232,106,23,0.4)] transition hover:brightness-110 active:scale-[0.97] disabled:opacity-60 sm:min-h-11 sm:gap-1.5 sm:px-5 sm:text-sm"
               >
                 {sending ? "正在建画布…" : "发送"}
-                {!sending && <IconArrowUp size={16} />}
+                {!sending && <IconArrowUp size={15} />}
               </button>
             </div>
           </div>
 
-          <div className="mt-4 flex flex-wrap justify-center gap-1.5" aria-label="快捷想法">
+          <div
+            className="no-scrollbar mt-3 flex gap-1.5 overflow-x-auto px-0.5 pb-1 sm:mt-4 sm:flex-wrap sm:justify-center sm:overflow-visible sm:px-0 sm:pb-0"
+            aria-label="快捷想法"
+          >
             {QUICK_PROMPTS.map((item) => (
               <button
                 key={item}
@@ -1860,17 +1954,12 @@ export function HomePage({
                   setPrompt(item);
                   promptRef.current?.focus();
                 }}
-                className="min-h-9 rounded-full bg-white/70 px-3.5 text-[13px] text-[#7a6a55] ring-1 ring-black/[0.05] transition hover:bg-white hover:text-[#2b2118]"
+                className="min-h-9 shrink-0 whitespace-nowrap rounded-full bg-white/70 px-3.5 text-[13px] text-[#7a6a55] ring-1 ring-black/[0.05] transition hover:bg-white hover:text-[#2b2118]"
               >
                 {item}
               </button>
             ))}
           </div>
-          {actionError && (
-            <p role="alert" className="mt-4 rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200">
-              {actionError}
-            </p>
-          )}
         </section>
 
         {/* 精选技能横卡 */}
@@ -2461,9 +2550,6 @@ export function HomePage({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-lg font-extrabold">三端下载</h2>
-                <p className="mt-1 text-[13px] leading-relaxed text-[#7a6a55]">
-                  三端统一：安卓、Windows、网页都直接运行原项目独立构建（不再套壳打开原空间 / 不再模拟点击），后端 / 流量池地址可配置。安装包在 GitHub Releases 最新版。
-                </p>
               </div>
               <button
                 type="button"
@@ -2487,7 +2573,6 @@ export function HomePage({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">安卓 App · v0.6.0</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">原项目 client/ 独立构建 · 打包在 APK 内</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
@@ -2503,7 +2588,6 @@ export function HomePage({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">Windows · v0.9.0</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">原项目 client/ 独立构建 · Electron 直接加载</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
@@ -2513,19 +2597,24 @@ export function HomePage({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">网页端 · 当前空间</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">免安装 · 原空间本身，三端功能一致</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">使用中</span>
               </div>
             </div>
-            <p className="mt-3 text-xs leading-relaxed text-[#8a7a63]">
-              三端与空间一致，安装包直链指向 GitHub Releases 最新版。
-            </p>
           </div>
         </div>
       )}
       {apiKeysOpen && (<Suspense fallback={null}><ApiKeysPanel onClose={() => setApiKeysOpen(false)} /></Suspense>)}
-      {backendOpen && <BackendSettings onClose={() => setBackendOpen(false)} />}
+      {backendOpen && (
+        <BackendSettings
+          onClose={() => {
+            setBackendOpen(false);
+            // Switching between 离线本地 and 后端模式 changes where the
+            // canvas list comes from: refresh right away.
+            void load();
+          }}
+        />
+      )}
     </div>
   );
 }

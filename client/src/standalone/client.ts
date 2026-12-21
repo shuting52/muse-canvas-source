@@ -88,10 +88,14 @@ export {
   ActionError,
   DEFAULT_ACTION_ENDPOINT,
   getActionEndpoint,
+  getConfiguredBackendBase,
   getStoredApiBase,
   getStoredApiToken,
+  hasConfiguredApiKey,
+  isLocalStandaloneMode,
+  isStandaloneBuild,
+  localOfflineMessage,
   resolveActionEndpoint,
   setStoredApiBase,
   setStoredApiToken,
 } from "./backend";
-

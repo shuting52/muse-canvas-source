@@ -26,6 +26,7 @@ type ReactNode,
 import { useQuery } from "@tanstack/react-query";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
+import { ActionError } from "./standalone/backend";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
@@ -4962,7 +4963,19 @@ export function CanvasWorkspace({
           ),
         ),
       ]),
-    retry: 3,
+    // Local-mode misses / offline-only actions will never succeed on
+    // retry: surface them immediately instead of spinning 7s.
+    retry: (failureCount, error) => {
+      if (
+        error instanceof ActionError &&
+        (error.code === "LOCAL_NOT_FOUND" ||
+          error.code === "LOCAL_OFFLINE" ||
+          error.code === "LOCAL_STORAGE_UNAVAILABLE")
+      ) {
+        return false;
+      }
+      return failureCount < 3;
+    },
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 4000),
     // Never serve a cached document on (re)entry: returning from the
     // home page must show the latest saved canvas (edits made last
@@ -7172,7 +7185,11 @@ export function CanvasWorkspace({
           generationError: `生成任务没发出去：${message}`,
           generationStartedAt: null,
         });
-        showToast("生成任务没发出去，生成配置节点上可以重试");
+        showToast(
+          e instanceof ActionError && e.code === "LOCAL_OFFLINE"
+            ? "离线本地模式：生成需要先配置后端地址（从主页右上角菜单进「后端」）"
+            : "生成任务没发出去，生成配置节点上可以重试",
+        );
         return false;
       }
     },
@@ -7433,7 +7450,11 @@ export function CanvasWorkspace({
           generationError: `生成任务没发出去：${message}`,
           generationStartedAt: null,
         });
-        showToast("生成任务没发出去，节点上可以重试");
+        showToast(
+          e instanceof ActionError && e.code === "LOCAL_OFFLINE"
+            ? "离线本地模式：生成需要先配置后端地址（从主页右上角菜单进「后端」）"
+            : "生成任务没发出去，节点上可以重试",
+        );
         return false;
       }
     },
@@ -12190,17 +12211,28 @@ export function CanvasWorkspace({
   // bounce the user back to 正在打开/重新打开 in a loop.
   if (!loaded) {
     if (canvasQuery.isError) {
+      const loadErrorText =
+        canvasQuery.error instanceof Error ? canvasQuery.error.message.trim() : "";
+      const localMissing =
+        canvasQuery.error instanceof ActionError &&
+        canvasQuery.error.code === "LOCAL_NOT_FOUND";
       return (
         <div className="grid h-dvh place-items-center bg-[var(--bg)] px-6 text-center">
           <div className="space-y-3">
-            <p className="text-[var(--text)]">画布没打开，可能是网络抖了一下。节点和生成好的图片视频都还在，点下面重新打开。</p>
+            <p className="text-[var(--text)]">
+              {loadErrorText
+                ? `画布没打开：${loadErrorText}`
+                : "画布没打开，可能是网络抖了一下。节点和生成好的图片视频都还在，点下面重新打开。"}
+            </p>
             <div className="flex flex-wrap justify-center gap-2">
-              <button type="button" onClick={hardReopenCanvas}
-                className="min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black">
-                重新打开画布
-              </button>
+              {!localMissing && (
+                <button type="button" onClick={hardReopenCanvas}
+                  className="min-h-11 rounded-full bg-white px-6 py-2.5 text-sm font-semibold text-black">
+                  重新打开画布
+                </button>
+              )}
               <button type="button" aria-label="返回主页" onClick={() => void onBackHome()}
-                className="min-h-11 rounded-full border border-white/15 px-6 py-2.5 text-sm text-[var(--text)]">
+                className={`min-h-11 rounded-full px-6 py-2.5 text-sm ${localMissing ? "bg-white font-semibold text-black" : "border border-white/15 text-[var(--text)]"}`}>
                 返回主页
               </button>
             </div>
