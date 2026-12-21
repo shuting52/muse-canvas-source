@@ -110,21 +110,27 @@ const assetBases = result.outputs
   .map((output) => path.relative(outdir, output.path).replace(/\\/g, "/"))
   .filter((rel) => rel.startsWith("assets/"))
   .map((rel) => path.posix.basename(rel));
+// One single-pass regex replace (the old per-Asset split/join allocated an
+// array per image on a ~1.5 MB bundle and could push Bun out of memory).
 let rewrittenRefs = 0;
-for (const output of result.outputs) {
-  const rel = path.relative(outdir, output.path).replace(/\\/g, "/");
-  if (!rel.endsWith(".js") && !rel.endsWith(".css")) continue;
-  let text = await readFile(output.path, "utf8");
-  let changed = false;
-  for (const base of assetBases) {
-    const needle = `./${base}`;
-    const fixed = `./assets/${base}`;
-    if (!text.includes(needle)) continue;
-    rewrittenRefs += text.split(needle).length - 1;
-    text = text.split(needle).join(fixed);
-    changed = true;
+if (assetBases.length > 0) {
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const assetRe = new RegExp(`\\./(${assetBases.map(escapeRe).join("|")})`, "g");
+  for (const output of result.outputs) {
+    const rel = path.relative(outdir, output.path).replace(/\\/g, "/");
+    if (!rel.endsWith(".js") && !rel.endsWith(".css")) continue;
+    const text = await readFile(output.path, "utf8");
+    if (!text.includes("./")) continue;
+    let count = 0;
+    const fixed = text.replace(assetRe, (_m, name) => {
+      count += 1;
+      return `./assets/${name}`;
+    });
+    if (count > 0) {
+      rewrittenRefs += count;
+      await writeFile(output.path, fixed, "utf8");
+    }
   }
-  if (changed) await writeFile(output.path, text, "utf8");
 }
 if (rewrittenRefs > 0) {
   console.log(`Fixed ${rewrittenRefs} bundled asset URL(s) → ./assets/...`);
