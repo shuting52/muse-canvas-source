@@ -1,0 +1,95 @@
+#!/usr/bin/env bun
+// Standalone client bundle for Web / Windows / Android.
+//
+// Unlike `client/build.mjs` (which calls the Muse-only `@hatch/space-sdk/build`
+// bundler), this script only needs the packages in package.json / bun.lock —
+// no `/opt/hatch/skills/spaces/ts-runtime/dist/space-sdk.tgz`. It bundles
+// `client/index.html` (React + TypeScript + Tailwind CSS v4) into a static
+// directory that can be served as the web app, copied into Android assets, or
+// loaded by the Electron shell.
+//
+// Usage:
+//   bun ./client/build-standalone.mjs
+//   bun ./client/build-standalone.mjs --outdir platforms/windows/web
+//   bun ./client/build-standalone.mjs --outdir platforms/android/app/src/main/assets/web
+
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import tailwind from "bun-plugin-tailwind";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const args = process.argv.slice(2);
+
+let outdirArg = "";
+let minify = true;
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i] ?? "";
+  if (arg === "--outdir" || arg === "-o") {
+    outdirArg = args[++i] ?? "";
+  } else if (arg.startsWith("--outdir=")) {
+    outdirArg = arg.slice("--outdir=".length);
+  } else if (arg === "--no-minify") {
+    minify = false;
+  } else if (arg === "--help" || arg === "-h") {
+    console.log(
+      "Usage: bun ./client/build-standalone.mjs [--outdir <dir>] [--no-minify]",
+    );
+    process.exit(0);
+  }
+}
+
+const outdir = outdirArg
+  ? path.resolve(root, outdirArg)
+  : path.join(root, "client/dist");
+
+await rm(outdir, { recursive: true, force: true });
+await mkdir(outdir, { recursive: true });
+
+const result = await Bun.build({
+  root: path.join(root, "client"),
+  entrypoints: [path.join(root, "client/index.html")],
+  outdir,
+  target: "browser",
+  format: "esm",
+  splitting: false,
+  minify,
+  sourcemap: "none",
+  publicPath: "./",
+  define: {
+    "process.env.NODE_ENV": JSON.stringify("production"),
+  },
+  naming: {
+    entry: "[dir]/[name].[ext]",
+    chunk: "assets/[name]-[hash].[ext]",
+    asset: "assets/[name]-[hash].[ext]",
+  },
+  plugins: [tailwind],
+});
+
+if (!result.success) {
+  console.error("Standalone client build failed:");
+  for (const log of result.logs) console.error(log);
+  process.exit(1);
+}
+
+// The bundle is also loaded from `file://` (Electron / Android WebView).
+// Strip Bun's `crossorigin` attribute so local module scripts and stylesheets
+// never enter CORS mode under the opaque file:// origin.
+const htmlPath = path.join(outdir, "index.html");
+try {
+  const html = await readFile(htmlPath, "utf8");
+  const cleaned = html.replace(/\s+crossorigin(?=[\s>])/g, "");
+  if (cleaned !== html) await writeFile(htmlPath, cleaned, "utf8");
+} catch {
+  /* no index.html output: nothing to clean */
+}
+
+const files = result.outputs
+  .map((output) => path.relative(outdir, output.path))
+  .sort();
+console.log(
+  `Standalone client built: ${path.relative(root, outdir)} (${files.length} files)`,
+);
+for (const file of files.slice(0, 40)) console.log(`  ${file}`);
+if (files.length > 40) console.log(`  ... and ${files.length - 40} more`);
