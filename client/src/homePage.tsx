@@ -652,29 +652,61 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
 const SKILL_CATEGORIES = ["全部", "短剧", "口播", "动画", "电商", "科普", "影视", "精选提示词"] as const;
 
 type HotModel = {
-  id: "auto" | "video" | "image" | "audio";
+  id:
+    | "auto"
+    | "video"
+    | "image"
+    | "audio"
+    | "kling"
+    | "veo3"
+    | "sora2"
+    | "seedance"
+    | "wan"
+    | "runway"
+    | "midjourney"
+    | "flux";
   name: string;
   desc: string;
   badge: string;
+  /** Which modelByKind bucket this card writes in muse-canvas-gen-prefs-v1. */
+  prefKind?: "video" | "image" | "audio";
+  /** External models route through the user's configured API Key / backend. */
+  external?: boolean;
 };
 
 const HOT_MODELS: HotModel[] = [
   { id: "auto", name: "智能模型", desc: "全自动调度", badge: "一键出片" },
-  { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P" },
-  { id: "image", name: "Muse Image", desc: "高质量生图", badge: "2K 高清" },
-  { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色" },
+  { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
+  { id: "image", name: "Muse Image", desc: "高质量生图", badge: "2K 高清", prefKind: "image" },
+  { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
+  // 外部视频模型
+  { id: "kling", name: "Kling 可灵", desc: "运动镜头", badge: "动漫SOTA", prefKind: "video", external: true },
+  { id: "veo3", name: "Veo 3", desc: "电影级视频", badge: "声画同步", prefKind: "video", external: true },
+  { id: "sora2", name: "Sora 2", desc: "创意长镜头", badge: "热门视频", prefKind: "video", external: true },
+  { id: "seedance", name: "Seedance 即梦", desc: "丝滑转场", badge: "短剧爆款", prefKind: "video", external: true },
+  { id: "wan", name: "Wan 万相", desc: "写实动作", badge: "开源强", prefKind: "video", external: true },
+  { id: "runway", name: "Runway Gen-4", desc: "专业影视", badge: "运镜控", prefKind: "video", external: true },
+  // 外部图片模型
+  { id: "midjourney", name: "Midjourney", desc: "艺术生图", badge: "美学最强", prefKind: "image", external: true },
+  { id: "flux", name: "Flux", desc: "精准控图", badge: "高还原", prefKind: "image", external: true },
 ];
 
 function hotModelIcon(id: HotModel["id"]) {
   if (id === "video") return <IconVideo size={22} />;
   if (id === "image") return <IconImage size={22} />;
   if (id === "audio") return <IconAudio size={22} />;
+  if (id === "kling" || id === "veo3" || id === "sora2" || id === "seedance" || id === "wan" || id === "runway") {
+    return <IconFilm size={22} />;
+  }
+  if (id === "midjourney" || id === "flux") return <IconImage size={22} />;
   return <IconSparkles size={22} />;
 }
 
 // Persist the tapped hot model into the shared canvas generation defaults
 // (muse-canvas-gen-prefs-v1) so new nodes in a canvas start with it.
 function persistHotModelPick(id: HotModel["id"]): void {
+  const picked = HOT_MODELS.find((m) => m.id === id);
+  if (!picked) return;
   try {
     const raw = localStorage.getItem(GEN_PREFS_KEY);
     const prefs = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
@@ -687,14 +719,19 @@ function persistHotModelPick(id: HotModel["id"]): void {
       prev.video = "智能模型";
       prev.audio = "智能模型";
       prev.text = "智能模型";
-    } else if (id === "video") {
-      prev.video = "Muse Video";
-    } else if (id === "image") {
-      prev.image = "Muse Image";
-    } else if (id === "audio") {
-      prev.audio = "Muse Audio";
+    } else if (picked.prefKind) {
+      prev[picked.prefKind] = picked.name;
     }
-    localStorage.setItem(GEN_PREFS_KEY, JSON.stringify({ ...prefs, modelByKind: prev }));
+    localStorage.setItem(
+      GEN_PREFS_KEY,
+      JSON.stringify({
+        ...prefs,
+        modelByKind: prev,
+        ...(picked.external
+          ? { modelRoute: "api-key-backend", lastExternalModel: picked.name }
+          : {}),
+      }),
+    );
   } catch {
     /* storage unavailable: picker still highlights the choice */
   }
@@ -839,11 +876,19 @@ export function HomePage({
   const [composerError, setComposerError] = useState("");
   const [skillCategory, setSkillCategory] = useState<string>("全部");
   const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
+  const [hotModelHint, setHotModelHint] = useState<string | null>(null);
+  const hotModelHintTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (hotModelHintTimer.current) window.clearTimeout(hotModelHintTimer.current);
+    },
+    [],
+  );
   const [museBusy, setMuseBusy] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.3");
+  const [versionName, setVersionName] = useState("0.8.4");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const bumpView = useCallback((key: string) => {
@@ -942,7 +987,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.3");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.4");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2373,7 +2418,7 @@ export function HomePage({
           <h2 className="text-[17px] font-bold tracking-tight text-white">热门模型</h2>
           <span className="text-[11px] text-white/35">点一下设为画布默认模型</span>
         </div>
-        <div className="no-scrollbar mt-3 flex gap-2.5 overflow-x-auto px-0.5 pb-1 pt-2">
+        <div className="no-scrollbar mt-3 flex gap-2.5 overflow-x-auto px-0.5 pb-1 pt-3">
           {HOT_MODELS.map((m) => {
             const active = modelPick === m.id;
             return (
@@ -2385,8 +2430,23 @@ export function HomePage({
                 onClick={() => {
                   persistHotModelPick(m.id);
                   setModelPick(m.id);
+                  if (hotModelHintTimer.current) {
+                    window.clearTimeout(hotModelHintTimer.current);
+                    hotModelHintTimer.current = null;
+                  }
+                  if (m.external) {
+                    setHotModelHint(
+                      `已选「${m.name}」· 外部模型将通过你配置的 API Key / 后端路由生成`,
+                    );
+                    hotModelHintTimer.current = window.setTimeout(
+                      () => setHotModelHint(null),
+                      3600,
+                    );
+                  } else {
+                    setHotModelHint(null);
+                  }
                 }}
-                className={`lg-card relative w-[102px] shrink-0 rounded-[20px] px-2 pb-2.5 pt-1.5 text-center transition active:scale-[0.97] ${
+                className={`lg-card relative w-[110px] shrink-0 rounded-[20px] px-2 pb-2.5 pt-1.5 text-center transition active:scale-[0.97] ${
                   active ? "glass-active" : ""
                 }`}
               >
@@ -2411,6 +2471,17 @@ export function HomePage({
           })}
         </div>
       </section>
+      {hotModelHint && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-4"
+        >
+          <span className="glass max-w-[92%] rounded-full px-3.5 py-2 text-center text-[11px] font-medium leading-snug text-cyan-100 shadow-lg">
+            {hotModelHint}
+          </span>
+        </div>
+      )}
 
       {/* 创作精选 */}
       <section className="mt-6" aria-label="创作精选">
@@ -3126,15 +3197,9 @@ export function HomePage({
                 <IconX size={16} />
               </button>
               <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4">
-                <span className="inline-block rounded-full bg-gradient-to-r from-cyan-300 to-violet-300 px-2.5 py-1 text-[10px] font-bold leading-none text-[#08101c]">
-                  X 精选提示词 · Muse Video2
-                </span>
-                <h2 className="mt-2 text-xl font-bold leading-snug text-white">
+                <h2 className="text-xl font-bold leading-snug text-white">
                   {xPrompt.title}
                 </h2>
-                <p className="mt-1 text-xs text-white/60">
-                  {xPrompt.spec} · {xPrompt.authorHandle} · 原文照录，仅含提示词
-                </p>
               </div>
             </div>
             <div className="agent-scroll min-h-0 flex-1 overflow-y-auto p-4">
@@ -3500,7 +3565,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.3</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.8.4</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

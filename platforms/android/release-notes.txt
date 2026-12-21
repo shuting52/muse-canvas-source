@@ -1,9 +1,6 @@
-v0.8.3 屏蔽 WebView 请求头 + 一键粘贴 Cookie / Token 绑定
+v0.8.4 提示词弹窗精简 + 海边椰树自拍提示词 + 热门模型扩展
 
-- 修复 Muse.ai 屏蔽安卓 WebView 登录：接入 AndroidX WebKit（androidx.webkit:webkit:1.12.1），登录 WebView 调用 WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())，不再向 muse.ai 发送 `X-Requested-With: top.muse.canvas`；保持标准 Chrome Mobile UA（去掉 ; wv / Version/4.0）、第三方 Cookie，登录/验证码页不轮询
-- 登录页工具栏新增「清除缓存重试」（清除 WebView 缓存、Cookie、Web Storage 后重新加载 https://muse.ai/）与「粘贴凭证」（原生 AlertDialog，多行输入框 +「从剪贴板粘贴」+「验证并绑定」，不用离开登录页）
-- 新增可靠的「粘贴 Cookie / Token 绑定」直接导入：自动识别 Cookie-Editor JSON 数组（含 {"cookies":[…]} 与单个 Cookie 对象）、原始 Cookie 请求头（Cookie: a=1; b=2 或 a=1; b=2）与 Bearer / 原始 Token；Cookie 写入共享 CookieManager 并 flush，Token 保存到 PREF_MUSE_BEARER_TOKEN，museFetch 时自动附加 Authorization: Bearer 头（与 Cookie 并存），退出登录时一并清除
-- 首页「我的」Muse 账号卡与「后端设置」在「登录 Muse.ai」按钮下方新增可折叠的「粘贴 Cookie / Token 绑定」面板（粘贴 / 从剪贴板粘贴 / 验证并绑定）；Windows 桌面版（Electron 主进程 + preload）同步支持
-- 严格诚实验证：导入后立即 probe POST /s/libtvshi-wu-xian-hua-bu/actions 与 GET /api/me（verifyAndRefreshMuseAuth），只有服务器返回 2xx JSON 或真实用户对象才标记 loggedIn / spaceAccess；验证失败明确提示 HTTP 状态与原因，绝不靠 Cookie 名字猜测登录态
-- 底部 GlassTabBar 视觉升级：backdrop-filter 提升至 blur(32px) saturate(210%)，深色半透明玻璃基底 rgba(15,22,38,0.62) + 单层光学描边与顶部镜面内高光，滚动内容（1080P / 2K 高清等角标）柔和融进磨砂玻璃；当前项改为抬起的液态玻璃透镜胶囊（白色/天蓝半透明染色、明亮镜缘、底部折射阴影，取消高饱和霓虹蓝块与 #00ffff 描边，选中色改为柔和天空白 #e0f2fe）；新增指针拖拽：拖过标签时透镜胶囊平滑跟随手指、拖出左右边缘时整条 Tab 栏橡皮筋拉伸回弹（scaleX / translateX 弹簧曲线）、松手自动吸附到最近标签
-- 版本号 0.8.3（versionCode 16）
+- 精简 X 精选提示词详情弹窗：删掉封面左下角「X 精选提示词 · Muse Video2」角标胶囊，以及标题下方「9:16 · 10秒 · @Allin1828 · 原文照录，仅含提示词」元信息行；保留视频/封面、标题、简介、完整提示词与「装入输入框 / 复制提示词」按钮
+- 新增第 2 张 @Allin1828 提示词卡「海边椰树自拍 · Muse Video」（原帖 2134925793042301332）：海边沙滩椰树下 · 浅蓝针织 · 10 秒竖屏前置自拍，内置 3412 字原文提示词与 jpg / mp4 内联预览
+- 首页「热门模型」横向卡片条扩展：在智能模型 / Muse Video / Muse Image / Muse Audio 之外新增外部视频模型 Kling 可灵、Veo 3、Sora 2、Seedance 即梦、Wan 万相、Runway Gen-4，以及外部图片模型 Midjourney、Flux；点选写入 muse-canvas-gen-prefs-v1，选中外部模型时底部轻提示将通过已配置的 API Key / 后端路由，横滑容器增加顶部内边距避免角标裁切
+- 版本号 0.8.4（versionCode 17）
