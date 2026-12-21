@@ -5,4 +5,5 @@ v0.8.3 屏蔽 WebView 请求头 + 一键粘贴 Cookie / Token 绑定
 - 新增可靠的「粘贴 Cookie / Token 绑定」直接导入：自动识别 Cookie-Editor JSON 数组（含 {"cookies":[…]} 与单个 Cookie 对象）、原始 Cookie 请求头（Cookie: a=1; b=2 或 a=1; b=2）与 Bearer / 原始 Token；Cookie 写入共享 CookieManager 并 flush，Token 保存到 PREF_MUSE_BEARER_TOKEN，museFetch 时自动附加 Authorization: Bearer 头（与 Cookie 并存），退出登录时一并清除
 - 首页「我的」Muse 账号卡与「后端设置」在「登录 Muse.ai」按钮下方新增可折叠的「粘贴 Cookie / Token 绑定」面板（粘贴 / 从剪贴板粘贴 / 验证并绑定）；Windows 桌面版（Electron 主进程 + preload）同步支持
 - 严格诚实验证：导入后立即 probe POST /s/libtvshi-wu-xian-hua-bu/actions 与 GET /api/me（verifyAndRefreshMuseAuth），只有服务器返回 2xx JSON 或真实用户对象才标记 loggedIn / spaceAccess；验证失败明确提示 HTTP 状态与原因，绝不靠 Cookie 名字猜测登录态
+- 底部 GlassTabBar 视觉升级：backdrop-filter 提升至 blur(32px) saturate(210%)，深色半透明玻璃基底 rgba(15,22,38,0.62) + 单层光学描边与顶部镜面内高光，滚动内容（1080P / 2K 高清等角标）柔和融进磨砂玻璃；当前项改为抬起的液态玻璃透镜胶囊（白色/天蓝半透明染色、明亮镜缘、底部折射阴影，取消高饱和霓虹蓝块与 #00ffff 描边，选中色改为柔和天空白 #e0f2fe）；新增指针拖拽：拖过标签时透镜胶囊平滑跟随手指、拖出左右边缘时整条 Tab 栏橡皮筋拉伸回弹（scaleX / translateX 弹簧曲线）、松手自动吸附到最近标签
 - 版本号 0.8.3（versionCode 16）

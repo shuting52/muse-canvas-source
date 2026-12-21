@@ -81,7 +81,7 @@ object MuseCredentials {
         if (looksLikeCookieHeader) {
             val pairs = parseCookieHeader(headerText)
             if (pairs.isNotEmpty()) {
-                val count = applyCookies(pairs.map { it.first to it.second })
+                val count = applyHeaderCookies(pairs.map { it.first to it.second })
                 return if (count > 0) {
                     Result(true, "cookie-header", count)
                 } else {
@@ -172,7 +172,7 @@ object MuseCredentials {
         return out
     }
 
-    private fun applyCookies(pairs: List<Pair<String, String>>): Int = applyCookies(
+    private fun applyHeaderCookies(pairs: List<Pair<String, String>>): Int = applyCookies(
         pairs.map { CookiePair(name = it.first, value = it.second) }
     )
 

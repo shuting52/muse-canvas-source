@@ -474,41 +474,59 @@ button {
   min-height: 0;
 }
 
-/* Liquid Glass Tab Bar — matches moerat.dev/liquid-glass/tab-bar:
-   capsule bar, sliding translucent lens pill, bright specular rim and
-   --lg-tab-width / --lg-tab-icon-size / --lg-tab-selected-color hooks. */
+/* Liquid Glass Tab Bar — optical frosted depth + lifted liquid lens pill +
+   pointer drag-to-stretch + rubber-band bar. Matches moerat.dev/liquid-glass/tab-bar
+   without WebGL: pure CSS transforms/backdrop-filter, zero flicker on Android WebView. */
 .app-tabbar {
   --lg-tab-width: 78px;
   --lg-tab-icon-size: 26px;
-  --lg-tab-selected-color: #22d3ee;
+  --lg-tab-selected-color: #e0f2fe;
   color: #e8edf6;
-  filter: drop-shadow(0 18px 32px rgba(2, 8, 20, 0.58));
+  filter: drop-shadow(0 20px 34px rgba(2, 8, 20, 0.55));
 }
 .lg-tabbar {
   padding: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
   background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.07) 40%, rgba(125, 211, 252, 0.14)) padding-box,
-    linear-gradient(165deg, rgba(22, 34, 58, 0.56), rgba(12, 18, 34, 0.64)) padding-box,
-    linear-gradient(140deg, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.16) 30%, rgba(255, 255, 255, 0.06) 66%, rgba(125, 211, 252, 0.56) 100%) border-box;
-  -webkit-backdrop-filter: blur(26px) saturate(190%);
-  backdrop-filter: blur(26px) saturate(190%);
+    linear-gradient(140deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.02) 38%, rgba(125, 211, 252, 0.06) 100%),
+    rgba(15, 22, 38, 0.62);
+  -webkit-backdrop-filter: blur(32px) saturate(210%);
+  backdrop-filter: blur(32px) saturate(210%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.5),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08),
-    0 18px 44px rgba(2, 8, 20, 0.52),
-    0 0 30px rgba(34, 211, 238, 0.14);
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 18px 40px rgba(2, 8, 20, 0.55),
+    0 4px 14px rgba(2, 8, 20, 0.32);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
+  transition: transform 0.44s cubic-bezier(0.3, 1.35, 0.45, 1);
+}
+.lg-tabbar.lg-dragging {
+  transition: none;
 }
 .lg-tabbar .lg-pill {
   background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.44), rgba(125, 211, 252, 0.26) 52%, rgba(99, 102, 241, 0.2)),
-    rgba(34, 211, 238, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.48);
+    linear-gradient(180deg, rgba(255, 255, 255, 0.2) 0%, rgba(255, 255, 255, 0.1) 45%, rgba(186, 230, 253, 0.12) 100%),
+    rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.34);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.78),
-    inset 0 -2px 8px rgba(125, 211, 252, 0.24),
-    0 8px 24px rgba(34, 211, 238, 0.3);
-  -webkit-backdrop-filter: blur(10px) saturate(190%);
-  backdrop-filter: blur(10px) saturate(190%);
+    inset 0 1px 0.5px rgba(255, 255, 255, 0.72),
+    inset 0 -1.5px 2px rgba(148, 197, 255, 0.2),
+    0 10px 22px -6px rgba(2, 8, 20, 0.55),
+    0 2px 6px rgba(2, 8, 20, 0.24),
+    0 12px 20px -12px rgba(125, 211, 252, 0.4);
+  -webkit-backdrop-filter: blur(14px) saturate(200%);
+  backdrop-filter: blur(14px) saturate(200%);
+  transform-origin: center bottom;
+  transition:
+    transform 0.46s cubic-bezier(0.3, 1.35, 0.45, 1),
+    width 0.42s cubic-bezier(0.3, 1.35, 0.45, 1),
+    opacity 0.18s ease;
+}
+.lg-tabbar .lg-pill-dragging {
+  transition: transform 0.05s linear, width 0.08s linear;
 }
 .lg-tabbar .lg-tab-item {
   flex-direction: column;
@@ -534,12 +552,12 @@ button {
   height: var(--lg-tab-icon-size, 26px);
 }
 .lg-tabbar .lg-item.lg-active {
-  color: var(--lg-tab-selected-color, #22d3ee);
-  text-shadow: 0 0 16px rgba(34, 211, 238, 0.42);
+  color: var(--lg-tab-selected-color, #e0f2fe);
+  text-shadow: 0 1px 8px rgba(186, 230, 253, 0.4);
 }
 .lg-tabbar .lg-item.lg-active .lg-tab-icon {
-  transform: translateY(-1px) scale(1.06);
-  filter: drop-shadow(0 0 10px rgba(34, 211, 238, 0.45));
+  transform: translateY(-1px) scale(1.04);
+  filter: drop-shadow(0 2px 8px rgba(56, 189, 248, 0.35));
 }
 .lg-tab-label {
   white-space: nowrap;
