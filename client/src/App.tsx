@@ -11760,7 +11760,11 @@ export function CanvasWorkspace({
   // top bar compacts further on narrow phones so every entry
   // stays visible without overflowing the row.
   const tier = tierForWidth(size.w);
-  const isMobileUi = tier === "phone";
+  // Before the first ResizeObserver tick size.w is 0; fall back to the
+  // window width so a desktop browser never flashes the phone chrome.
+  const isMobileUi =
+    tierForWidth(size.w > 0 ? size.w : typeof window !== "undefined" ? window.innerWidth : 1024) ===
+    "phone";
   const compactTop = size.w > 0 && size.w < 400;
   const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
   const selectedEdgeMid = (() => {
