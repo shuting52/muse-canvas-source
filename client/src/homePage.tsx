@@ -856,6 +856,148 @@ export function HomePage({
     }
   }, [deleteBusy, deleting]);
 
+  // 画布库导入导出备份： whole-library backup download + restore
+  // as new canvases (never overwrites), per-canvas export too.
+  const [libraryBusy, setLibraryBusy] = useState(false);
+  const [libraryNote, setLibraryNote] = useState("");
+  const libraryFileRef = useRef<HTMLInputElement | null>(null);
+
+  const downloadJson = useCallback((filename: string, payload: unknown) => {
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }, []);
+
+  const exportLibrary = useCallback(
+    async (canvas?: CanvasSummary) => {
+      if (libraryBusy) return;
+      setLibraryBusy(true);
+      setLibraryNote("");
+      try {
+        const res = await api.exportCanvasLibrary(
+          canvas ? { canvasIds: [canvas.id] } : {},
+        );
+        downloadJson(
+          canvas
+            ? `${canvas.title}-画布备份.json`
+            : `Muse无限画布-画布库备份-${res.canvasCount}张.json`,
+          {
+            app: "muse-canvas",
+            kind: "canvas-library-backup",
+            version: 1,
+            exportedAt: res.exportedAt,
+            canvasCount: res.canvasCount,
+            totalNodes: res.totalNodes,
+            totalEdges: res.totalEdges,
+            canvases: res.canvases,
+            readme:
+              "画布库备份：在主页「我的作品」点「导入备份」选这个文件恢复（导入为新画布，不覆盖现有）。媒体文件在空间链接里，文档内含链接。",
+          },
+        );
+        setLibraryNote(
+          `已导出 ${res.canvasCount} 张画布（${res.totalNodes} 个节点、${res.totalEdges} 条连线）`,
+        );
+      } catch (e) {
+        setLibraryNote(
+          e instanceof Error ? `导出失败：${e.message}` : "导出失败，再试一次。",
+        );
+      } finally {
+        setLibraryBusy(false);
+      }
+    },
+    [downloadJson, libraryBusy],
+  );
+
+  const importLibrary = useCallback(
+    async (file: File) => {
+      if (libraryBusy) return;
+      setLibraryBusy(true);
+      setLibraryNote("");
+      try {
+        const parsed: unknown = JSON.parse(await file.text());
+        const raw =
+          parsed && typeof parsed === "object"
+            ? (parsed as Record<string, unknown>)
+            : {};
+        // Accept: library backup {canvases:[{title,data}]}, a single
+        // canvas data package {canvas:{...}}, or a bare canvas doc.
+        let entries: Array<{ title: string; data: unknown }> = [];
+        if (Array.isArray(raw.canvases)) {
+          entries = (raw.canvases as Array<Record<string, unknown>>)
+            .filter((c) => c && typeof c === "object" && c.data)
+            .map((c) => ({
+              title: typeof c.title === "string" ? c.title : "",
+              data: c.data,
+            }));
+        } else if (raw.canvas && typeof raw.canvas === "object") {
+          entries = [
+            {
+              title: typeof raw.title === "string" ? raw.title : "",
+              data: {
+                version: 2,
+                viewport: { x: 0, y: 0, k: 0 },
+                ...(raw.canvas as Record<string, unknown>),
+              },
+            },
+          ];
+        } else if (Array.isArray(raw.nodes)) {
+          entries = [
+            {
+              title: typeof raw.title === "string" ? raw.title : "",
+              data: { version: 2, viewport: { x: 0, y: 0, k: 0 }, ...raw },
+            },
+          ];
+        }
+        if (!entries.length) {
+          setLibraryNote("导入失败：不是画布库备份文件（没找到画布数据）。");
+          return;
+        }
+        // Old/hand-made backups may miss node fields the schema
+        // requires; fill honest defaults before sending.
+        entries = entries.map((entry) => {
+          const data = { ...(entry.data as Record<string, unknown>) };
+          if (Array.isArray(data.nodes)) {
+            data.nodes = (data.nodes as Array<Record<string, unknown>>).map(
+              (n) => ({
+                mediaUrl: "",
+                posterUrl: "",
+                thumbUrl: "",
+                status: "draft",
+                ...n,
+              }),
+            );
+          }
+          if (Array.isArray(data.edges)) {
+            data.edges = (data.edges as Array<Record<string, unknown>>).map(
+              (e) => ({ kind: "", ...e }),
+            );
+          }
+          return { ...entry, data };
+        });
+        const res = await api.importCanvasLibrary({
+          canvases: entries.slice(0, 50) as never,
+        });
+        setLibraryNote(
+          `已导入 ${res.imported.length} 张画布（${res.totalNodes} 个节点、${res.totalEdges} 条连线），在「我的作品」里打开`,
+        );
+        setWorksTab("mine");
+        void load();
+      } catch (e) {
+        setLibraryNote(
+          e instanceof Error ? `导入失败：${e.message}` : "导入失败，文件读不出来。",
+        );
+      } finally {
+        setLibraryBusy(false);
+      }
+    },
+    [libraryBusy, load],
+  );
+
   const openMine = useCallback(
     (canvas: CanvasSummary, opts?: { openPublish?: boolean; agentSessionId?: string }) => {
       bumpView(`mine-${canvas.id}`);
@@ -920,6 +1062,15 @@ export function HomePage({
           genStage: planNode.genStage ?? "none",
           sampleNodeId: "",
           locked: false,
+          refSemantics: {
+            product: true,
+            person: true,
+            scene: true,
+            composition: true,
+            action: true,
+            weights: { product: 100, person: 100, scene: 80, composition: 80, action: 80 },
+          },
+          versions: [],
         }));
         const clipIds = nodes
           .filter((n) => n.type === "video" || n.type === "audio")
@@ -927,11 +1078,11 @@ export function HomePage({
         for (const node of nodes) {
           if (node.type === "sequence") node.sequenceIds = clipIds;
         }
-        const edges: { id: string; from: string; to: string }[] = [];
+        const edges: { id: string; from: string; to: string; kind: "" }[] = [];
         for (let i = 0; i + 1 < nodes.length; i++) {
           const from = nodes[i];
           const to = nodes[i + 1];
-          if (from && to) edges.push({ id: uid(), from: from.id, to: to.id });
+          if (from && to) edges.push({ id: uid(), from: from.id, to: to.id, kind: "" });
         }
         for (const target of nodes.filter(
           (n) => n.type === "sequence" || n.type === "compose",
@@ -941,7 +1092,7 @@ export function HomePage({
               clipId !== target.id &&
               !edges.some((e) => e.from === clipId && e.to === target.id)
             ) {
-              edges.push({ id: uid(), from: clipId, to: target.id });
+              edges.push({ id: uid(), from: clipId, to: target.id, kind: "" });
             }
           }
         }
@@ -961,7 +1112,7 @@ export function HomePage({
           basePublishIds: [],
         });
         bumpView(example.id);
-        onOpenCanvas({ ...created.canvas, nodeCount: nodes.length });
+        onOpenCanvas({ ...created.canvas, nodeCount: nodes.length, edgeCount: edges.length });
       } catch (e) {
         setApplyError(
           e instanceof Error
@@ -1138,7 +1289,7 @@ export function HomePage({
             我的作品
           </span>
           <span className="absolute bottom-2.5 right-2.5 rounded-md bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
-            {canvas.nodeCount} 个节点
+            {canvas.nodeCount} 节点 · {canvas.edgeCount ?? 0} 连线
           </span>
           {canvas.publishPendingCount > 0 && (
             <span className="absolute bottom-2.5 left-2.5 rounded-md bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white">
@@ -1236,6 +1387,16 @@ export function HomePage({
               className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-black/10 text-[#5c4d3a] transition hover:bg-black/[0.04]"
             >
               <IconPencil size={15} />
+            </button>
+            <button
+              type="button"
+              aria-label={`导出画布备份：${canvas.title}`}
+              title="导出这张画布的备份 JSON"
+              disabled={libraryBusy}
+              onClick={() => void exportLibrary(canvas)}
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-black/10 text-[#5c4d3a] transition hover:bg-black/[0.04] disabled:opacity-50"
+            >
+              <IconDownload size={15} />
             </button>
             <button
               type="button"
@@ -1839,7 +2000,49 @@ export function HomePage({
                 ? "看中哪个点「做同款」，节点链直接建进你的新画布"
                 : "你的全部画布，点开接着做"}
             </p>
+            <div className="flex items-center gap-2" aria-label="画布库备份">
+              <span className="hidden text-[13px] text-[#8a7a63] lg:inline">
+                画布库 {canvases?.length ?? 0} 张 ·{" "}
+                {(canvases ?? []).reduce((sum, c) => sum + c.nodeCount, 0)} 节点 ·{" "}
+                {(canvases ?? []).reduce((sum, c) => sum + (c.edgeCount ?? 0), 0)} 连线
+              </span>
+              <button
+                type="button"
+                aria-label="导出全部画布库备份"
+                disabled={libraryBusy || !canvases?.length}
+                onClick={() => void exportLibrary()}
+                className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 bg-white px-3.5 text-[13px] font-medium text-[#5c4d3a] shadow-sm transition hover:bg-black/[0.03] disabled:opacity-50"
+              >
+                <IconDownload size={14} /> 导出备份
+              </button>
+              <button
+                type="button"
+                aria-label="导入画布库备份"
+                disabled={libraryBusy}
+                onClick={() => libraryFileRef.current?.click()}
+                className="flex min-h-10 items-center gap-1.5 rounded-full border border-black/10 bg-white px-3.5 text-[13px] font-medium text-[#5c4d3a] shadow-sm transition hover:bg-black/[0.03] disabled:opacity-50"
+              >
+                <IconUpload size={14} /> 导入备份
+              </button>
+              <input
+                ref={libraryFileRef}
+                type="file"
+                accept="application/json,.json"
+                aria-label="选择要导入的画布库备份文件"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void importLibrary(file);
+                }}
+              />
+            </div>
           </div>
+          {libraryNote && (
+            <p role="status" className="mt-3 rounded-2xl bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800 ring-1 ring-emerald-200">
+              {libraryNote}
+            </p>
+          )}
 
           {applyError && (
             <p role="alert" className="mt-4 rounded-2xl bg-rose-50 px-4 py-3 text-sm text-rose-700 ring-1 ring-rose-200">
@@ -2021,7 +2224,10 @@ export function HomePage({
                       <IconEye size={14} />
                       {views[`mine-${detailCanvas.id}`] ?? 0}
                     </span>
-                    <span>{detailCanvas.nodeCount} 个节点</span>
+                    <span>
+                      {detailCanvas.nodeCount} 个节点 · {detailCanvas.edgeCount ?? 0} 条连线
+                      {detailCanvas.groupCount ? ` · ${detailCanvas.groupCount} 个编组` : ""}
+                    </span>
                     <span>更新于 {formatUpdated(detailCanvas.updatedAt)}</span>
                     {detailCanvas.publishPendingCount > 0 && (
                       <span className="text-rose-300">

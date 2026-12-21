@@ -47,6 +47,54 @@ const shotSchema = z.object({
   dialogue: z.string().max(1000),
 });
 
+// 参考语义开关 (直播复刻第二批）: when this node is wired/@-referenced
+// into a downstream generation, which aspects of it may be taken —
+// 只参考商品 / 人物 / 场景 / 构图 / 动作 — each with a 0–100 weight.
+// All on = ordinary full reference (the default for every older
+// document). A person-swap / product-swap edge narrows this further
+// at generation time (see mergeReferenceMedia).
+const refSemanticWeightsSchema = z.object({
+  product: z.number().int().min(0).max(100).default(100),
+  person: z.number().int().min(0).max(100).default(100),
+  scene: z.number().int().min(0).max(100).default(80),
+  composition: z.number().int().min(0).max(100).default(80),
+  action: z.number().int().min(0).max(100).default(80),
+});
+const DEFAULT_REF_SEMANTICS = {
+  product: true,
+  person: true,
+  scene: true,
+  composition: true,
+  action: true,
+  weights: { product: 100, person: 100, scene: 80, composition: 80, action: 80 },
+};
+const refSemanticsSchema = z
+  .object({
+    product: z.boolean().default(true),
+    person: z.boolean().default(true),
+    scene: z.boolean().default(true),
+    composition: z.boolean().default(true),
+    action: z.boolean().default(true),
+    weights: refSemanticWeightsSchema.default({ ...DEFAULT_REF_SEMANTICS.weights }),
+  })
+  .default(DEFAULT_REF_SEMANTICS);
+type RefSemantics = z.infer<typeof refSemanticsSchema>;
+
+// A/B 保留旧版： every regeneration that would overwrite a node's
+// media/text first archives the outgoing take here, so the user can
+// compare A/B, restore the old take, or download it. Newest first.
+const nodeVersionSchema = z.object({
+  id: z.string().min(1).max(80),
+  label: z.string().max(40).default(""),
+  mediaUrl: z.string().max(4000).default(""),
+  posterUrl: z.string().max(4000).default(""),
+  thumbUrl: z.string().max(4000).default(""),
+  content: z.string().max(20000).default(""),
+  version: z.string().max(10).default(""),
+  createdAt: z.string().max(40).default(""),
+  jobId: z.string().max(64).default(""),
+});
+
 const nodeSchema = z.object({
   id: z.string().min(1).max(64),
   // "compose" = 视频合成 node: upstream video/
@@ -134,12 +182,21 @@ const nodeSchema = z.object({
   // generation, or by the Agent — until the user unlocks it. Redoing
   // one asset therefore leaves every locked asset untouched.
   locked: z.boolean().default(false),
+  // 参考语义： what downstream generation may take from this node.
+  refSemantics: refSemanticsSchema,
+  // A/B old takes kept on regeneration (see nodeVersionSchema).
+  versions: z.array(nodeVersionSchema).max(20).default([]),
 });
 
 const edgeSchema = z.object({
   id: z.string().min(1).max(64),
   from: z.string().min(1).max(64),
   to: z.string().min(1).max(64),
+  // 手动连线换人/换品： "person-swap" = the upstream character
+  // replaces only the person in the downstream node (scene /
+  // composition / action / product stay); "product-swap" = the
+  // upstream product replaces only the product. "" = ordinary wire.
+  kind: z.enum(["", "person-swap", "product-swap"]).default(""),
 });
 
 const groupSchema = z.object({
@@ -197,6 +254,16 @@ const publishResultSchema = z.object({
   url: z.string().max(4000).default(""),
   message: z.string().max(1000).default(""),
   at: z.string().max(40).default(""),
+  // 挂车回填： per-platform product-link attachment outcome and
+  // AI-generated-content disclosure outcome, written back by the
+  // publishing Agent from what it actually saw on the platform.
+  cartStatus: z
+    .enum(["none", "pending", "attached", "failed", "needs-login"])
+    .default("none"),
+  aiDisclosure: z
+    .enum(["pending", "labeled", "not-needed", "failed"])
+    .default("pending"),
+  productUrl: z.string().max(4000).default(""),
 });
 const publishItemSchema = z.object({
   id: z.string().min(1).max(64),
@@ -210,6 +277,21 @@ const publishItemSchema = z.object({
     .enum(["pending", "copy-ready", "publishing", "published", "needs-login", "failed", "scheduled"])
     .default("pending"),
   scheduledAt: z.string().max(40).default(""),
+  // 挂车发布： the product to attach as a shopping link/cart on
+  // publish, plus the AI-generated-content disclosure to set.
+  // cartStatus/aiDisclosure are the queue-level rollup; the
+  // per-platform truth lives in results[].cartStatus/aiDisclosure
+  // and is backfilled by the publishing Agent.
+  productName: z.string().max(200).default(""),
+  productUrl: z.string().max(4000).default(""),
+  attachCart: z.boolean().default(false),
+  cartStatus: z
+    .enum(["none", "pending", "attached", "failed", "needs-login"])
+    .default("none"),
+  aiDisclosure: z
+    .enum(["pending", "labeled", "not-needed", "failed"])
+    .default("pending"),
+  aiLabelText: z.string().max(120).default("内容由AI生成"),
   copies: z.array(publishCopySchema).max(20).default([]),
   results: z.array(publishResultSchema).max(20).default([]),
   createdAt: z.string().max(40).default(""),
@@ -253,6 +335,10 @@ const canvasSummarySchema = z.object({
   id: z.string(),
   title: z.string(),
   nodeCount: z.number(),
+  // 画布库： edge/group counts beside the node count, so the home
+  // library shows the real shape of every canvas at a glance.
+  edgeCount: z.number(),
+  groupCount: z.number(),
   // 待发布 queue items not yet published, so the home page can show
   // the 待发布 badge and jump straight into the right canvas's center.
   publishPendingCount: z.number(),
@@ -302,6 +388,11 @@ function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "t
     genStage: "none",
     sampleNodeId: "",
     locked: false,
+    refSemantics: {
+      ...DEFAULT_REF_SEMANTICS,
+      weights: { ...DEFAULT_REF_SEMANTICS.weights },
+    },
+    versions: [],
     ...partial,
   };
 }
@@ -395,7 +486,12 @@ function stripPresetExample(data: CanvasData): { data: CanvasData; changed: bool
 const nodeTypeSchema = z.enum(["text", "image", "video", "audio", "script", "compose", "config", "sequence"]);
 // "cancelled" is generation-job only (user pressed 停止生成); agent
 // runs reuse this schema but never take that value.
-const jobStatusSchema = z.enum(["queued", "running", "done", "failed", "cancelled"]);
+// "awaiting-backfill" （生成与回传解耦）: generation finished and the
+// result is staged on the job row, but applying it to the node has
+// not landed (node deleted meanwhile, canvas gone, write raced).
+// The staged result is never lost and never regenerated —
+// retryGenerationBackfill applies it.
+const jobStatusSchema = z.enum(["queued", "running", "awaiting-backfill", "done", "failed", "cancelled"]);
 
 // Locked on-image wording for 艺术字/海报/贺卡/招牌/封面类图片：
 // the exact main/subtitle text the generated image must carry.
@@ -481,6 +577,42 @@ function normalizeLockedText(value: string): string {
   return value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
 
+// 额度消耗预估： what one enqueue is expected to consume, counted in
+// generation jobs by kind (video = 1 条 per job, image = count 张，
+// audio = 1 条； text/script/compose-merge spend no media quota).
+// An estimate of consumption only — Muse exposes no exact account
+// balance, so this never claims a remaining count.
+const quotaEstimateSchema = z.object({
+  video: z.number(),
+  image: z.number(),
+  audio: z.number(),
+  label: z.string(),
+});
+type QuotaEstimate = z.infer<typeof quotaEstimateSchema>;
+function estimateQuota(
+  nodeType: string,
+  count: number,
+  isComposeJob: boolean,
+): QuotaEstimate {
+  const video = nodeType === "video" && !isComposeJob ? 1 : 0;
+  const image = nodeType === "image" ? Math.max(1, Math.min(8, count)) : 0;
+  const audio = nodeType === "audio" ? 1 : 0;
+  const parts: string[] = [];
+  if (video) parts.push("视频额度 1 条");
+  if (image) parts.push(`图片生成 ${image} 张`);
+  if (audio) parts.push("音频生成 1 条");
+  return {
+    video,
+    image,
+    audio,
+    label: parts.length
+      ? `预估消耗：${parts.join(" + ")}（按生成任务数估算，不代表账号剩余额度）`
+      : isComposeJob || nodeType === "compose"
+        ? "预估消耗：合成拼片不耗生成额度"
+        : "预估消耗：文本/脚本不耗媒体生成额度",
+  };
+}
+
 const referenceMediaSchema = z.object({
   nodeId: z.string().max(64),
   title: z.string().max(200),
@@ -492,6 +624,14 @@ const referenceMediaSchema = z.object({
   // just naming nodes in prompt text: "character-three-view" |
   // "scene" | "prop" | "storyboard-frame" | "" (plain context).
   role: z.string().max(40).default(""),
+  // 参考语义 for this reference: which aspects downstream may take
+  // （商品/人物/场景/构图/动作） and their weights. Filled from the
+  // stored node's switches (narrowed by a person/product-swap edge)
+  // in mergeReferenceMedia, whatever the caller passed.
+  semantics: refSemanticsSchema,
+  // "person-swap" / "product-swap" when the wire that brought this
+  // reference in is a 手动连线换人/换品 edge, else "".
+  swapKind: z.enum(["", "person-swap", "product-swap"]).default(""),
 });
 
 const jobSchema = z.object({
@@ -513,6 +653,9 @@ const jobSchema = z.object({
   resultShots: z.array(shotSchema),
   error: z.string(),
   taskId: z.string().nullable(),
+  spawnedAt: z.string().nullable(),
+  claimedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });
@@ -555,6 +698,9 @@ function toJob(row: JobRow): GenerationJob {
     resultShots: parseJson(row.resultShotsJson, []),
     error: row.error,
     taskId: row.taskId,
+    spawnedAt: row.spawnedAt?.toISOString() ?? null,
+    claimedAt: row.claimedAt?.toISOString() ?? null,
+    finishedAt: row.finishedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   };
@@ -634,6 +780,8 @@ function summarizeCanvas(row: CanvasRow): CanvasSummary {
     id: row.id,
     title: data.title || row.title || "未命名画布",
     nodeCount: data.nodes.length,
+    edgeCount: data.edges.length,
+    groupCount: data.groups.length,
     publishPendingCount: (data.publishQueue ?? []).filter(
       (it) => it.status !== "published",
     ).length,
@@ -798,6 +946,41 @@ function isCharacterAsset(node: CanvasNode): boolean {
 
 type ReferenceMedia = z.infer<typeof referenceMediaSchema>;
 
+const REF_SEMANTIC_LABEL: Record<string, string> = {
+  product: "商品",
+  person: "人物",
+  scene: "场景",
+  composition: "构图",
+  action: "动作",
+};
+
+// One-line human summary of a reference's semantic switches, used in
+// the generation task message: 只参考人物（权重100），不参考商品/场景…
+function refSemanticsLine(sem: RefSemantics): string {
+  const keys = ["product", "person", "scene", "composition", "action"] as const;
+  const on = keys.filter((k) => sem[k]);
+  const off = keys.filter((k) => !sem[k]);
+  if (!off.length)
+    return `参考语义：全部参考（${on.map((k) => `${REF_SEMANTIC_LABEL[k]}权重${sem.weights[k]}`).join("、")}）`;
+  return `参考语义：只参考${on.map((k) => `${REF_SEMANTIC_LABEL[k]}（权重${sem.weights[k]}）`).join("、") || "（无）"}；不参考${off.map((k) => REF_SEMANTIC_LABEL[k]).join("、")}（这些方面按提示词/其他参考来，不要照抄这张参考的）`;
+}
+
+// A 手动连线换人/换品 edge narrows the reference to exactly one
+// aspect at full weight, whatever the node's own switches say.
+function swapSemantics(kind: string, base: RefSemantics): RefSemantics {
+  if (kind === "person-swap")
+    return {
+      product: false, person: true, scene: false, composition: false, action: false,
+      weights: { ...base.weights, person: 100 },
+    };
+  if (kind === "product-swap")
+    return {
+      product: true, person: false, scene: false, composition: false, action: false,
+      weights: { ...base.weights, product: 100 },
+    };
+  return base;
+}
+
 // Merge caller-supplied references with the node's real upstream
 // media (direct parents + @mentions in its own prompt), filling in
 // stored URLs and role tags. Order: 分镜图 first (video first frame),
@@ -810,6 +993,13 @@ function mergeReferenceMedia(
   supplied: ReferenceMedia[],
 ): ReferenceMedia[] {
   const byId = new Map(data.nodes.map((n) => [n.id, n]));
+  // 手动连线换人/换品 wires into this target, by upstream node id.
+  const swapKindByParent = new Map<string, "" | "person-swap" | "product-swap">();
+  if (target) {
+    for (const e of data.edges) {
+      if (e.to === target.id && e.kind) swapKindByParent.set(e.from, e.kind);
+    }
+  }
   const merged = new Map<string, ReferenceMedia>();
   const put = (ref: ReferenceMedia) => {
     const stored = byId.get(ref.nodeId);
@@ -835,6 +1025,13 @@ function mergeReferenceMedia(
               (stored.type === "video" || stored.type === "compose")
             ? "reference-video"
             : ref.role || (stored ? referenceRoleOf(stored) : ""),
+      // 参考语义： the stored node's switches are the truth; a
+      // person/product-swap wire narrows them to that one aspect.
+      swapKind: swapKindByParent.get(ref.nodeId) ?? ref.swapKind ?? "",
+      semantics: swapSemantics(
+        swapKindByParent.get(ref.nodeId) ?? ref.swapKind ?? "",
+        stored?.refSemantics ?? ref.semantics ?? DEFAULT_REF_SEMANTICS,
+      ),
     };
     if (!existing || (!existing.url && next.url)) merged.set(ref.nodeId, next);
   };
@@ -853,6 +1050,8 @@ function mergeReferenceMedia(
         url: parent.mediaUrl,
         content: parent.content.trim().slice(0, 2000),
         role: referenceRoleOf(parent),
+        semantics: parent.refSemantics,
+        swapKind: swapKindByParent.get(parent.id) ?? "",
       });
     }
     for (const node of data.nodes) {
@@ -864,6 +1063,8 @@ function mergeReferenceMedia(
         url: node.mediaUrl,
         content: node.content.trim().slice(0, 2000),
         role: referenceRoleOf(node),
+        semantics: node.refSemantics,
+        swapKind: "",
       });
     }
   }
@@ -927,7 +1128,7 @@ function generationTaskMessage(job: GenerationJob): string {
     ? job.referenceMedia
         .map(
           (r) =>
-            `- 「${r.title}」（${r.type}${r.role && REFERENCE_ROLE_LABEL[r.role] ? `，参考角色：${REFERENCE_ROLE_LABEL[r.role]}` : ""}）${r.url ? `媒体：${r.url}` : "无媒体"}${r.content ? `，内容：${r.content}` : ""}`,
+            `- 「${r.title}」（${r.type}${r.role && REFERENCE_ROLE_LABEL[r.role] ? `，参考角色：${REFERENCE_ROLE_LABEL[r.role]}` : ""}${r.swapKind === "person-swap" ? "，换人物手动连线" : r.swapKind === "product-swap" ? "，换品手动连线" : ""}）${r.url ? `媒体：${r.url}` : "无媒体"}；${refSemanticsLine(r.semantics ?? DEFAULT_REF_SEMANTICS)}${r.content ? `，内容：${r.content}` : ""}`,
         )
         .join("\n")
     : "（无）";
@@ -991,6 +1192,29 @@ function generationTaskMessage(job: GenerationJob): string {
                       )
                       .join("；")}）。有媒体链接的必须全部下载成本地文件、作为参考图真实传入生成工具（多参模式，一张都不能漏）：主图锁定商品整体款式/配色/材质/Logo，细节图锁定材质、做工与接口，场景图只参考使用场景与氛围、商品外观仍以主图为准。同一商品只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。参考图下载不下来就调用 failGeneration 说明，不要凭空画一个别的商品凑数。标「商品定版图」且还没生成好的，是纯文字模式：严格按提示词里的外观设定文字生成同一件商品（款式/配色/材质/细节逐项对齐，设定没写的 Logo/图案/配件不要自己加），保证全套素材是同一件货。`
                   : "";
+  // 参考语义 + 换人/换品手动连线 lock: per-reference switches decide
+  // what may be taken from each reference; a swap wire replaces
+  // exactly one aspect and keeps everything else from the target.
+  const narrowedRefs = job.referenceMedia.filter((r) =>
+    ["product", "person", "scene", "composition", "action"].some(
+      (k) => !(r.semantics ?? DEFAULT_REF_SEMANTICS)[k as keyof RefSemantics],
+    ),
+  );
+  const personSwapRefs = job.referenceMedia.filter((r) => r.swapKind === "person-swap");
+  const productSwapRefs = job.referenceMedia.filter((r) => r.swapKind === "product-swap");
+  const semanticsLock = [
+    narrowedRefs.length
+      ? `参考语义锁定（最高优先级）：每张参考图只许取它标明的方面——${narrowedRefs.map((r) => `「${r.title}」${refSemanticsLine(r.semantics ?? DEFAULT_REF_SEMANTICS)}`).join("；")}。权重越高的方面越要严格对齐参考，关掉的方面绝不照抄这张参考（按提示词或其它参考生成）。`
+      : "",
+    personSwapRefs.length
+      ? `换人物锁定（最高优先级）：${personSwapRefs.map((r) => `「${r.title}」`).join("、")}是用户手动连线换进来的人物（角色卡/三视图）：只把画面里的人物换成这个人——脸型五官、发型发色、服装、体型严格按这张参考；场景、构图、动作、商品和镜头全部保持目标画面/提示词不变，不要顺手换场景或改动作。人物参考下载不下来就 failGeneration 说明，不要凭空画一个陌生人冒充。`
+      : "",
+    productSwapRefs.length
+      ? `换品锁定（最高优先级）：${productSwapRefs.map((r) => `「${r.title}」`).join("、")}是用户手动连线换进来的商品：只把画面里的商品换成这一件——款式、配色、材质、Logo 严格按商品参考；人物、场景、构图、动作全部保持目标画面/提示词不变，不要改款、不要多加配件、不要出现原商品或其它品牌。商品参考下载不下来就 failGeneration 说明，不要凭空画别的商品凑数。`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   return [
     `你是「Muse无限画布」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
@@ -1009,6 +1233,7 @@ function generationTaskMessage(job: GenerationJob): string {
     `参考媒体（上游/@引用节点，已按 分镜图→三视图→场景→道具→参考视频 排序，生成时必须真实传入）：`,
     refs,
     storyboardLock,
+    semanticsLock,
     textLock ? textLockPromptBlock(textLock) : "",
     ``,
     `执行步骤：`,
@@ -1021,9 +1246,9 @@ function generationTaskMessage(job: GenerationJob): string {
     `3.4 视频文件上传前必须转成手机能直接播的格式：ffmpeg -y -i <生成视频> -c:v libx264 -pix_fmt yuv420p -profile:v high -crf 23 -maxrate 2500k -bufsize 5000k -c:a aac -movflags +faststart <临时目录>/play.mp4（moov 放文件头、码率别太高，手机直连才能边下边播、拖进度；转码失败就上传原文件，不要因此让整个 job 失败）。上传的是这个 play.mp4。`,
     `3.5 视频节点必须抽封面帧（画布靠封面图秒显画面，不能等浏览器加载视频）：用 exec 跑 ffmpeg -y -ss 0.5 -i <视频本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败就改 -ss 0 再试；还失败才跳过，不要因此让整个 job 失败）。封面图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "poster.jpg"），拿到 posterUrl。`,
     `3.6 图片节点必须做缩略图（原图约 1MB，画布节点只显示小图、点开才看原图，不然一墙资产卡加载不出来全是黑的）：用 exec 跑 ffmpeg -y -i <图片本地路径> -vf scale=480:-2 -q:v 4 <临时目录>/thumb.jpg（失败就跳过，不要因此让整个 job 失败）。缩略图同样用 uploadMedia 上传（mimeType "image/jpeg"，filename "thumb.jpg"），拿到 thumbUrl。多图时只给第一张（mediaUrl 那张）做缩略图。`,
-    `4. 成功后用 artifact.invoke_action 调用 completeGeneration 回填：媒体类参数 {"jobId":"${job.id}","mediaUrl":"<uploadMedia 返回的 url>"}（视频另加 "posterUrl":"<封面图 url>"，图片另加 "thumbUrl":"<缩略图 url>"，多图时另加 "extraMediaUrls":[...]）；文本类用 {"jobId":"${job.id}","textResult":"<文本>"}；脚本类用 {"jobId":"${job.id}","shots":[...]}。` +
+    `4. 生成与回传解耦（两步，缺一不可）：先用 artifact.invoke_action 调用 stageGenerationResult 把结果暂存到任务上（参数同回填：媒体类 {"jobId":"${job.id}","mediaUrl":"<uploadMedia 返回的 url>"}，视频另加 "posterUrl"，图片另加 "thumbUrl"，多图另加 "extraMediaUrls":[...]；文本类 {"jobId":"${job.id}","textResult":"<文本>"}；脚本类 {"jobId":"${job.id}","shots":[...]}），暂存成功后结果就不会丢；再调用 retryGenerationBackfill，参数 {"jobId":"${job.id}"}，把暂存结果应用到节点。若返回 status="awaiting-backfill"，说明结果已暂存、只是还没落到节点（节点被删/画布变化等），不要重新生成、不要重复上传，在结束前再 retryGenerationBackfill 一次即可，仍是 awaiting-backfill 就直接结束，用户会在画布上点「重试回传」。` +
       (textLock
-        ? `本 job 有锁定文案，回填必须另带验字报告 "textCheck":{"main":"<验字时图上实际的主标题>","subtitle":"<图上实际的副标题，没有填空字符串>","extras":["<每张 extraMediaUrls 图上实际的主标题，按顺序>"],"extraText":"<图上锁定文案以外的多余文字，没有填空字符串>"}。服务端会逐字核对，报告和锁定文案对不上就拒绝交付并告诉你期望/实际——被拒就按 2.5 修字或重生成后重新回填，不要改报告凑数。`
+        ? `本 job 有锁定文案，stageGenerationResult 必须另带验字报告 "textCheck":{"main":"<验字时图上实际的主标题>","subtitle":"<图上实际的副标题，没有填空字符串>","extras":["<每张 extraMediaUrls 图上实际的主标题，按顺序>"],"extraText":"<图上锁定文案以外的多余文字，没有填空字符串>"}。服务端会逐字核对，报告和锁定文案对不上就拒绝交付并告诉你期望/实际——被拒就按 2.5 修字或重生成后重新回填，不要改报告凑数。`
         : ""),
     `5. 任何一步失败（工具不可用、额度不足、内容被拒等），用 artifact.invoke_action 调用 failGeneration，参数 {"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
     ``,
@@ -1071,7 +1296,7 @@ function timelineMergeTaskMessage(job: GenerationJob): string {
     `3. 用 exec 下载每个片段和配音文件到临时目录（curl -L）。某个文件下载失败就 failGeneration 说明哪个片段下不下来，不要跳过它假装拼好。`,
     `4. 用 ffmpeg 拼接：先把各片段统一到相同分辨率/帧率（按画幅 ${job.params.aspect}：9:16→720x1280，16:9→1280x720，1:1→960x960，3:4→960x1280，4:5→864x1080，4:3→960x720；scale+pad 保持比例不拉伸，fps=24，编码 libx264 + aac、-pix_fmt yuv420p、-crf 23、-maxrate 2500k、-movflags +faststart，让手机能边下边播），再 concat 成整集；有配音轨时把配音混入（amix 或直接替换/叠加，配音为主、片段原声压低或静音），配音比视频短就补静音、长就截断到视频长度。ffmpeg 不可用或拼接报错且修不好，failGeneration 如实说明原因。`,
     `4.5 选段方案（用户在合成节点里排的顺序/裁剪/转场，写在上面「片段清单」里，行如「片段「标题」(id:…) 裁剪 1.0-5.0s 转场：叠化」）：片段顺序严格按方案来，不要按标题重排；裁剪用 -ss 入点 -to 出点只取该段（出点写「结尾」或超过片段实际时长就取到结尾，入点超过时长就 failGeneration 说明哪段裁剪越界）；转场指该片段与下一片段之间：硬切=直接 concat，叠化=xfade transition=fade、淡入淡出=fadeblack、闪白=fadewhite、左滑=slideleft、右滑=slideright，转场时长 0.5 秒（片段裁剪后不足 1 秒就缩短到其一半），音频同步 acrossfade；xfade 实在拼不出来时退回硬切拼接成片，不要因此让整个合成失败。方案里没提到的片段按原顺序整段硬切接在后面。`,
-    `5. 合成文件用 artifact.invoke_action 调用 uploadMedia 上传：{"dataBase64":{"$file":"<合成文件本地路径>"},"mimeType":"video/mp4","filename":"<集名>-整集.mp4"}，拿到 url。再抽封面帧（画布靠封面图秒显成片画面）：ffmpeg -y -ss 0.5 -i <合成文件本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败改 -ss 0；还失败才跳过，不要因此让合成失败），封面图用 uploadMedia 上传（mimeType "image/jpeg"）拿到 posterUrl。最后调用 completeGeneration：{"jobId":"${job.id}","mediaUrl":"<url>","posterUrl":"<封面图 url>"}。`,
+    `5. 合成文件用 artifact.invoke_action 调用 uploadMedia 上传：{"dataBase64":{"$file":"<合成文件本地路径>"},"mimeType":"video/mp4","filename":"<集名>-整集.mp4"}，拿到 url。再抽封面帧（画布靠封面图秒显成片画面）：ffmpeg -y -ss 0.5 -i <合成文件本地路径> -frames:v 1 -vf scale=480:-2 -q:v 4 <临时目录>/poster.jpg（失败改 -ss 0；还失败才跳过，不要因此让合成失败），封面图用 uploadMedia 上传（mimeType "image/jpeg"）拿到 posterUrl。最后生成与回传解耦：先调用 stageGenerationResult 暂存 {"jobId":"${job.id}","mediaUrl":"<url>","posterUrl":"<封面图 url>"}，再调用 retryGenerationBackfill {"jobId":"${job.id}"} 应用到节点；返回 awaiting-backfill 就不要重新合成，结果已暂存，用户会点「重试回传」。`,
     `6. 任何一步失败，调用 failGeneration：{"jobId":"${job.id}","error":"<给用户看的中文失败原因，简短具体>"}，然后结束。`,
     ``,
     `只做这一个合成 job，不要顺手改画布上其他节点。`,
@@ -1160,7 +1385,7 @@ async function failStaleJobs(ctx: Ctx, rows: JobRow[]): Promise<JobRow[]> {
     const error = "生成超时没有返回，点「重试」重新生成。";
     await db
       .update(schema.generationJobs)
-      .set({ status: "failed", error, updatedAt: new Date() })
+      .set({ status: "failed", error, finishedAt: new Date(), updatedAt: new Date() })
       .where(eq(schema.generationJobs.id, row.id));
     await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) =>
       node.generationJobId === row.id
@@ -1607,7 +1832,7 @@ const PUBLISH_GUIDE = [
   `发布确认门（铁律）：对外发布是高风险动作，每条都必须有用户当场明确确认（待发布中心点「全自动发布」后在确认框点「确认发布」，或用户消息里明确说发布这一条到哪些平台）。没有明确确认时只许生成/修改文案并汇报待确认，绝不打开创作者中心上传、绝不代发；确认只对当次这一条和所选平台有效，不沿用到其他条目。`,
   `平台入口（首批五家，浏览器自动化真实路径）：抖音 https://creator.douyin.com/（内容管理→发布视频）、快手 https://cp.kuaishou.com/（内容发布）、小红书 https://creator.xiaohongshu.com/（发布笔记→上传视频）、微信视频号 https://channels.weixin.qq.com/（内容管理→视频→发表动态）、微博 https://weibo.com/（发微博上传视频/创作者中心）。其余平台（B站、今日头条/西瓜、百家号等）尚未接入，用户勾了也不要假装能发，在汇报里说明待接入。`,
   `文案生成（发布文案生成技能）：先 getCanvas 读 publishQueue 里对应条目（用户需求里带条目 id）和视频节点内容/分镜，理解视频讲什么；为每个目标平台分别写：抖音=钩子标题+口语正文+热门话题；快手=直白标题+接地气描述+最多3个话题；小红书=笔记体标题（关键词靠前）+分段正文+3-5个精准话题；视频号=稳重短标题（6-16字）+简洁描述+2-3个话题；微博=话题体正文（#话题#）+一句话钩子。activity 写适合的平台活动/挑战标签（没有把握的活动不要编造活动名，写通用活动标签方向即可）。写好后调用 updatePublishItem：{canvasId, itemId, status:"copy-ready", copies:[{platform,title,body,hashtags,activity}]}，platform 用条目 platforms 里的 id。不要建画布节点冒充文案。`,
-  `全自动发布（全自动发布技能）：先 getCanvas 读 publishQueue 对应条目，核对视频 url、封面 url、各平台文案和已有 results——results 里 status=published 的平台直接跳过（防重复发布），只发未成功的目标平台。逐平台用浏览器打开创作者中心：先检查登录态（页面显示用户昵称/头像才算已登录）。未登录、要扫码、要短信验证码、要人脸/风控验证时：立即停下该平台，调用 updatePublishItem 把该平台 result 置 needs-login（message 写清去哪个平台扫码/短信），条目状态置 needs-login，继续下一个平台；绝不代输密码、验证码，绝不绕过风控。已登录则上传视频文件（videoUrl 是 ./blobs/ 相对路径就拼 daemon 空间地址下载成本地文件再上传，http(s) 直接下载）、选/传封面、填该平台标题/正文/话题/活动标签、按条目 scheduledAt 设平台定时（有的话）、发布；发布后回作品管理确认真的出现，拿到作品链接再回填 result {platform,status:"published",url,message:"",at:当前时间ISO}。上传失败/审核拦截/页面异常就回填 failed+具体原因，不要重试到触发风控。全部平台处理完：全成功条目状态 published；有 needs-login 则 needs-login；其余失败则 failed。最后 postAgentReply 汇报逐平台结果（成功链接/待登录平台/失败原因），没真发出去的绝不写已发布。`,
+  `全自动发布（全自动发布技能）：先 getCanvas 读 publishQueue 对应条目，核对视频 url、封面 url、各平台文案和已有 results——results 里 status=published 的平台直接跳过（防重复发布），只发未成功的目标平台。逐平台用浏览器打开创作者中心：先检查登录态（页面显示用户昵称/头像才算已登录）。未登录、要扫码、要短信验证码、要人脸/风控验证时：立即停下该平台，调用 updatePublishItem 把该平台 result 置 needs-login（message 写清去哪个平台扫码/短信），条目状态置 needs-login，继续下一个平台；绝不代输密码、验证码，绝不绕过风控。已登录则上传视频文件（videoUrl 是 ./blobs/ 相对路径就拼 daemon 空间地址下载成本地文件再上传，http(s) 直接下载）、选/传封面、填该平台标题/正文/话题/活动标签、按条目 scheduledAt 设平台定时（有的话）、发布；发布后回作品管理确认真的出现，拿到作品链接再回填 result {platform,status:"published",url,message:"",at:当前时间ISO}。挂车：条目 attachCart=true 且有 productUrl 时，发布时在平台的商品/挂车入口把该商品链接挂上（抖音挂车/小黄车、快手商品、视频号商品橱窗等以平台实际入口为准），挂好后在该平台 result 回填 cartStatus="attached" 并带 productUrl；平台没有挂车入口/商品审核不过/链接无效就回填 cartStatus="failed"+message 写清原因，不要假装挂上了；要登录验证就 cartStatus="needs-login"。条目级 cartStatus 同步回填（任一平台 attached 且其余无 failed 填 attached，有 failed 填 failed，待登录填 needs-login）。AI标识：发布时按平台要求勾选/填写 AI生成内容标识（文案用条目 aiLabelText，默认「内容由AI生成」），标好回填该平台 result aiDisclosure="labeled"；平台发布页没有 AI 标识入口就回填 "not-needed" 并在 message 注明；勾选失败回填 "failed"+原因。条目级 aiDisclosure 同步回填。上传失败/审核拦截/页面异常就回填 failed+具体原因，不要重试到触发风控。全部平台处理完：全成功条目状态 published；有 needs-login 则 needs-login；其余失败则 failed。最后 postAgentReply 汇报逐平台结果（成功链接/待登录平台/失败原因），没真发出去的绝不写已发布。`,
   `创作者收益资格（实名、粉丝门槛、活动规则）由各平台决定，不要向用户承诺收益；文案里不要写保证上热门/保证收益之类的话。`,
 ].join("\n");
 
@@ -1856,6 +2081,7 @@ function agentTaskMessage(args: {
     args.skillName ? `用户选的技能：/${args.skillName}` : `用户没选技能，按普通创作需求处理。`,
     skillGuide ? `技能行为定义：${skillGuide}` : "",
     CREATION_FLOW_GUIDE,
+    `多任务并行：同一会话最多 4 个任务同时执行，你可能和别的任务同时在同一画布建节点。只动你自己新建/被 @指定的节点，节点 id 用带 runId 后缀的唯一串；每次 applyCanvasOps 前先 getCanvas 看最新画布，避开别人刚建的节点组（放更右侧/下方空白），绝不覆盖、移动或删除并行任务与用户的节点。用户中途补充的要求会作为独立并行任务进来，不用等你。`,
     s.permission === "confirm-generate"
       ? `权限：生成前确认。只做规划和建节点/连线/写提示词（样片节点也只建不生成），不要调用 enqueueGeneration；汇报里列清待生成清单，请用户确认后在画布点「立即生成」或把权限切回自动再继续。`
       : s.permission === "confirm-delete"
@@ -1976,8 +2202,13 @@ async function spawnAgentRunTask(
   }
 }
 
-// 任务中插话 queue: when no run in the session is active, spawn the
-// oldest waiting （排队中， taskId null) run exactly as it was sent —
+// 多任务并行 （直播复刻）: up to this many Agent runs execute at
+// once in one session; 补充 messages beyond the cap queue and are
+// promoted as slots free up.
+const AGENT_PARALLEL_MAX = 4;
+
+// 任务中插话 queue: while fewer than AGENT_PARALLEL_MAX runs are
+// active, spawn the oldest waiting （排队中， taskId null) run —
 // content, skill, settings, attachments and references all come
 // from the stored message/run rows. Called when a run finishes
 // (postAgentReply), on panel poll (listAgentMessages, covers a
@@ -1993,10 +2224,10 @@ async function promoteNextQueuedAgentRun(ctx: Ctx, sessionId: string): Promise<v
       .orderBy(desc(schema.agentRuns.createdAt))
       .limit(100);
     const runs = recent.reverse();
-    const active = runs.some(
+    const activeCount = runs.filter(
       (r) => r.status === "running" || (r.status === "queued" && r.taskId),
-    );
-    if (active) return;
+    ).length;
+    if (activeCount >= AGENT_PARALLEL_MAX) return;
     const next = runs.find((r) => r.status === "queued" && !r.taskId);
     if (!next) return;
     const msgRows = await db
@@ -2044,7 +2275,7 @@ async function promoteNextQueuedAgentRun(ctx: Ctx, sessionId: string): Promise<v
     if (spawned) {
       await db
         .update(schema.agentRuns)
-        .set({ taskId, progress: "排队结束，正在执行…", updatedAt: new Date() })
+        .set({ taskId, progress: "并行槽位空出，正在执行…", updatedAt: new Date() })
         .where(eq(schema.agentRuns.id, next.id));
       return;
     }
@@ -2126,6 +2357,258 @@ function providerError(status: number, data: Record<string, unknown>): string {
   if (status === 401 || status === 403) return `Key 无效或没权限（${status}）${msg ? "：" + msg.slice(0, 160) : ""}`;
   if (status === 429) return `厂商限流/余额不足（429）${msg ? "：" + msg.slice(0, 160) : ""}`;
   return `厂商接口返回 ${status}${msg ? "：" + msg.slice(0, 200) : ""}`;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 生成与回传解耦 + A/B 保留旧版                                       */
+/*                                                                    */
+/* Generation and backfill are two steps: stageGenerationResult     */
+/* stores the finished result on the job row (status                */
+/* "awaiting-backfill"), retryGenerationBackfill applies the staged */
+/* result to the node. If applying cannot land (node deleted,       */
+/* canvas gone), the result stays staged — never lost, never        */
+/* regenerated — and the user retries the backfill from the canvas. */
+/* Applying archives the node's outgoing take into node.versions    */
+/* (A/B 保留旧版） before overwriting, so 重跑 never destroys the     */
+/* previous version. completeGeneration = stage + apply in one call */
+/* for older callers.                                               */
+/* ------------------------------------------------------------------ */
+
+const generationResultRequestSchema = z.object({
+  jobId: z.string().min(1).max(64),
+  mediaUrl: z.string().max(4000).optional(),
+  posterUrl: z.string().max(4000).optional(),
+  thumbUrl: z.string().max(4000).optional(),
+  extraMediaUrls: z.array(z.string().max(4000)).max(7).optional(),
+  textResult: z.string().max(20000).optional(),
+  shots: z.array(shotSchema).max(60).optional(),
+  // 验字报告 for jobs with locked on-image wording: what the
+  // generating agent actually read on the image, character by
+  // character. Required there — staging refuses a mismatch.
+  textCheck: z
+    .object({
+      main: z.string().max(120),
+      subtitle: z.string().max(160).default(""),
+      extras: z.array(z.string().max(120)).max(7).default([]),
+      extraText: z.string().max(200).default(""),
+    })
+    .optional(),
+});
+type GenerationResultArgs = z.infer<typeof generationResultRequestSchema>;
+
+async function loadJobRow(ctx: Ctx, jobId: string): Promise<JobRow> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db
+    .select()
+    .from(schema.generationJobs)
+    .where(eq(schema.generationJobs.id, jobId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) throw new Error(`生成任务不存在：${jobId}`);
+  return row;
+}
+
+// Stage a finished result on the job row without touching the
+// node. The 验字 gate runs here: a garbled locked-text image is
+// refused at staging, so it can never be backfilled later either.
+async function stageGenerationResultInternal(
+  ctx: Ctx,
+  args: GenerationResultArgs,
+): Promise<JobRow> {
+  const db = ctx.db<typeof schema>();
+  const row = await loadJobRow(ctx, args.jobId);
+  if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+    return row;
+  }
+  const mediaUrl = (args.mediaUrl ?? "").trim();
+  const posterUrl = (args.posterUrl ?? "").trim();
+  const thumbUrl = (args.thumbUrl ?? "").trim();
+  const extraMediaUrls = (args.extraMediaUrls ?? []).map((u) => u.trim()).filter(Boolean);
+  const textResult = args.textResult ?? "";
+  const shots = args.shots ?? [];
+  if (!mediaUrl && !textResult.trim() && shots.length === 0) {
+    throw new Error("stageGenerationResult 需要 mediaUrl、textResult 或 shots 至少一项");
+  }
+  const jobParams = parseJson(row.paramsJson, { textLock: null as TextLock | null });
+  const textLock =
+    row.nodeType === "image" && mediaUrl
+      ? (jobParams.textLock ?? extractTextLock(row.prompt, row.title))
+      : null;
+  if (textLock) {
+    const reject = async (detail: string): Promise<never> => {
+      const prev = row.error.match(/验字未通过（第(\d+)次）/);
+      const attempt = (prev ? Number(prev[1]) : 0) + 1;
+      await db
+        .update(schema.generationJobs)
+        .set({
+          error: `验字未通过（第${attempt}次）：${detail}已拒绝交付，正在自动修字/重生成…`.slice(0, 1000),
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.generationJobs.id, args.jobId));
+      throw new Error(
+        `验字未通过（第${attempt}次），已拒绝交付：${detail}请局部修字（原图作参考、只改错字）或整张重生成，重新真实看图逐字验字后再调用 stageGenerationResult 并带 textCheck 报告；最多自动修/重生成 3 次，仍不过就调用 failGeneration 说明文字验字未通过，不要把乱码图回填。`,
+      );
+    };
+    const check = args.textCheck ?? {
+      main: "",
+      subtitle: "",
+      extras: [] as string[],
+      extraText: "",
+    };
+    if (!args.textCheck) {
+      await reject(
+        `这张图的主标题锁定为「${textLock.main}」${textLock.subtitle ? `、副标题「${textLock.subtitle}」` : ""}，暂存没有带验字报告 textCheck。先真实看图逐字转写图上实际文字。`,
+      );
+    }
+    const mismatches: string[] = [];
+    if (normalizeLockedText(check.main) !== normalizeLockedText(textLock.main)) {
+      mismatches.push(`主标题应为「${textLock.main}」，图上实际写成「${check.main || "（没读到字）"}」`);
+    }
+    if (normalizeLockedText(check.subtitle) !== normalizeLockedText(textLock.subtitle)) {
+      mismatches.push(
+        textLock.subtitle
+          ? `副标题应为「${textLock.subtitle}」，图上实际写成「${check.subtitle || "（没读到字）"}」`
+          : `没有锁定副标题，图上却多出小字「${check.subtitle}」`,
+      );
+    }
+    if (check.extras.length !== extraMediaUrls.length) {
+      mismatches.push(
+        `多版小样有 ${extraMediaUrls.length} 张，验字报告 extras 只有 ${check.extras.length} 条，每一版都要逐字验`,
+      );
+    } else {
+      check.extras.forEach((extra, i) => {
+        if (normalizeLockedText(extra) !== normalizeLockedText(textLock.main)) {
+          mismatches.push(`第 ${i + 2} 版主标题应为「${textLock.main}」，图上实际写成「${extra || "（没读到字）"}」`);
+        }
+      });
+    }
+    if (normalizeLockedText(check.extraText)) {
+      mismatches.push(`图上还有锁定文案以外的多余文字「${check.extraText}」`);
+    }
+    if (mismatches.length) await reject(`${mismatches.join("；")}。`);
+  }
+  const now = new Date();
+  await db
+    .update(schema.generationJobs)
+    .set({
+      status: "awaiting-backfill",
+      resultMediaUrl: mediaUrl,
+      resultPosterUrl: posterUrl,
+      resultThumbUrl: thumbUrl,
+      extraMediaUrlsJson: JSON.stringify(extraMediaUrls),
+      resultText: textResult,
+      resultShotsJson: JSON.stringify(shots),
+      error: "",
+      updatedAt: now,
+    })
+    .where(eq(schema.generationJobs.id, args.jobId));
+  return {
+    ...row,
+    status: "awaiting-backfill",
+    resultMediaUrl: mediaUrl,
+    resultPosterUrl: posterUrl,
+    resultThumbUrl: thumbUrl,
+    extraMediaUrlsJson: JSON.stringify(extraMediaUrls),
+    resultText: textResult,
+    resultShotsJson: JSON.stringify(shots),
+    error: "",
+    updatedAt: now,
+  };
+}
+
+// Apply a staged result to its node. Idempotent: re-applying the
+// same staged result does not re-archive or duplicate siblings.
+// When the node is gone the job stays "awaiting-backfill" with the
+// result staged, ready for 重试回传 — generation is never rerun.
+async function applyStagedGeneration(
+  ctx: Ctx,
+  row: JobRow,
+): Promise<{ nodeFound: boolean; status: z.infer<typeof jobStatusSchema> }> {
+  const db = ctx.db<typeof schema>();
+  if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
+    return { nodeFound: true, status: row.status };
+  }
+  const mediaUrl = row.resultMediaUrl;
+  const posterUrl = row.resultPosterUrl;
+  const thumbUrl = row.resultThumbUrl;
+  const extraMediaUrls = parseJson<string[]>(row.extraMediaUrlsJson, []);
+  const textResult = row.resultText;
+  const shots = parseJson<z.infer<typeof shotSchema>[]>(row.resultShotsJson, []);
+  if (!mediaUrl && !textResult.trim() && shots.length === 0) {
+    throw new Error("这个任务还没有暂存的生成结果，等生成完成后再回传。");
+  }
+  const nodeFound = await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) => {
+    if (node.type === "config") {
+      return [{ ...node, status: "done" as const, generationError: "", generationStartedAt: null }];
+    }
+    // A/B 保留旧版： archive the outgoing take before overwriting.
+    const outgoingChanged =
+      (mediaUrl && node.mediaUrl && node.mediaUrl !== mediaUrl) ||
+      (row.nodeType === "text" && textResult.trim() && node.content.trim() && node.content !== textResult);
+    const versions = outgoingChanged
+      ? [
+          {
+            id: `ver-${row.id}`.slice(0, 80),
+            label: node.version || `旧版 ${node.versions.length + 1}`,
+            mediaUrl: node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl,
+            posterUrl: node.posterUrl,
+            thumbUrl: node.thumbUrl,
+            content: node.content,
+            version: node.version,
+            createdAt: new Date().toISOString(),
+            jobId: node.generationJobId ?? "",
+          },
+          ...node.versions.filter((v) => v.id !== `ver-${row.id}`.slice(0, 80)),
+        ].slice(0, 20)
+      : node.versions;
+    const done: CanvasNode = {
+      ...node,
+      status: "done",
+      generationError: "",
+      generationStartedAt: null,
+      review: node.review === "discarded" ? "pending" : node.review,
+      versions,
+    };
+    if (mediaUrl) {
+      done.mediaUrl = mediaUrl;
+      done.localOnly = false;
+      done.posterUrl = posterUrl;
+      done.thumbUrl = thumbUrl;
+    }
+    if (row.nodeType === "text" && textResult.trim()) done.content = textResult;
+    if (row.nodeType === "script" && shots.length) done.shots = shots;
+    const siblings = extraMediaUrls.map((url, i) => ({
+      ...done,
+      id: `${row.nodeId}-extra-${row.id}-${i + 1}`.slice(0, 64),
+      title: `${node.title} ${i + 2}`,
+      mediaUrl: url,
+      posterUrl: "",
+      thumbUrl: "",
+      x: node.x + 380 * (i + 1),
+      groupId: null,
+      generationJobId: null,
+      versions: [],
+    }));
+    return [done, ...siblings];
+  });
+  const now = new Date();
+  if (nodeFound) {
+    await db
+      .update(schema.generationJobs)
+      .set({ status: "done", error: "", finishedAt: now, updatedAt: now })
+      .where(eq(schema.generationJobs.id, row.id));
+    return { nodeFound: true, status: "done" };
+  }
+  await db
+    .update(schema.generationJobs)
+    .set({
+      status: "awaiting-backfill",
+      error: "结果已生成并暂存，待回传：目标节点不在画布上（可能被删了）。把节点找回来或恢复后点「重试回传」，不用重新生成、不耗额度。",
+      updatedAt: now,
+    })
+    .where(eq(schema.generationJobs.id, row.id));
+  return { nodeFound: false, status: "awaiting-backfill" };
 }
 
 export const Actions = {
@@ -2268,6 +2751,159 @@ export const Actions = {
         deletedJobs: jobRows.length,
         deletedSessions: sessionRows.length,
       };
+    },
+  }),
+
+  exportCanvasLibrary: defineAction({
+    description:
+      "Exports the whole canvas library (or the canvases named by canvasIds) as one backup package: every canvas document with its node/edge/group counts, for download, backup and migration. Media stays at its space URLs inside the documents.",
+    request: z.object({
+      canvasIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+    }),
+    response: z.object({
+      exportedAt: z.string(),
+      canvasCount: z.number(),
+      totalNodes: z.number(),
+      totalEdges: z.number(),
+      canvases: z.array(
+        z.object({
+          id: z.string(),
+          title: z.string(),
+          nodeCount: z.number(),
+          edgeCount: z.number(),
+          groupCount: z.number(),
+          createdAt: z.string(),
+          updatedAt: z.string(),
+          data: canvasSchema,
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db
+        .select()
+        .from(schema.canvases)
+        .orderBy(desc(schema.canvases.updatedAt))
+        .limit(200);
+      const wanted = args.canvasIds?.length ? new Set(args.canvasIds) : null;
+      const picked = rows.filter((row) => !wanted || wanted.has(row.id));
+      const canvases = picked.map((row) => {
+        const { data } = parseCanvasRow(row);
+        return {
+          id: row.id,
+          title: data.title || row.title,
+          nodeCount: data.nodes.length,
+          edgeCount: data.edges.length,
+          groupCount: data.groups.length,
+          createdAt: row.createdAt.toISOString(),
+          updatedAt: row.updatedAt.toISOString(),
+          data: { ...data, baseNodeIds: [], baseEdgeIds: [], basePublishIds: [] },
+        };
+      });
+      return {
+        exportedAt: new Date().toISOString(),
+        canvasCount: canvases.length,
+        totalNodes: canvases.reduce((sum, c) => sum + c.nodeCount, 0),
+        totalEdges: canvases.reduce((sum, c) => sum + c.edgeCount, 0),
+        canvases,
+      };
+    },
+  }),
+
+  importCanvasLibrary: defineAction({
+    description:
+      "Imports a canvas-library backup package as brand-new canvases (never overwriting existing ones; title collisions get an 导入 suffix). Blob object URLs are dropped and in-flight generation states reset to failed-with-retry, so an imported canvas is immediately usable.",
+    request: z.object({
+      canvases: z
+        .array(
+          z.object({
+            title: z.string().max(120).default(""),
+            data: canvasSchema,
+          }),
+        )
+        .min(1)
+        .max(50),
+    }),
+    response: z.object({
+      imported: z.array(canvasSummarySchema),
+      totalNodes: z.number(),
+      totalEdges: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db
+        .select({ title: schema.canvases.title })
+        .from(schema.canvases)
+        .limit(500);
+      const takenTitles = new Set(existing.map((row) => row.title));
+      const imported: CanvasSummary[] = [];
+      let totalNodes = 0;
+      let totalEdges = 0;
+      for (const entry of args.canvases) {
+        const stripped = stripPresetExample(entry.data).data;
+        const nodes = stripped.nodes.map((n) => ({
+          ...n,
+          mediaUrl: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+          posterUrl: n.posterUrl.startsWith("blob:") ? "" : n.posterUrl,
+          thumbUrl: n.thumbUrl.startsWith("blob:") ? "" : n.thumbUrl,
+          localOnly: n.mediaUrl.startsWith("blob:") ? true : n.localOnly,
+          status:
+            n.status === "generating" || n.status === "pending"
+              ? ("failed" as const)
+              : n.status,
+          generationError:
+            n.status === "generating" || n.status === "pending"
+              ? "导入的节点生成状态已重置，点「重试」重新生成。"
+              : n.generationError,
+          generationJobId: null,
+          generationStartedAt: null,
+        }));
+        const nodeIds = new Set(nodes.map((n) => n.id));
+        const edges = stripped.edges.filter(
+          (e) => nodeIds.has(e.from) && nodeIds.has(e.to),
+        );
+        let title = (entry.title || stripped.title || "导入的画布").slice(0, 110);
+        if (takenTitles.has(title)) {
+          let suffix = 1;
+          while (takenTitles.has(`${title}（导入${suffix > 1 ? suffix : ""}）`)) suffix += 1;
+          title = `${title}（导入${suffix > 1 ? suffix : ""}）`;
+        }
+        takenTitles.add(title);
+        const now = new Date();
+        const id = `canvas-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        const data: CanvasData = {
+          ...stripped,
+          title,
+          nodes,
+          edges,
+          publishQueue: stripped.publishQueue.map((it) => ({
+            ...it,
+            status: it.status === "publishing" ? ("pending" as const) : it.status,
+          })),
+          baseNodeIds: [],
+          baseEdgeIds: [],
+          basePublishIds: [],
+        };
+        await db.insert(schema.canvases).values({
+          id,
+          title,
+          data: JSON.stringify(data),
+          createdAt: now,
+          updatedAt: now,
+        });
+        totalNodes += nodes.length;
+        totalEdges += edges.length;
+        imported.push(
+          summarizeCanvas({
+            id,
+            title,
+            data: JSON.stringify(data),
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+      }
+      return { imported, totalNodes, totalEdges };
     },
   }),
 
@@ -2577,6 +3213,8 @@ export const Actions = {
       // Active (queued/running) jobs already ahead of this one, so
       // the canvas can show a real queue position.
       queueAhead: z.number(),
+      // 额度消耗预估 for this job (consumption estimate only).
+      quotaEstimate: quotaEstimateSchema,
     }),
     async handler(ctx, args) {
       // 序列 nodes never generate directly — they order clips into
@@ -2726,6 +3364,9 @@ export const Actions = {
         resultShotsJson: "[]",
         error: "",
         taskId: null,
+        spawnedAt: null,
+        claimedAt: null,
+        finishedAt: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -2773,7 +3414,7 @@ export const Actions = {
           taskId = result.taskId;
           await db
             .update(schema.generationJobs)
-            .set({ taskId, updatedAt: new Date() })
+            .set({ taskId, spawnedAt: new Date(), updatedAt: new Date() })
             .where(eq(schema.generationJobs.id, jobId));
         } else {
           spawnError = result.error;
@@ -2787,7 +3428,15 @@ export const Actions = {
           .set({ error: `后台生成任务没派出去，任务在队列里等待领取：${spawnError}`.slice(0, 1000), updatedAt: new Date() })
           .where(eq(schema.generationJobs.id, jobId));
       }
-      return { jobId, status: "queued" as const, spawned, taskId, error: spawnError, queueAhead };
+      return {
+        jobId,
+        status: "queued" as const,
+        spawned,
+        taskId,
+        error: spawnError,
+        queueAhead,
+        quotaEstimate: estimateQuota(args.nodeType, args.params.count, isComposeJob),
+      };
     },
   }),
 
@@ -2805,16 +3454,21 @@ export const Actions = {
           args.canvasId
             ? and(
                 eq(schema.generationJobs.canvasId, args.canvasId),
-                inArray(schema.generationJobs.status, ["queued", "running"]),
+                inArray(schema.generationJobs.status, ["queued", "running", "awaiting-backfill"]),
               )
-            : inArray(schema.generationJobs.status, ["queued", "running"]),
+            : inArray(schema.generationJobs.status, ["queued", "running", "awaiting-backfill"]),
         )
         .orderBy(schema.generationJobs.createdAt)
         .limit(100);
       const fresh = await failStaleJobs(ctx, rows);
       return {
         jobs: fresh
-          .filter((r) => r.status === "queued" || r.status === "running")
+          .filter(
+            (r) =>
+              r.status === "queued" ||
+              r.status === "running" ||
+              r.status === "awaiting-backfill",
+          )
           .map(toJob),
       };
     },
@@ -2853,7 +3507,7 @@ export const Actions = {
         if (runRows[0]?.status === "cancelled") {
           await db
             .update(schema.generationJobs)
-            .set({ status: "cancelled", error: "全自动已停止", updatedAt: new Date() })
+            .set({ status: "cancelled", error: "全自动已停止", finishedAt: new Date(), updatedAt: new Date() })
             .where(eq(schema.generationJobs.id, args.jobId));
           return {
             claimed: false,
@@ -2865,199 +3519,62 @@ export const Actions = {
       const now = new Date();
       await db
         .update(schema.generationJobs)
-        .set({ status: "running", error: "", updatedAt: now })
+        .set({ status: "running", error: "", claimedAt: now, updatedAt: now })
         .where(eq(schema.generationJobs.id, args.jobId));
       return {
         claimed: true,
         status: "running" as const,
-        job: toJob({ ...row, status: "running", error: "", updatedAt: now }),
+        job: toJob({ ...row, status: "running", error: "", claimedAt: now, updatedAt: now }),
       };
     },
   }),
 
-  completeGeneration: defineAction({
+  stageGenerationResult: defineAction({
     description:
-      "Writes a finished generation back onto its canvas node (media URL plus poster frame for video or thumbnail for image, text result, or storyboard shots) and marks the job done; extra image URLs become sibling nodes.",
-    request: z.object({
-      jobId: z.string().min(1).max(64),
-      mediaUrl: z.string().max(4000).optional(),
-      posterUrl: z.string().max(4000).optional(),
-      thumbUrl: z.string().max(4000).optional(),
-      extraMediaUrls: z.array(z.string().max(4000)).max(7).optional(),
-      textResult: z.string().max(20000).optional(),
-      shots: z.array(shotSchema).max(60).optional(),
-      // 验字报告 for jobs with locked on-image wording
-      // （艺术字/海报/贺卡/招牌/封面）: what the generating agent
-      // actually read on the image, character by character.
-      // Required there — the server compares it against the lock
-      // and refuses delivery on any mismatch.
-      textCheck: z
-        .object({
-          main: z.string().max(120),
-          subtitle: z.string().max(160).default(""),
-          extras: z.array(z.string().max(120)).max(7).default([]),
-          extraText: z.string().max(200).default(""),
-        })
-        .optional(),
+      "Stages a finished generation result on its job row without touching the node （生成与回传解耦 step 1): media URL plus poster/thumbnail, text result, or storyboard shots, with the 验字 gate for locked on-image text. The job becomes awaiting-backfill; retryGenerationBackfill then applies it. A staged result is never lost if applying fails.",
+    request: generationResultRequestSchema,
+    response: z.object({
+      ok: z.literal(true),
+      status: jobStatusSchema,
     }),
+    async handler(ctx, args): Promise<{ ok: true; status: z.infer<typeof jobStatusSchema> }> {
+      const row = await stageGenerationResultInternal(ctx, args);
+      return { ok: true, status: row.status };
+    },
+  }),
+
+  retryGenerationBackfill: defineAction({
+    description:
+      "Applies a staged generation result to its canvas node （生成与回传解耦 step 2 / 待回传重试）: archives the node's previous take into its A/B version history, writes the staged media/text/shots, and marks the job done. If the node is missing the job stays awaiting-backfill with the result staged — retrying never regenerates and spends no quota.",
+    request: z.object({ jobId: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.literal(true),
       nodeFound: z.boolean(),
       status: jobStatusSchema,
     }),
-    async handler(
-      ctx,
-      args,
-    ): Promise<{ ok: true; nodeFound: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" }> {
-      const db = ctx.db<typeof schema>();
-      const rows = await db
-        .select()
-        .from(schema.generationJobs)
-        .where(eq(schema.generationJobs.id, args.jobId))
-        .limit(1);
-      const row = rows[0];
-      if (!row) throw new Error(`生成任务不存在：${args.jobId}`);
-      // Terminal jobs are final: a late complete must not resurrect
-      // a failed job (or overwrite a done one), and a job the user
-      // stopped （停止生成） must never write its result back.
-      if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
-        return { ok: true, nodeFound: true, status: row.status };
-      }
-      const mediaUrl = (args.mediaUrl ?? "").trim();
-      const posterUrl = (args.posterUrl ?? "").trim();
-      const thumbUrl = (args.thumbUrl ?? "").trim();
-      const extraMediaUrls = (args.extraMediaUrls ?? []).map((u) => u.trim()).filter(Boolean);
-      const textResult = args.textResult ?? "";
-      const shots = args.shots ?? [];
-      if (!mediaUrl && !textResult.trim() && shots.length === 0) {
-        throw new Error("completeGeneration 需要 mediaUrl、textResult 或 shots 至少一项");
-      }
-      // 验字闸门： a job with locked on-image wording only
-      // completes when the agent's character-by-character report
-      // of what is actually written on the image matches the
-      // lock. A mismatch is refused (job stays running, node
-      // stays 生成中 with the reason on the job) so the agent
-      // fixes/regenerates instead of delivering 乱码.
-      const jobParams = parseJson(row.paramsJson, { textLock: null as TextLock | null });
-      const textLock =
-        row.nodeType === "image" && mediaUrl
-          ? (jobParams.textLock ?? extractTextLock(row.prompt, row.title))
-          : null;
-      if (textLock) {
-        const reject = async (detail: string): Promise<never> => {
-          const prev = row.error.match(/验字未通过（第(\d+)次）/);
-          const attempt = (prev ? Number(prev[1]) : 0) + 1;
-          await db
-            .update(schema.generationJobs)
-            .set({
-              error: `验字未通过（第${attempt}次）：${detail}已拒绝交付，正在自动修字/重生成…`.slice(0, 1000),
-              updatedAt: new Date(),
-            })
-            .where(eq(schema.generationJobs.id, args.jobId));
-          throw new Error(
-            `验字未通过（第${attempt}次），已拒绝交付：${detail}请局部修字（原图作参考、只改错字）或整张重生成，重新真实看图逐字验字后再调用 completeGeneration 并带 textCheck 报告；最多自动修/重生成 3 次，仍不过就调用 failGeneration 说明文字验字未通过，不要把乱码图回填。`,
-          );
-        };
-        const check = args.textCheck ?? {
-          main: "",
-          subtitle: "",
-          extras: [] as string[],
-          extraText: "",
-        };
-        if (!args.textCheck) {
-          await reject(
-            `这张图的主标题锁定为「${textLock.main}」${textLock.subtitle ? `、副标题「${textLock.subtitle}」` : ""}，回填没有带验字报告 textCheck。先真实看图逐字转写图上实际文字。`,
-          );
-        }
-        const mismatches: string[] = [];
-        if (normalizeLockedText(check.main) !== normalizeLockedText(textLock.main)) {
-          mismatches.push(`主标题应为「${textLock.main}」，图上实际写成「${check.main || "（没读到字）"}」`);
-        }
-        if (
-          normalizeLockedText(check.subtitle) !== normalizeLockedText(textLock.subtitle)
-        ) {
-          mismatches.push(
-            textLock.subtitle
-              ? `副标题应为「${textLock.subtitle}」，图上实际写成「${check.subtitle || "（没读到字）"}」`
-              : `没有锁定副标题，图上却多出小字「${check.subtitle}」`,
-          );
-        }
-        if (check.extras.length !== extraMediaUrls.length) {
-          mismatches.push(
-            `多版小样有 ${extraMediaUrls.length} 张，验字报告 extras 只有 ${check.extras.length} 条，每一版都要逐字验`,
-          );
-        } else {
-          check.extras.forEach((extra, i) => {
-            if (normalizeLockedText(extra) !== normalizeLockedText(textLock.main)) {
-              mismatches.push(`第 ${i + 2} 版主标题应为「${textLock.main}」，图上实际写成「${extra || "（没读到字）"}」`);
-            }
-          });
-        }
-        if (normalizeLockedText(check.extraText)) {
-          mismatches.push(`图上还有锁定文案以外的多余文字「${check.extraText}」`);
-        }
-        if (mismatches.length) await reject(`${mismatches.join("；")}。`);
-      }
-      const now = new Date();
-      await db
-        .update(schema.generationJobs)
-        .set({
-          status: "done",
-          resultMediaUrl: mediaUrl,
-          resultPosterUrl: posterUrl,
-          resultThumbUrl: thumbUrl,
-          extraMediaUrlsJson: JSON.stringify(extraMediaUrls),
-          resultText: textResult,
-          resultShotsJson: JSON.stringify(shots),
-          error: "",
-          updatedAt: now,
-        })
-        .where(eq(schema.generationJobs.id, args.jobId));
+    async handler(ctx, args): Promise<{ ok: true; nodeFound: boolean; status: z.infer<typeof jobStatusSchema> }> {
+      const row = await loadJobRow(ctx, args.jobId);
+      const applied = await applyStagedGeneration(ctx, row);
+      return { ok: true, ...applied };
+    },
+  }),
 
-      // Only this node's generation fields change; the prompt and
-      // every other node stay exactly as the user left them. If the
-      // node was deleted meanwhile, the job still completes and the
-      // result stays recorded on the job row.
-      const nodeFound = await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) => {
-        // A 生成配置 hub only mirrors job state; media/text results
-        // belong to its downstream target node, never the hub card.
-        if (node.type === "config") {
-          return [{ ...node, status: "done" as const, generationError: "", generationStartedAt: null }];
-        }
-        const done: CanvasNode = {
-          ...node,
-          status: "done",
-          generationError: "",
-          generationStartedAt: null,
-          // A reshoot of a discarded studio node comes back as
-          // 待确认 for the user to review the new version.
-          review: node.review === "discarded" ? "pending" : node.review,
-        };
-        if (mediaUrl) {
-          done.mediaUrl = mediaUrl;
-          done.localOnly = false;
-          // New media invalidates the old poster/thumbnail;
-          // ensureVideoPosters / ensureImageThumbs backfill when the
-          // agent did not supply a fresh one.
-          done.posterUrl = posterUrl;
-          done.thumbUrl = thumbUrl;
-        }
-        if (row.nodeType === "text" && textResult.trim()) done.content = textResult;
-        if (row.nodeType === "script" && shots.length) done.shots = shots;
-        const siblings = extraMediaUrls.map((url, i) => ({
-          ...done,
-          id: `${row.nodeId}-extra-${row.id}-${i + 1}`.slice(0, 64),
-          title: `${node.title} ${i + 2}`,
-          mediaUrl: url,
-          posterUrl: "",
-          thumbUrl: "",
-          x: node.x + 380 * (i + 1),
-          groupId: null,
-          generationJobId: null,
-        }));
-        return [done, ...siblings];
-      });
-      return { ok: true, nodeFound, status: "done" };
+  completeGeneration: defineAction({
+    description:
+      "Writes a finished generation back onto its canvas node in one call (stage + apply): media URL plus poster frame for video or thumbnail for image, text result, or storyboard shots; extra image URLs become sibling nodes and the previous take is archived into the node's A/B version history. If the node is missing the result stays staged as awaiting-backfill for retryGenerationBackfill instead of being lost.",
+    request: generationResultRequestSchema,
+    response: z.object({
+      ok: z.literal(true),
+      nodeFound: z.boolean(),
+      status: jobStatusSchema,
+    }),
+    async handler(ctx, args): Promise<{ ok: true; nodeFound: boolean; status: z.infer<typeof jobStatusSchema> }> {
+      const staged = await stageGenerationResultInternal(ctx, args);
+      if (staged.status === "done" || staged.status === "failed" || staged.status === "cancelled") {
+        return { ok: true, nodeFound: true, status: staged.status };
+      }
+      const applied = await applyStagedGeneration(ctx, staged);
+      return { ok: true, ...applied };
     },
   }),
 
@@ -3076,7 +3593,7 @@ export const Actions = {
     async handler(
       ctx,
       args,
-    ): Promise<{ ok: true; nodeFound: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" }> {
+    ): Promise<{ ok: true; nodeFound: boolean; status: z.infer<typeof jobStatusSchema> }> {
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -3088,9 +3605,14 @@ export const Actions = {
       if (row.status === "done" || row.status === "failed" || row.status === "cancelled") {
         return { ok: true, nodeFound: true, status: row.status };
       }
+      // A staged result （待回传） is never failed away: it already
+      // generated successfully and only waits to be applied.
+      if (row.status === "awaiting-backfill") {
+        return { ok: true, nodeFound: true, status: row.status };
+      }
       await db
         .update(schema.generationJobs)
-        .set({ status: "failed", error: args.error, updatedAt: new Date() })
+        .set({ status: "failed", error: args.error, finishedAt: new Date(), updatedAt: new Date() })
         .where(eq(schema.generationJobs.id, args.jobId));
       const nodeFound = await patchStoredNode(ctx, row.canvasId, row.nodeId, (node) =>
         node.generationJobId === row.id
@@ -3117,7 +3639,7 @@ export const Actions = {
       cancelled: z.boolean(),
       status: jobStatusSchema.nullable(),
     }),
-    async handler(ctx, args): Promise<{ ok: true; cancelled: boolean; status: "queued" | "running" | "done" | "failed" | "cancelled" | null }> {
+    async handler(ctx, args): Promise<{ ok: true; cancelled: boolean; status: z.infer<typeof jobStatusSchema> | null }> {
       const db = ctx.db<typeof schema>();
       const rows = await db
         .select()
@@ -3126,12 +3648,16 @@ export const Actions = {
         .limit(1);
       const row = rows[0];
       if (!row) return { ok: true, cancelled: false, status: null };
-      if (row.status !== "queued" && row.status !== "running") {
+      if (
+        row.status !== "queued" &&
+        row.status !== "running" &&
+        row.status !== "awaiting-backfill"
+      ) {
         return { ok: true, cancelled: false, status: row.status };
       }
       await db
         .update(schema.generationJobs)
-        .set({ status: "cancelled", error: "已停止生成", updatedAt: new Date() })
+        .set({ status: "cancelled", error: "已停止生成", finishedAt: new Date(), updatedAt: new Date() })
         .where(eq(schema.generationJobs.id, args.jobId));
       // Node back to draft (keep any media it already had); a hub
       // config node mirroring this job is reset by the client poll.
@@ -3304,7 +3830,9 @@ export const Actions = {
       for (const job of jobs) {
         // Terminal outcomes count at finish time; active jobs count now.
         const atMs =
-          job.status === "done" || job.status === "failed"
+          job.status === "done" ||
+          job.status === "failed" ||
+          job.status === "awaiting-backfill"
             ? job.updatedAt.getTime()
             : job.createdAt.getTime();
         const ageMs = nowMs - atMs;
@@ -3332,13 +3860,18 @@ export const Actions = {
           }
           continue;
         }
-        if (job.status !== "done" && job.status !== "failed") continue;
+        if (
+          job.status !== "done" &&
+          job.status !== "failed" &&
+          job.status !== "awaiting-backfill"
+        )
+          continue;
         if (ageMs > 7 * dayMs) continue;
         const quotaFail =
           job.nodeType === "video" &&
           job.status === "failed" &&
           quotaPattern.test(job.error);
-        if (job.status === "done") {
+        if (job.status === "done" || job.status === "awaiting-backfill") {
           target.success7d += 1;
           if (ageMs <= dayMs) target.success24h += 1;
         } else {
@@ -3353,7 +3886,7 @@ export const Actions = {
               lastQuotaFailMs = atMs;
             }
           }
-          if (job.status === "done") {
+          if (job.status === "done" || job.status === "awaiting-backfill") {
             if (lastSuccessMs === null || atMs > lastSuccessMs) {
               lastSuccessMs = atMs;
             }
@@ -3363,7 +3896,7 @@ export const Actions = {
           }
           const day = dailyMap.get(dayKey(atMs));
           if (day) {
-            if (job.status === "done") day.success += 1;
+            if (job.status === "done" || job.status === "awaiting-backfill") day.success += 1;
             else day.failed += 1;
             if (quotaFail) day.quotaFailed += 1;
           }
@@ -3614,6 +4147,18 @@ export const Actions = {
       copies: z.array(publishCopySchema).max(20).optional(),
       results: z.array(publishResultSchema).max(20).optional(),
       scheduledAt: z.string().max(40).optional(),
+      // 挂车 + AI标识 backfill (queue-level rollup; per-platform
+      // truth rides in results[].cartStatus/aiDisclosure).
+      productName: z.string().max(200).optional(),
+      productUrl: z.string().max(4000).optional(),
+      attachCart: z.boolean().optional(),
+      cartStatus: z
+        .enum(["none", "pending", "attached", "failed", "needs-login"])
+        .optional(),
+      aiDisclosure: z
+        .enum(["pending", "labeled", "not-needed", "failed"])
+        .optional(),
+      aiLabelText: z.string().max(120).optional(),
     }),
     response: z.object({
       ok: z.boolean(),
@@ -3632,6 +4177,12 @@ export const Actions = {
         ...current,
         status: args.status ?? current.status,
         scheduledAt: args.scheduledAt ?? current.scheduledAt,
+        productName: args.productName ?? current.productName,
+        productUrl: args.productUrl ?? current.productUrl,
+        attachCart: args.attachCart ?? current.attachCart,
+        cartStatus: args.cartStatus ?? current.cartStatus,
+        aiDisclosure: args.aiDisclosure ?? current.aiDisclosure,
+        aiLabelText: args.aiLabelText ?? current.aiLabelText,
         copies: [...copyByPlatform.values()].slice(0, 20),
         results: [...resultByPlatform.values()].slice(0, 20),
         updatedAt: new Date().toISOString(),
@@ -3645,7 +4196,7 @@ export const Actions = {
 
   sendAgentMessage: defineAction({
     description:
-      "Sends a message to the Agent panel of the canvas named by canvasId: stores the user message with attachments, references and creation settings in a session owned by that canvas, creates an agent run, and spawns the background agent that builds nodes/edges on that canvas only and reports back in the panel. If a run is already active in the session the new message queues （任务中插话） and is spawned automatically in order when the current run finishes.",
+      "Sends a message to the Agent panel of the canvas named by canvasId: stores the user message with attachments, references and creation settings in a session owned by that canvas, creates an agent run, and spawns the background agent that builds nodes/edges on that canvas only and reports back in the panel. 多任务并行： up to 4 runs execute in parallel in one session, so a 补充 message sent mid-task starts immediately alongside the running ones; beyond the cap it queues and is spawned automatically when a slot frees.",
     request: z.object({
       canvasId: canvasIdSchema,
       sessionId: z.string().max(64).nullable().default(null),
@@ -3667,6 +4218,8 @@ export const Actions = {
       // run; queuePosition = how many runs are ahead of it.
       queued: z.boolean(),
       queuePosition: z.number(),
+      // How many runs are executing in parallel after this send.
+      activeRuns: z.number(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -3746,30 +4299,31 @@ export const Actions = {
         updatedAt: now,
       });
 
-      // 任务中插话： a run already active (or earlier messages still
-      // waiting) in this session means this message queues instead
-      // of spawning a second agent onto the same canvas. It is
-      // spawned automatically, in order, when its turn comes
-      // (postAgentReply / panel poll promotion) — no resend needed.
+      // 多任务并行可补充： a message sent while runs execute starts
+      // immediately in parallel (cap AGENT_PARALLEL_MAX); only past
+      // the cap — or behind earlier waiting messages, for fairness —
+      // does it queue, promoted automatically as slots free up.
       const sessionRuns = await db
         .select()
         .from(schema.agentRuns)
         .where(eq(schema.agentRuns.sessionId, sessionId))
         .orderBy(desc(schema.agentRuns.createdAt))
         .limit(100);
-      const ahead = sessionRuns.filter(
-        (r) => r.id !== runId && (r.status === "queued" || r.status === "running"),
-      );
-      if (ahead.length > 0) {
+      const others = sessionRuns.filter((r) => r.id !== runId);
+      const activeCount = others.filter(
+        (r) => r.status === "running" || (r.status === "queued" && r.taskId),
+      ).length;
+      const waitingCount = others.filter(
+        (r) => r.status === "queued" && !r.taskId,
+      ).length;
+      if (activeCount >= AGENT_PARALLEL_MAX || waitingCount > 0) {
         await db
           .update(schema.agentRuns)
           .set({
-            progress: `排队中，前面还有 ${ahead.length} 条，当前任务结束自动执行`,
+            progress: `排队中（并行已满 ${AGENT_PARALLEL_MAX} 个），前面还有 ${waitingCount} 条，有槽位自动执行`,
             updatedAt: new Date(),
           })
           .where(eq(schema.agentRuns.id, runId));
-        // Self-heal: if the runs ahead are only waiting (predecessor
-        // died without reporting), promotion starts the earliest.
         await promoteNextQueuedAgentRun(ctx, sessionId);
         return {
           sessionId,
@@ -3778,7 +4332,8 @@ export const Actions = {
           spawned: false,
           error: null,
           queued: true,
-          queuePosition: ahead.length,
+          queuePosition: waitingCount,
+          activeRuns: activeCount,
         };
       }
 
@@ -3806,7 +4361,16 @@ export const Actions = {
           .set({ status: "failed", error, progress: "启动失败", updatedAt: new Date() })
           .where(eq(schema.agentRuns.id, runId));
       }
-      return { sessionId, messageId, runId, spawned, error: spawnError, queued: false, queuePosition: 0 };
+      return {
+        sessionId,
+        messageId,
+        runId,
+        spawned,
+        error: spawnError,
+        queued: false,
+        queuePosition: 0,
+        activeRuns: spawned ? activeCount + 1 : activeCount,
+      };
     },
   }),
 
@@ -3954,6 +4518,7 @@ export const Actions = {
             genStage: z.enum(["none", "sample", "final"]).default("none"),
             sampleNodeId: z.string().max(64).default(""),
             locked: z.boolean().default(false),
+            refSemantics: refSemanticsSchema,
           }),
         )
         .max(60)
@@ -3989,6 +4554,7 @@ export const Actions = {
             genStage: z.enum(["none", "sample", "final"]).optional(),
             sampleNodeId: z.string().max(64).optional(),
             locked: z.boolean().optional(),
+            refSemantics: refSemanticsSchema.optional(),
           }),
         )
         .max(60)
@@ -4082,6 +4648,7 @@ export const Actions = {
           genStage: spec.genStage,
           sampleNodeId: spec.sampleNodeId,
           locked: spec.locked,
+          refSemantics: spec.refSemantics,
         });
         byId.set(created.id, created);
         addedNodeIds.push(created.id);
@@ -4230,7 +4797,7 @@ export const Actions = {
 
   stopAgentRun: defineAction({
     description:
-      "Stops a 全自动 Agent run at the user's request （停止全自动）: the run and its queued follow-ups become cancelled, its queued/running generations are cancelled (nodes back to draft, late backfills ignored), and already-generated media is kept. The user can resume later with 继续全自动 reusing finished nodes.",
+      "Stops one 全自动 Agent run at the user's request （停止全自动）: only that run becomes cancelled and its queued/running generations are cancelled (nodes back to draft, late backfills ignored); parallel runs and queued 补充 messages keep going. Already-generated media is kept and 继续全自动 can resume reusing finished nodes.",
     request: z.object({ runId: z.string().min(1).max(64) }),
     response: z.object({
       ok: z.literal(true),
@@ -4280,7 +4847,7 @@ export const Actions = {
         if (job.status !== "queued" && job.status !== "running") continue;
         await db
           .update(schema.generationJobs)
-          .set({ status: "cancelled", error: "全自动已停止", updatedAt: new Date() })
+          .set({ status: "cancelled", error: "全自动已停止", finishedAt: new Date(), updatedAt: new Date() })
           .where(eq(schema.generationJobs.id, job.id));
         await patchStoredNode(ctx, job.canvasId, job.nodeId, (node) =>
           node.generationJobId === job.id
@@ -4290,28 +4857,17 @@ export const Actions = {
         cancelledJobs += 1;
       }
 
-      // Queued follow-ups （插话） in the same session stop too, so
-      // nothing restarts the chain behind the user's back.
-      const sessionRuns = await db
-        .select()
-        .from(schema.agentRuns)
-        .where(eq(schema.agentRuns.sessionId, row.sessionId));
-      let cancelledQueued = 0;
-      for (const queued of sessionRuns) {
-        if (queued.id === row.id || queued.status !== "queued") continue;
-        await db
-          .update(schema.agentRuns)
-          .set({ status: "cancelled", progress: "已停止全自动", updatedAt: new Date() })
-          .where(eq(schema.agentRuns.id, queued.id));
-        cancelledQueued += 1;
-      }
+      // 多任务并行： stopping one run never cancels its parallel
+      // siblings or queued 补充 messages — they keep executing.
+      const cancelledQueued = 0;
+      await promoteNextQueuedAgentRun(ctx, row.sessionId);
 
       await db.insert(schema.agentMessages).values({
         id: `msg-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
         sessionId: row.sessionId,
         runId: row.id,
         role: "progress",
-        content: `【全自动·已停止】已取消 ${cancelledJobs} 个未完成生成${cancelledQueued ? `和 ${cancelledQueued} 条排队消息` : ""}，已生成的结果都保留。想接着做就点「继续全自动」，会复用已完成节点不重复生成。`,
+        content: `【全自动·已停止】这个任务已取消 ${cancelledJobs} 个未完成生成，已生成的结果都保留；并行中的其他任务不受影响。想接着做就点「继续全自动」，会复用已完成节点不重复生成。`,
         attachmentsJson: "[]",
         referencesJson: "[]",
         settingsJson: "{}",
@@ -4550,6 +5106,47 @@ export const Actions = {
         createdAt: new Date(),
       });
       return { ok: true as const, id };
+    },
+  }),
+
+  importSkillFromWeb: defineAction({
+    description:
+      "联网入库技能： spawns a background agent that searches the web for the requested skill/workflow （提示词/创作流程）, distills it into a reusable canvas skill with source links, and saves it via createAgentSkill so it appears in Skill 中心 and the Agent skill menu for 一键运行/重跑. No account pool is involved.",
+    request: z.object({
+      keyword: z.string().trim().min(2).max(120),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      spawned: z.boolean(),
+      taskId: z.string().nullable(),
+      error: z.string().nullable(),
+    }),
+    async handler(ctx, args): Promise<{ ok: true; spawned: boolean; taskId: string | null; error: string | null }> {
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select().from(schema.agentSkills).limit(200);
+      const names = existing.map((r) => r.name).join("、") || "（无）";
+      const message = [
+        `你是「Muse无限画布」的技能联网入库任务。用户想把「${args.keyword}」做成一个可复用的画布技能。`,
+        `1. 用 browser.search 联网搜索这个主题的创作流程/提示词方法（中英文都可以搜），打开 2-4 个最相关的真实页面核对内容；只采用页面里真实写的方法，不要编造来源、数据或效果承诺。搜不到可靠资料就如实入库一个「待补充」骨架并在 description 写明联网没找到可靠来源。`,
+        `2. 把方法蒸馏成画布技能模板：适用场景、输入（要用户给什么素材/参数）、分步执行（每步在画布建什么节点：文本/图片/视频/音频/脚本/生成配置、怎么连线、何时 enqueueGeneration 真生成）、质量检查、禁止事项。模板要能被 Agent 直接照着在画布执行，不要写成散文介绍。`,
+        `3. 调用 artifact.invoke_action 的 createAgentSkill 入库：name 用简短中文技能名（≤12字，不要和已有自定义技能重名，已有：${names}；重名就在名字后加「·联网版」），description 一句话说明用途并附来源域名，template 写完整模板并在末尾列「来源：」+ 真实页面 URL（逐字复制搜索/打开得到的完整 URL）。`,
+        `4. 入库后直接结束，不要给用户发消息，不要在画布建节点，不要生成媒体。createAgentSkill 失败就换个名字重试一次。`,
+      ].join("\n");
+      try {
+        const result = await ctx.agent.spawnTask(message, {
+          expectsAction: "createAgentSkill",
+          dedupeKey: `canvas-skill-web-${args.keyword}`,
+        });
+        if (result.ok) return { ok: true as const, spawned: true, taskId: result.taskId, error: null };
+        return { ok: true as const, spawned: false, taskId: null, error: result.error };
+      } catch (e) {
+        return {
+          ok: true as const,
+          spawned: false,
+          taskId: null,
+          error: e instanceof Error ? e.message : String(e),
+        };
+      }
     },
   }),
 

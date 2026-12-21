@@ -55,8 +55,11 @@ export const generationJobs = sqliteTable("generation_jobs", {
   referenceMediaJson: text("reference_media_json").notNull(),
   // "cancelled" = user pressed 停止生成: the job is terminal and a
   // late completeGeneration backfill is ignored, never written.
+  // "awaiting-backfill" = generation finished and its result is
+  // staged on this row, but applying it to the node has not landed
+  // yet （生成与回传解耦）: retrying the backfill never regenerates.
   status: text("status", {
-    enum: ["queued", "running", "done", "failed", "cancelled"],
+    enum: ["queued", "running", "awaiting-backfill", "done", "failed", "cancelled"],
   }).notNull(),
   // Agent run that enqueued this job in 全自动 mode, so 停止全自动
   // can cancel exactly that run's queued/running generations and
@@ -77,6 +80,11 @@ export const generationJobs = sqliteTable("generation_jobs", {
   resultShotsJson: text("result_shots_json").notNull().default("[]"),
   error: text("error").notNull().default(""),
   taskId: text("task_id"),
+  // 五段耗时 stamps (直播复刻）: 入队=createdAt → 派单=spawnedAt →
+  // 接单=claimedAt → 生成/回填 → 完成=finishedAt. Null on old rows.
+  spawnedAt: integer("spawned_at", { mode: "timestamp_ms" }),
+  claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),

@@ -64,6 +64,13 @@
       "when": 1797566611197,
       "tag": "0009_multi_canvas_projects",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797864110109,
+      "tag": "0010_generation_job_stage_timestamps",
+      "breakpoints": true
     }
   ]
 }

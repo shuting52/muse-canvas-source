@@ -126,6 +126,17 @@ export const COMMERCE_DEFAULT_ASPECTS: Record<CommerceAspectKey, CommerceAspect>
   livetitles: "3:4",
 };
 
+// 对标反推 / 对标换品 options: swapProduct keeps the benchmark's
+// structure/rhythm/composition and replaces only the product with
+// the user's own (photo + name + selling points).
+export type BenchmarkOptions = {
+  direction: string;
+  swapProduct: boolean;
+  productName: string;
+  sellingPoints: string;
+  productFile: File | null;
+};
+
 export type CommerceOptions = {
   productName: string;
   sellingPoints: string;
@@ -229,7 +240,7 @@ const COMMERCE_MODEL_STYLES = ["女模特上身", "男模特上身", "手持展�
 
 const TABS: Array<{ kind: PowerToolKind; label: string; desc: string }> = [
   { kind: "commerce", label: "电商工坊", desc: "多参商品图或纯文字描述 → 白底/场景/套图/详情/模特/带货视频/直播标题" },
-  { kind: "benchmark", label: "对标反推", desc: "对标视频 → 剧情结构 / 剪辑逻辑 / 提示词模板" },
+  { kind: "benchmark", label: "对标反推/换品", desc: "对标视频 → 结构/剪辑/模板，可换成你的商品" },
   { kind: "hotdance", label: "热舞导演", desc: "参考图 + 一句话 → 10秒竖屏热舞" },
   { kind: "style", label: "风格复刻", desc: "参考图 → 分析风格 → 同风格生成" },
   { kind: "voice", label: "声音复刻", desc: "声音样本 + 台词 → 配音节点" },
@@ -514,7 +525,7 @@ export function PowerToolsPanel({
   nodeCount: number;
   mediaCount: number;
   onCommerce: (refs: CommerceRefImage[], options: CommerceOptions) => Promise<void>;
-  onBenchmark: (file: File, direction: string) => Promise<void>;
+  onBenchmark: (file: File, options: BenchmarkOptions) => Promise<void>;
   onHotDance: (file: File, bpm: number, style: string, idea: string) => Promise<void>;
   onStyleReplica: (file: File, subject: string, aspect: PowerAspect) => Promise<void>;
   onVoiceClone: (file: File, lines: string, voiceDesc: string) => Promise<void>;
@@ -797,6 +808,10 @@ export function PowerToolsPanel({
   // 对标反推 form
   const [benchmarkFile, setBenchmarkFile] = useState<File | null>(null);
   const [benchmarkDirection, setBenchmarkDirection] = useState("");
+  const [benchmarkSwap, setBenchmarkSwap] = useState(false);
+  const [benchmarkProductName, setBenchmarkProductName] = useState("");
+  const [benchmarkSellingPoints, setBenchmarkSellingPoints] = useState("");
+  const [benchmarkProductFile, setBenchmarkProductFile] = useState<File | null>(null);
 
   // 热舞导演 form
   const [hotFile, setHotFile] = useState<File | null>(null);
@@ -1521,6 +1536,61 @@ export function PowerToolsPanel({
                   className={`${inputCls} resize-none`}
                 />
               </div>
+              <label className="flex cursor-pointer items-center gap-2 rounded-2xl bg-black/25 px-3.5 py-3 text-sm">
+                <input
+                  type="checkbox"
+                  aria-label="对标换品：保留结构节奏，只把商品换成我的"
+                  checked={benchmarkSwap}
+                  onChange={(e) => setBenchmarkSwap(e.target.checked)}
+                  className="h-4 w-4 accent-cyan-300"
+                />
+                <span className="font-medium">对标换品</span>
+                <span className="text-xs text-[var(--dim)]">
+                  保留钩子/节奏/构图，只把原商品换成我的商品
+                </span>
+              </label>
+              {benchmarkSwap && (
+                <div className="flex flex-col gap-3 rounded-2xl bg-black/25 px-3.5 py-3">
+                  <FilePick
+                    label="我的商品图"
+                    accept="image/*"
+                    file={benchmarkProductFile}
+                    onPick={setBenchmarkProductFile}
+                    hint="商品主图，生成时只参考商品（款式/配色/材质/Logo 锁定）"
+                  />
+                  <div>
+                    <label htmlFor="power-benchmark-product" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                      商品名称
+                    </label>
+                    <input
+                      id="power-benchmark-product"
+                      aria-label="换品商品名称"
+                      value={benchmarkProductName}
+                      onChange={(e) => setBenchmarkProductName(e.target.value)}
+                      placeholder="例如：红蓝双色充电头"
+                      className={inputCls}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="power-benchmark-points" className="mb-1.5 block text-xs font-medium text-[var(--dim)]">
+                      核心卖点（一行一条，只写真实的）
+                    </label>
+                    <textarea
+                      id="power-benchmark-points"
+                      aria-label="换品商品核心卖点"
+                      value={benchmarkSellingPoints}
+                      onChange={(e) => setBenchmarkSellingPoints(e.target.value)}
+                      rows={3}
+                      placeholder={"红蓝撞色一眼找到\n小巧便携塞包不占地"}
+                      className={`${inputCls} resize-none`}
+                    />
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-[var(--dim)]">
+                    画布会多建「商品参考·主图 / 商品信息 → 换品带货脚本 → 换品带货视频」，
+                    商品图以换品连线接入（只参考商品），对标视频只参考场景/构图/动作。
+                  </p>
+                </div>
+              )}
               <button
                 type="button"
                 aria-label="开始对标反推：拆剧情结构、剪辑逻辑和提示词模板"
@@ -1530,15 +1600,32 @@ export function PowerToolsPanel({
                     setError("先选一条对标视频，再开始反推。");
                     return;
                   }
+                  if (
+                    benchmarkSwap &&
+                    !benchmarkProductFile &&
+                    !benchmarkProductName.trim()
+                  ) {
+                    setError("对标换品先给商品图或商品名称，不然不知道换成什么。");
+                    return;
+                  }
                   void run(
-                    () => onBenchmark(benchmarkFile, benchmarkDirection.trim()),
-                    "已建好对标反推节点链并开始分析：剧情结构、剪辑逻辑、提示词模板写好会自动填回节点，改编分镜脚本在链尾等你生成分镜表。",
+                    () =>
+                      onBenchmark(benchmarkFile, {
+                        direction: benchmarkDirection.trim(),
+                        swapProduct: benchmarkSwap,
+                        productName: benchmarkProductName.trim(),
+                        sellingPoints: benchmarkSellingPoints.trim(),
+                        productFile: benchmarkProductFile,
+                      }),
+                    benchmarkSwap
+                      ? "已建好对标换品节点链：三路反推开始分析，换品脚本与带货视频在链尾，商品只换品不换结构。"
+                      : "已建好对标反推节点链并开始分析：剧情结构、剪辑逻辑、提示词模板写好会自动填回节点，改编分镜脚本在链尾等你生成分镜表。",
                   );
                 }}
                 className={primaryCls}
               >
                 <IconTarget size={17} />
-                {busy ? "正在上传并建节点链…" : "反推结构、剪辑与模板"}
+                {busy ? "正在上传并建节点链…" : benchmarkSwap ? "对标换品：反推并换成我的商品" : "反推结构、剪辑与模板"}
               </button>
             </div>
           )}

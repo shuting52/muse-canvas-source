@@ -519,7 +519,9 @@ export function AgentPanel({
         sessionRef.current = res.sessionId;
         await fetchData(res.sessionId);
         if (res.queued) {
-          showToast(`已发送 +1，排在队列第 ${res.queuePosition + 1} 位，当前任务结束自动执行`);
+          showToast(`并行已满 4 个，已排队（前面 ${res.queuePosition} 条），有槽位自动执行`);
+        } else if (res.spawned && res.activeRuns > 1) {
+          showToast(`已并行启动（同时执行 ${res.activeRuns} 个任务），不用等上一个`);
         } else if (!res.spawned) {
           showToast("Agent 没能启动，面板里可以重试发送");
         }
@@ -619,7 +621,7 @@ export function AgentPanel({
         const res = await api.stopAgentRun({ runId: run.id });
         showToast(
           res.stopped
-            ? `已停止全自动：取消 ${res.cancelledJobs} 个未完成生成${res.cancelledQueued ? `、${res.cancelledQueued} 条排队消息` : ""}，已生成的结果保留`
+            ? `已停止这个任务：取消 ${res.cancelledJobs} 个未完成生成，已生成的结果保留，并行任务不受影响`
             : "这个任务已经结束了，不用再停",
         );
         await fetchData(run.sessionId);
@@ -1414,7 +1416,7 @@ export function AgentPanel({
                           ? run.progress
                           : queueIdx === 0
                             ? "排队中，马上开始…"
-                            : `排队中 · 前面还有 ${queueIdx} 条，当前任务结束自动执行`}
+                            : `排队等并行槽位 · 前面还有 ${queueIdx} 条，有槽位自动执行`}
                       </span>
                       <span className="text-[var(--dim)]">
                         {Math.max(0, Math.floor((now - new Date(run.createdAt).getTime()) / 1000))}s
@@ -1499,19 +1501,19 @@ export function AgentPanel({
         )}
       </div>
 
-      {/* 任务队列： executing + queued （插话） runs, in order */}
+      {/* 多任务并行： up to 4 runs execute at once; 补充 starts
+          immediately, overflow queues for a free slot. */}
       {activeRuns.length > 0 && (
         <div className="px-3 pt-1">
           <div
             className="rounded-2xl border border-cyan-300/20 bg-cyan-400/8 px-3.5 py-2.5"
             role="status"
-            aria-label={`Agent 任务队列，共 ${activeRuns.length} 条`}
+            aria-label={`Agent 并行任务，共 ${activeRuns.length} 条`}
           >
             <p className="text-xs font-medium text-cyan-100">
-              任务队列 · 共 {activeRuns.length} 条
-              {activeRuns.length > 1 ? `（排队中 ${activeRuns.length - 1} 条）` : ""}
+              并行任务 · 共 {activeRuns.length} 条
               <span className="ml-1.5 font-normal text-[var(--dim)]">
-                执行中也能直接补充要求，发送后排队自动执行
+                最多 4 个同时执行，执行中直接补充要求会并行启动，不用等
               </span>
             </p>
             <div className="mt-1.5 space-y-1">
@@ -1526,7 +1528,7 @@ export function AgentPanel({
                           : "bg-white/10 text-[#c9c9d1]"
                       }`}
                     >
-                      {run.status === "running" ? "执行中" : i === 0 ? "排队中" : `排队第 ${i + 1} 位`}
+                      {run.status === "running" ? `并行执行中 ${i + 1}` : "排队等槽位"}
                     </span>
                     <span className="min-w-0 flex-1 truncate">
                       {msg ? msg.content.replace(/\s+/g, " ").slice(0, 48) : run.progress}
@@ -1796,7 +1798,7 @@ export function AgentPanel({
             rows={3}
             placeholder={
               activeRun
-                ? "Agent 正在执行…直接补充要求（打字或点麦克风说话），发送后排队自动执行"
+                ? "Agent 并行执行中…直接补充要求（打字或点麦克风说话），发送后并行启动，不用等"
                 : "输入想法、剧本，或点麦克风直接说；支持“/”技能、@添加主体，全自动一句话跑完整链"
             }
             onChange={(e) => onInputChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}

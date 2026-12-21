@@ -5,7 +5,11 @@
 // the Agent panel and sends it) / import a custom skill by pasting
 // or uploading .md files / delete custom skills.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+
+const FIELDS = actionFields<typeof Actions>();
 import { PC_SKILLS } from "./pcSkills";
 import { skillCover } from "./skillCovers";
 import {
@@ -2695,11 +2699,14 @@ export function SkillCenter({
   open,
   onClose,
   onRun,
+  onCompare,
   showToast,
 }: {
   open: boolean;
   onClose: () => void;
   onRun: (name: string, template: string, prompt: string) => void;
+  // 重跑对比： open the canvas compare picker for skill results.
+  onCompare?: () => void;
   showToast: (msg: string) => void;
 }) {
   const [custom, setCustom] = useState<CustomSkill[]>([]);
@@ -2715,6 +2722,11 @@ export function SkillCenter({
   const [importError, setImportError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  // 技能联网入库 （直播复刻）: keyword → background agent searches
+  // the web, distills a skill and saves it via createAgentSkill;
+  // we poll the custom list until it lands.
+  const [webKeyword, setWebKeyword] = useState("");
+  const [webImporting, setWebImporting] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const fetchCustom = useCallback(async () => {
@@ -2794,6 +2806,42 @@ export function SkillCenter({
     },
     [disabled, onRun, showToast],
   );
+
+  const importFromWeb = useCallback(async () => {
+    const keyword = webKeyword.trim();
+    if (keyword.length < 2) {
+      showToast("先写要联网入库的技能主题，比如「小红书探店口播」");
+      return;
+    }
+    if (webImporting) return;
+    setWebImporting(true);
+    const before = custom.length;
+    try {
+      const res = await api.importSkillFromWeb({ keyword });
+      if (!res.spawned) {
+        showToast(`联网入库没派出去：${res.error ?? "稍后再试"}`);
+        setWebImporting(false);
+        return;
+      }
+      showToast(`正在联网搜索「${keyword}」并蒸馏成技能入库，好了会出现在自定义里`);
+      setWebKeyword("");
+      setTab("custom");
+      // Poll until the background agent saves it (max ~3 minutes).
+      for (let i = 0; i < 36; i++) {
+        await new Promise((r) => window.setTimeout(r, 5000));
+        const list = await api.listAgentSkills({}).catch(() => null);
+        if (list && list.skills.length > before) {
+          setCustom(list.skills);
+          showToast("联网技能已入库，在自定义里点一键运行/重跑");
+          break;
+        }
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? `联网入库失败：${e.message}` : "联网入库失败，再试一次");
+    } finally {
+      setWebImporting(false);
+    }
+  }, [custom.length, showToast, webImporting, webKeyword]);
 
   const saveImport = useCallback(
     async (parsed: { name: string; description: string; template: string }) => {
@@ -2967,6 +3015,41 @@ export function SkillCenter({
           </div>
         )}
 
+        {!detail && (
+          <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
+            <input
+              aria-label="联网入库技能主题"
+              {...FIELDS.importSkillFromWeb.keyword}
+              value={webKeyword}
+              placeholder="联网入库：输入主题，如「小红书探店口播流程」"
+              onChange={(e) => setWebKeyword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void importFromWeb();
+              }}
+              className="min-w-[200px] flex-1 rounded-full border border-emerald-300/25 bg-black/40 px-3.5 py-2.5 text-sm outline-none placeholder:text-[var(--dim)] focus:border-emerald-300/50"
+            />
+            <button
+              type="button"
+              aria-label="联网搜索并入库技能"
+              disabled={webImporting}
+              onClick={() => void importFromWeb()}
+              className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-emerald-300 px-4 text-sm font-semibold text-[#04150c] transition hover:brightness-110 active:scale-[0.98] disabled:opacity-50"
+            >
+              {webImporting ? "联网入库中…" : "联网入库"}
+            </button>
+            {onCompare && (
+              <button
+                type="button"
+                aria-label="重跑对比：对比画布上的技能结果"
+                onClick={onCompare}
+                className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-violet-300/35 bg-violet-400/10 px-4 text-sm font-medium text-violet-200 transition hover:bg-violet-400/20"
+              >
+                重跑对比
+              </button>
+            )}
+          </div>
+        )}
+
         {importing && !detail && (
           <div className="mx-4 mb-3 rounded-3xl border border-cyan-300/20 bg-black/30 p-3.5">
             <p className="text-sm font-semibold">导入自定义 Skill</p>
@@ -3079,6 +3162,18 @@ export function SkillCenter({
                   className="flex min-h-11 items-center gap-1.5 rounded-full bg-cyan-300 px-5 text-sm font-semibold text-[#04121d] transition hover:brightness-110 disabled:opacity-40">
                   <IconPlay size={15} /> 一键运行
                 </button>
+                <button type="button" aria-label={`重跑技能：${detailName}`} disabled={detailDisabled}
+                  onClick={() => runRow(detail)}
+                  className="flex min-h-11 items-center gap-1.5 rounded-full bg-violet-300 px-4 text-sm font-semibold text-[#1d0a2e] transition hover:brightness-110 disabled:opacity-40">
+                  重跑
+                </button>
+                {onCompare && (
+                  <button type="button" aria-label="对比重跑结果"
+                    onClick={onCompare}
+                    className="flex min-h-11 items-center gap-1.5 rounded-full border border-violet-300/35 bg-violet-400/10 px-4 text-sm font-medium text-violet-200 transition hover:bg-violet-400/20">
+                    对比结果
+                  </button>
+                )}
                 <button type="button" aria-label={detailDisabled ? `启用技能：${detailName}` : `停用技能：${detailName}`}
                   aria-pressed={!detailDisabled} onClick={() => toggleEnabled(detailName)}
                   className={`flex min-h-11 items-center gap-1.5 rounded-full px-4 text-sm font-medium transition ${detailDisabled ? "bg-white/8 hover:bg-white/12" : "bg-emerald-300/15 text-emerald-200"}`}>
@@ -3098,7 +3193,7 @@ export function SkillCenter({
                   ))}
               </div>
               <p className="mt-3 text-xs leading-relaxed text-[var(--dim)]">
-                一键运行会打开 Agent 面板并直接发送带技能要点的消息；运行前可先在画布上选中/加入对话参考节点，或在 Agent 里 @引用素材。
+                一键运行/重跑会打开 Agent 面板并直接发送带技能要点的消息（多任务并行，不用等上一个跑完）；跑完点「对比结果」并排看两版，不满意在对比里直接重跑一侧。
               </p>
             </div>
           ) : rows.length === 0 ? (

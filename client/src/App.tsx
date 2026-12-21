@@ -1,4 +1,4 @@
-// Muse画布大王 — infinite AI creation canvas, media-first (v2).
+// Muse无限画布 — infinite AI creation canvas, media-first (v2).
 //
 // Interaction model: near-black dotted
 // canvas, slim left icon rail, project menu top-left, zoom + minimap
@@ -31,8 +31,21 @@ import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
 import { SkillCenter } from "./skillCenter";
 import {
+  ComparePanel,
+  FiveStageTiming,
+  PlanTablePanel,
+  RefSemanticsEditor,
+  batchDownloadNodes,
+  estimateQuotaBatch,
+  estimateQuotaLabel,
+  planKindLabel,
+  refSemanticsSummary,
+  type PlanRow,
+} from "./liveReplica";
+import {
 COMMERCE_OUTPUT_META,
 PowerToolsPanel,
+type BenchmarkOptions,
 type CommerceOptions,
 type CommerceRefImage,
 type CommerceRefRole,
@@ -111,6 +124,7 @@ IconGroup,
 IconHistory, IconImage,
 IconChat,
 IconLayout,
+IconLayers,
 IconLink,
 IconListManage,
 IconLock,
@@ -146,7 +160,9 @@ const FIELDS = actionFields<typeof Actions>();
 
 type CanvasData = ApiResponse<typeof api, "getCanvas">;
 type CanvasNode = CanvasData["nodes"][number];
-type CanvasEdge = CanvasData["edges"][number];
+type CanvasEdge = Omit<CanvasData["edges"][number], "kind"> & {
+  kind?: "" | "person-swap" | "product-swap";
+};
 type CanvasGroup = CanvasData["groups"][number];
 type Template = CanvasData["templates"][number];
 type HistoryItem = CanvasData["history"][number];
@@ -746,6 +762,15 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     genStage: "none",
     sampleNodeId: "",
     locked: false,
+    refSemantics: {
+      product: true,
+      person: true,
+      scene: true,
+      composition: true,
+      action: true,
+      weights: { product: 100, person: 100, scene: 80, composition: 80, action: 80 },
+    },
+    versions: [],
     ...patch,
   };
 }
@@ -2531,6 +2556,11 @@ function ConfigCard({
                 ? `上游：${parents.map((n) => n.title).join("、")}`
                 : "还没连上游：把文本 / 图片 / 视频 / 音频节点连到左侧圆点"}
             </p>
+            <p className="mt-1 text-[11px] leading-snug text-fuchsia-200/90" role="status" aria-label="组装计数">
+              组装计数：上游 {parents.length} 个（提示词 {counts.prompts} · 参考图 {counts.images} · 参考视频 {counts.videos} · 参考音频 {counts.audios}）
+              {" "}· 组装提示词 {assembledPrompt.length} 字 · 本次生成 {kind === "image" ? `${node.count} 张` : kind === "video" ? `${node.duration}s 视频` : kind === "audio" ? `${node.duration}s 音频` : "1 条文本"}
+              {" "}· 下游 {downstream.length} 个
+            </p>
             <textarea
               aria-label={`${node.title} 补充提示词`}
               value={node.content}
@@ -2559,7 +2589,7 @@ function ConfigCard({
           <div className="flex h-full flex-col">
             <div className="flex items-center gap-2">
               <span className="flex-1 text-xs font-medium text-fuchsia-200">
-                组装后的完整提示词（上游 + 补充 + @展开）
+                组装后的完整提示词（上游 + 补充 + @展开）· {assembledPrompt.length} 字
               </span>
               <button
                 type="button"
@@ -2649,6 +2679,9 @@ function ConfigCard({
             {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)} · 好了自动填回下游节点
           </span>
         </p>
+      )}
+      {genJob && (generating || genJob.status === "done" || genJob.status === "failed") && (
+        <FiveStageTiming job={genJob} />
       )}
       {!generating && node.status === "failed" && (
         <p className="line-clamp-2 pt-1.5 text-xs leading-relaxed text-rose-300" role="status">
@@ -2752,8 +2785,15 @@ function NodeCard({
   onSequenceAddSelected,
   onCreateSample,
   onConfirmSample,
+  groupTitle,
+  groupLocked,
+  onOpenDetail,
 }: {
   node: CanvasNode;
+  // Owning group (for the 防误触 badge) + detail opener.
+  groupTitle: string;
+  groupLocked: boolean;
+  onOpenDetail: (node: CanvasNode) => void;
   selected: boolean;
   highlighted: boolean;
   dimmed: boolean;
@@ -3003,6 +3043,14 @@ function NodeCard({
             <IconLock size={10} /> 已锁定
           </span>
         )}
+        {groupLocked && !node.locked && (
+          <span
+            className="flex shrink-0 items-center gap-0.5 rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
+            title={`在已锁定组「${groupTitle}」里防误触：拖不动、删不掉，点节点看详情，点组标题锁图标解锁`}
+          >
+            <IconLock size={10} /> 组已锁定
+          </span>
+        )}
         {node.status !== "draft" && (
           <span
             className="flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
@@ -3012,6 +3060,19 @@ function NodeCard({
             {status.label}
           </span>
         )}
+        <button
+          type="button"
+          aria-label={`打开节点详情：${node.title}`}
+          title="打开节点详情（点节点卡片也可以）"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenDetail(node);
+          }}
+          className="shrink-0 rounded-full bg-white/8 px-2 py-0.5 text-[10px] font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
+        >
+          详情
+        </button>
       </div>
 
       <div
@@ -4155,6 +4216,7 @@ function GeneratorPanel({
   upstream,
   collapsed,
   lifted,
+  shifted,
   textareaRef,
   onToggleCollapse,
   onClose,
@@ -4170,6 +4232,9 @@ function GeneratorPanel({
   // Timeline dock is expanded below: sit above it so canvas,
   // generator and timeline stay on one screen.
   lifted: boolean;
+  // 节点详情 drawer is open on the right: shift left on wide
+  // screens so the drawer never covers 生成按钮.
+  shifted: boolean;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   onToggleCollapse: () => void;
   onClose: () => void;
@@ -4235,7 +4300,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] md:left-[calc(50%+28px)] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
+      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -4507,7 +4572,17 @@ function GeneratorPanel({
                           : "立即生成"}
             </button>
           </div>
-          <p className="mt-2 text-[11px] text-[var(--dim)]">
+          <p className="mt-2 text-[11px] font-medium text-cyan-200/90" role="status">
+            {estimateQuotaLabel(
+              node.type,
+              node.count,
+              node.type === "compose" || node.studioRole === "timeline",
+            )}
+            {node.mediaUrl || node.content.trim()
+              ? " · 重跑会保留旧版到 A/B 版本历史，不覆盖丢失"
+              : ""}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--dim)]">
             {node.type === "compose"
               ? "点「合成」把连入的片段按顺序拼成成片（音频轨自动混音），好了自动填回这个节点。"
               : node.type === "sequence"
@@ -4628,7 +4703,20 @@ function MenuItem({
 
 type Gesture =
   | { kind: "pan"; pointerId: number; startX: number; startY: number; orig: Viewport; moved: boolean; background: boolean }
-  | { kind: "node"; pointerId: number; ids: string[]; startWorld: { x: number; y: number }; orig: Map<string, { x: number; y: number }> }
+  | {
+      kind: "node";
+      pointerId: number;
+      ids: string[];
+      startWorld: { x: number; y: number };
+      startClient: { x: number; y: number };
+      orig: Map<string, { x: number; y: number }>;
+      // Single-node tap (no drag) opens 节点详情 on pointerup;
+      // null for group-title drags and multi-select drags.
+      tapNodeId: string | null;
+      // Group title of a locked group: drag is refused （防误触）,
+      // a tap just selects the group and hints how to unlock.
+      lockedGroupTitle?: string;
+    }
   | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out"; seq: number }
   | { kind: "marquee"; pointerId: number; startX: number; startY: number }
   | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport };
@@ -4748,6 +4836,53 @@ function sanitizeImport(raw: unknown): {
         : "none",
       sampleNodeId: typeof n.sampleNodeId === "string" ? n.sampleNodeId.slice(0, 64) : "",
       locked: n.locked === true,
+      refSemantics: (() => {
+        const raw =
+          n.refSemantics && typeof n.refSemantics === "object"
+            ? (n.refSemantics as Record<string, unknown>)
+            : {};
+        const weights =
+          raw.weights && typeof raw.weights === "object"
+            ? (raw.weights as Record<string, unknown>)
+            : {};
+        const w = (key: string, fallback: number) =>
+          typeof weights[key] === "number" && Number.isFinite(weights[key])
+            ? clamp(Math.round(weights[key] as number), 0, 100)
+            : fallback;
+        return {
+          product: raw.product !== false,
+          person: raw.person !== false,
+          scene: raw.scene !== false,
+          composition: raw.composition !== false,
+          action: raw.action !== false,
+          weights: {
+            product: w("product", 100),
+            person: w("person", 100),
+            scene: w("scene", 80),
+            composition: w("composition", 80),
+            action: w("action", 80),
+          },
+        };
+      })(),
+      versions: Array.isArray(n.versions)
+        ? (n.versions as Array<Record<string, unknown>>)
+            .filter((v) => v && typeof v === "object")
+            .slice(0, 20)
+            .map((v) => ({
+              id: typeof v.id === "string" && v.id ? v.id.slice(0, 80) : uid(),
+              label: typeof v.label === "string" ? v.label.slice(0, 40) : "",
+              mediaUrl:
+                typeof v.mediaUrl === "string" && !v.mediaUrl.startsWith("blob:")
+                  ? v.mediaUrl.slice(0, 4000)
+                  : "",
+              posterUrl: typeof v.posterUrl === "string" ? v.posterUrl.slice(0, 4000) : "",
+              thumbUrl: typeof v.thumbUrl === "string" ? v.thumbUrl.slice(0, 4000) : "",
+              content: typeof v.content === "string" ? v.content.slice(0, 20000) : "",
+              version: typeof v.version === "string" ? v.version.slice(0, 10) : "",
+              createdAt: typeof v.createdAt === "string" ? v.createdAt.slice(0, 40) : "",
+              jobId: typeof v.jobId === "string" ? v.jobId.slice(0, 64) : "",
+            }))
+        : [],
     });
   }
   const ids = new Set(nodes.map((n) => n.id));
@@ -4757,14 +4892,23 @@ function sanitizeImport(raw: unknown): {
       if (!item || typeof item !== "object") continue;
       const e = item as Record<string, unknown>;
       if (typeof e.from === "string" && typeof e.to === "string" && ids.has(e.from) && ids.has(e.to) && e.from !== e.to) {
-        edges.push({ id: typeof e.id === "string" && e.id ? e.id.slice(0, 64) : uid(), from: e.from, to: e.to });
+        edges.push({
+          id: typeof e.id === "string" && e.id ? e.id.slice(0, 64) : uid(),
+          from: e.from,
+          to: e.to,
+          kind: e.kind === "person-swap" || e.kind === "product-swap" ? e.kind : "",
+        });
       }
     }
   }
   const groups: CanvasGroup[] = Array.isArray(data.groups)
     ? (data.groups as Array<Record<string, unknown>>)
         .filter((g) => typeof g.id === "string")
-        .map((g) => ({ id: (g.id as string).slice(0, 64), title: typeof g.title === "string" ? g.title.slice(0, 120) : "组" }))
+        .map((g) => ({
+          id: (g.id as string).slice(0, 64),
+          title: typeof g.title === "string" ? g.title.slice(0, 120) : "组",
+          locked: g.locked === true,
+        }))
     : [];
   return {
     title: typeof data.title === "string" ? data.title.slice(0, 120) : "未命名项目",
@@ -4871,6 +5015,24 @@ export function CanvasWorkspace({
   // 资产库 (top entry + left rail): search + media-type filter.
   const [assetQuery, setAssetQuery] = useState("");
   const [assetType, setAssetType] = useState<"all" | "image" | "video" | "audio">("all");
+  // 直播复刻：左侧资产墙勾选 / 计划表 / 重跑对比。
+  const [assetChecked, setAssetChecked] = useState<string[]>([]);
+  const [planOpen, setPlanOpen] = useState(false);
+  const [compareIds, setCompareIds] = useState<[string, string] | null>(null);
+  const [comparePickerOpen, setComparePickerOpen] = useState(false);
+  // A/B 对比： current take vs one archived old version of same node.
+  const [compareVersion, setCompareVersion] = useState<{
+    nodeId: string;
+    versionId: string;
+  } | null>(null);
+  // 换人物/换品手动连线： armed from a character/product node, the
+  // next tapped node becomes the swap target.
+  const [swapConnect, setSwapConnect] = useState<{
+    fromId: string;
+    kind: "person-swap" | "product-swap";
+  } | null>(null);
+  const swapConnectRef = useRef<typeof swapConnect>(null);
+  swapConnectRef.current = swapConnect;
   const [generatorCollapsed, setGeneratorCollapsed] = useState(false);
   const [genJobs, setGenJobs] = useState<GenJob[]>([]);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -5000,8 +5162,18 @@ export function CanvasWorkspace({
     nodeId: string;
     dir: "up" | "down";
   } | null>(null);
-  // 一键整理 undo chip: positions before the last organize.
-  const [layoutUndo, setLayoutUndo] = useState<Map<string, { x: number; y: number }> | null>(null);
+  // 一键整理 undo chip: full pre-organize snapshot (positions +
+  // group membership + group lock states), because organize now
+  // also auto-groups and locks — undo must restore all three.
+  const [layoutUndo, setLayoutUndo] = useState<{
+    positions: Map<string, { x: number; y: number }>;
+    groupIds: Map<string, string | null>;
+    groups: CanvasGroup[];
+    createdGroupIds: string[];
+  } | null>(null);
+  // 节点详情： clicking a node (tap without dragging) opens this
+  // detail drawer; drag still moves, shift-click still multi-selects.
+  const [detailNodeId, setDetailNodeId] = useState<string | null>(null);
   const [videoModalId, setVideoModalId] = useState<string | null>(null);
   const [imageModalId, setImageModalId] = useState<string | null>(null);
   const [startCardsOpen, setStartCardsOpen] = useState(false);
@@ -5045,6 +5217,7 @@ export function CanvasWorkspace({
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const toastTimerRef = useRef<number | undefined>(undefined);
   const genJobsRef = useRef<GenJob[]>([]);
+  const mergeJobsRef = useRef<((jobs: GenJob[]) => void) | null>(null);
   // Poster backfill bookkeeping: which missing posters we already
   // asked the server about, and which the client extractor tried.
   const posterSeenRef = useRef(new Set<string>());
@@ -5068,8 +5241,8 @@ export function CanvasWorkspace({
   const lastSavedHashRef = useRef("");
   const bgErrorToastedRef = useRef(false);
   genJobsRef.current = genJobs;
-  const stateRef = useRef({ canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen });
-  stateRef.current = { canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen };
+  const stateRef = useRef({ canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen });
+  stateRef.current = { canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen };
 
   // Overlay self-heal: a modal whose content node is gone (deleted,
   // media cleared) must not linger as an invisible layer — clear
@@ -5084,7 +5257,10 @@ export function CanvasWorkspace({
     if (neighborMenu && !nodes.some((n) => n.id === neighborMenu.nodeId)) {
       setNeighborMenu(null);
     }
-  }, [nodes, videoModalId, imageModalId, neighborMenu]);
+    if (detailNodeId && !nodes.some((n) => n.id === detailNodeId)) {
+      setDetailNodeId(null);
+    }
+  }, [nodes, videoModalId, imageModalId, neighborMenu, detailNodeId]);
 
   useEffect(() => {
     for (const node of nodes) seenNodeIdsRef.current.add(node.id);
@@ -5133,6 +5309,20 @@ export function CanvasWorkspace({
       );
     },
     [openAgent, showToast],
+  );
+
+  // 框选批量下载 （直播复刻）: media bytes / text content, sequential.
+  const downloadSelected = useCallback(
+    async (ids: string[]) => {
+      const targets = stateRef.current.nodes.filter((n) => ids.includes(n.id));
+      if (!targets.length) return;
+      showToast(`正在批量下载 ${targets.length} 个节点…`);
+      const { done, skipped, failed } = await batchDownloadNodes(targets);
+      showToast(
+        `批量下载完成：成功 ${done} 个${skipped ? `，${skipped} 个还没结果跳过` : ""}${failed ? `，${failed} 个下载失败` : ""}`,
+      );
+    },
+    [showToast],
   );
 
   // 设为参考视频 toggle (toolbar button + right-click menu): the
@@ -5192,6 +5382,38 @@ export function CanvasWorkspace({
         locked
           ? `已锁定 ${ids.length} 个资产：重做/批量生成/删除/整理都不会动它们`
           : `已解锁 ${ids.length} 个资产，现在可以改了`,
+      );
+    },
+    [markDirty, showToast],
+  );
+
+  // 编组锁定（防误触）: distinct from the asset lock above. A
+  // locked group's members cannot be dragged (singly or by the
+  // group title), deleted or ungrouped — the accidents that wreck
+  // a tidy board — while clicking a member still opens its detail
+  // and explicit buttons （整组生成/确认、单个生成） still work.
+  // 一键整理 auto-groups + locks; manual 打组 locks too. Unlock
+  // from the group header lock button / group context menu /
+  // node detail.
+  const lockedGroupOf = useCallback(
+    (node: CanvasNode): CanvasGroup | undefined =>
+      node.groupId
+        ? stateRef.current.groups.find((g) => g.id === node.groupId && g.locked)
+        : undefined,
+    [],
+  );
+  const setGroupLocked = useCallback(
+    (groupId: string, locked: boolean) => {
+      const group = stateRef.current.groups.find((g) => g.id === groupId);
+      if (!group || group.locked === locked) return;
+      markDirty();
+      setGroups((list) =>
+        list.map((g) => (g.id === groupId ? { ...g, locked } : g)),
+      );
+      showToast(
+        locked
+          ? `「${group.title}」已锁定防误触：组内节点拖不动、删不掉，点节点看详情`
+          : `「${group.title}」已解锁：现在可以拖动、解组了`,
       );
     },
     [markDirty, showToast],
@@ -5653,6 +5875,12 @@ export function CanvasWorkspace({
         platforms: [...SUPPORTED_PLATFORM_IDS],
         status: "pending",
         scheduledAt: "",
+        productName: "",
+        productUrl: "",
+        attachCart: false,
+        cartStatus: "none",
+        aiDisclosure: "pending",
+        aiLabelText: "内容由AI生成",
         copies: [],
         results: [],
         createdAt: now,
@@ -5719,11 +5947,15 @@ export function CanvasWorkspace({
         const content =
           kind === "copy"
             ? `为待发布条目生成发布文案。条目 id：${item.id}，画布 id：${canvasId}，标题：《${item.title}》，视频节点：${item.nodeId}，目标平台：${platformList}。先 getCanvas 读 publishQueue 该条目和视频节点/分镜内容理解视频讲什么，再按「待发布规则」为每个平台分别写标题/正文/话题标签/活动标签，用 updatePublishItem 回填 copies 并置 status=copy-ready。`
-            : `全自动发布待发布条目。条目 id：${item.id}，画布 id：${canvasId}，标题：《${item.title}》，视频节点：${item.nodeId}，视频 url：${node?.mediaUrl || item.videoUrl}，封面 url：${item.coverUrl || "无（用视频截帧）"}，本次发布平台：${platformList}${item.scheduledAt ? `，排期时间：${item.scheduledAt}（在平台里设定时发布）` : ""}。${published.size ? `已发布平台 ${[...published].map(platformName).join("、")} 必须跳过防重复。` : ""}各平台文案：\n${copyLines || "（条目里还没有文案，先按待发布规则补写并回填，再发布）"}\n按「待发布规则」逐平台打开创作者中心检查登录态：已登录就上传发布并回填真实结果链接，未登录/要验证码就置 needs-login 停下让我扫码，绝不代输密码验证码，绝不编造发布成功。`;
+            : `全自动发布待发布条目。条目 id：${item.id}，画布 id：${canvasId}，标题：《${item.title}》，视频节点：${item.nodeId}，视频 url：${node?.mediaUrl || item.videoUrl}，封面 url：${item.coverUrl || "无（用视频截帧）"}，本次发布平台：${platformList}${item.scheduledAt ? `，排期时间：${item.scheduledAt}（在平台里设定时发布）` : ""}。${published.size ? `已发布平台 ${[...published].map(platformName).join("、")} 必须跳过防重复。` : ""}各平台文案：\n${copyLines || "（条目里还没有文案，先按待发布规则补写并回填，再发布）"}\n挂车：${item.attachCart && item.productUrl ? `发布时挂商品「${item.productName || "商品"}」链接 ${item.productUrl}，逐平台回填 results[].cartStatus（attached/failed/needs-login）+ productUrl，条目级 cartStatus 同步回填` : "本条不挂车"}。AI标识：按「${item.aiLabelText || "内容由AI生成"}」在平台勾选/填写 AI 生成标识，逐平台回填 results[].aiDisclosure（labeled/not-needed/failed），条目级 aiDisclosure 同步回填。按「待发布规则」逐平台打开创作者中心检查登录态：已登录就上传发布并回填真实结果链接，未登录/要验证码就置 needs-login 停下让我扫码，绝不代输密码验证码，绝不编造发布成功、挂车成功或 AI 已标识。`;
         if (kind === "publish") {
           updatePublishItemLocal(item.id, {
             status: "publishing",
             videoUrl: node?.mediaUrl || item.videoUrl,
+            cartStatus:
+              item.attachCart && item.productUrl ? "pending" : item.cartStatus,
+            aiDisclosure:
+              item.aiDisclosure === "labeled" ? "labeled" : "pending",
           });
         }
         const res = await api.sendAgentMessage({
@@ -5902,6 +6134,27 @@ export function CanvasWorkspace({
         );
         if (!ids.length) return;
       }
+      // 编组锁定防误触： members of a locked group cannot be
+      // deleted until the group is unlocked from its header.
+      const groupLockedNodes = stateRef.current.nodes.filter(
+        (n) => ids.includes(n.id) && lockedGroupOf(n),
+      );
+      if (groupLockedNodes.length) {
+        const groupTitles = [
+          ...new Set(
+            groupLockedNodes
+              .map((n) => lockedGroupOf(n)?.title)
+              .filter((t): t is string => Boolean(t)),
+          ),
+        ].join("、");
+        ids = ids.filter((id) => !groupLockedNodes.some((n) => n.id === id));
+        showToast(
+          ids.length
+            ? `${groupLockedNodes.length} 个节点在已锁定组「${groupTitles}」里没删（点组标题锁图标解锁后才能删），其余照常删除`
+            : `这个节点在已锁定组「${groupTitles}」里，点组标题的锁图标解锁后才能删`,
+        );
+        if (!ids.length) return;
+      }
       // 权限：删除确认 — one dialog per delete action.
       if (permissionRef.current === "confirm-delete" && gateBypassRef.current <= 0) {
         const titles = stateRef.current.nodes
@@ -5928,7 +6181,7 @@ export function CanvasWorkspace({
       setSelectedIds((cur) => cur.filter((id) => !idSet.has(id)));
       showToast(ids.length > 1 ? `已删除 ${ids.length} 个节点` : "节点已删除");
     },
-    [askConfirm, markDirty, showToast],
+    [askConfirm, lockedGroupOf, markDirty, showToast],
   );
 
   const duplicateNodes = useCallback(
@@ -6001,10 +6254,16 @@ export function CanvasWorkspace({
   // order), ungrouped nodes fall into semantic lanes by role/type.
   // Inside a zone, nodes form aligned columns by upstream→downstream
   // topological depth with uniform gaps and no overlap; tall columns
-  // wrap into side-by-side stacks. Only x/y change — content, edges,
-  // status and media are untouched — and the pre-layout positions
-  // are kept for one-tap undo. The Agent 整理画布 skill remains for
-  // semantic re-zoning by conversation.
+  // wrap into side-by-side stacks. After layout the lanes become
+  // real groups （自动编组） and every group on the board is locked
+  // （编组锁定防误触： members can't be dragged/deleted/ungrouped
+  // until unlocked from the group header; clicking a node still
+  // opens its detail). Content, edges, status and media are
+  // untouched; locked assets stay exactly where they are and are
+  // not pulled into a new group. The pre-organize snapshot
+  // (positions + membership + lock states) is kept for one-tap
+  // undo. The Agent 整理画布 skill remains for semantic re-zoning
+  // by conversation.
   const layoutAnimRef = useRef<number | undefined>(undefined);
   const autoLayout = useCallback(() => {
     const { nodes: list, edges: links, groups: groupList } = stateRef.current;
@@ -6081,19 +6340,40 @@ export function CanvasWorkspace({
       return 10 + (ranks.length ? Math.min(...ranks) : 3);
     };
 
-    type Zone = { key: string; rank: number; members: CanvasNode[] };
+    type Zone = {
+      key: string;
+      rank: number;
+      members: CanvasNode[];
+      // Existing group this zone belongs to, or the lane name that
+      // becomes a new auto-group after layout.
+      groupId?: string;
+      laneName?: string;
+    };
     const zones: Zone[] = [];
     for (const group of groupList) {
       const members = list.filter((n) => n.groupId === group.id);
-      if (members.length) {
-        zones.push({ key: group.id, rank: zoneRank(group.title, members), members });
+      // Locked assets stay put: they keep their group but take no
+      // slot in the layout (no gap where they would have gone).
+      const movable = members.filter((n) => !n.locked);
+      if (movable.length) {
+        zones.push({
+          key: group.id,
+          rank: zoneRank(group.title, members),
+          members: movable,
+          groupId: group.id,
+        });
       }
     }
-    const groupedIds = new Set(zones.flatMap((z) => z.members.map((n) => n.id)));
+    const groupedIds = new Set(
+      list.filter((n) => n.groupId && groupList.some((g) => g.id === n.groupId)).map((n) => n.id),
+    );
     const laneNames = ["剧本区", "资产/图片区", "分镜表/配置区", "分镜图区", "视频区", "配音区", "合成区"];
     const lanes = new Map<number, CanvasNode[]>();
     for (const node of list) {
       if (groupedIds.has(node.id)) continue;
+      // A locked asset is never moved or pulled into a new group
+      // by organize; it stays exactly where the user pinned it.
+      if (node.locked) continue;
       const rank = roleRank(node);
       const lane = lanes.get(rank) ?? [];
       lane.push(node);
@@ -6104,9 +6384,38 @@ export function CanvasWorkspace({
         key: `lane-${rank}-${laneNames[rank] ?? ""}`,
         rank: rank === 0 ? 0 : rank === 1 ? 1 : 10 + rank,
         members,
+        laneName: laneNames[rank] ?? "整理区",
       });
     }
     zones.sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key));
+
+    // 自动编组： each lane becomes a real, locked group. Titles are
+    // de-duplicated against existing groups （剧本区 → 剧本区 2) so a
+    // second organize never merges two different zones by name;
+    // after the first organize every node is grouped, so re-running
+    // creates no new groups at all.
+    const usedTitles = new Set(groupList.map((g) => g.title));
+    const newGroups: CanvasGroup[] = [];
+    const autoGroupIdByNode = new Map<string, string>();
+    for (const zone of zones) {
+      if (!zone.laneName || !zone.members.length) continue;
+      let title = zone.laneName;
+      for (let i = 2; usedTitles.has(title); i++) title = `${zone.laneName} ${i}`;
+      usedTitles.add(title);
+      const group: CanvasGroup = { id: uid(), title, locked: true };
+      newGroups.push(group);
+      for (const member of zone.members) autoGroupIdByNode.set(member.id, group.id);
+    }
+    // 编组锁定防误触： every group that has members ends the
+    // organize locked, new and existing alike. Empty placeholder
+    // groups (no frame on the board) keep their state.
+    const groupsWithMembers = new Set(
+      list.map((n) => n.groupId).filter((id): id is string => Boolean(id)),
+    );
+    const finalGroups: CanvasGroup[] = [
+      ...groupList.map((g) => (groupsWithMembers.has(g.id) ? { ...g, locked: true } : g)),
+      ...newGroups,
+    ];
 
     // Lay out one zone at a local origin; returns placed positions
     // plus the zone's width/height for shelf packing.
@@ -6179,18 +6488,27 @@ export function CanvasWorkspace({
       rowH = Math.max(rowH, h);
     }
 
-    // Locked assets stay exactly where they are.
-    for (const node of list) {
-      if (node.locked) target.delete(node.id);
-    }
+    // Locked assets stay exactly where they are (they were never
+    // given a layout slot above).
     const before = new Map(list.map((n) => [n.id, { x: n.x, y: n.y }]));
-    setLayoutUndo(before);
+    setLayoutUndo({
+      positions: before,
+      groupIds: new Map(list.map((n) => [n.id, n.groupId])),
+      groups: groupList,
+      createdGroupIds: newGroups.map((g) => g.id),
+    });
     // Clear selection so the whole tidy board (and its lines) shows
     // at full strength instead of selection-focus dimming.
     setSelectedIds([]);
     setSelectedEdgeId(null);
+    setSelectedGroupId(null);
     markDirty();
-    const finalNodes = list.map((n) => ({ ...n, ...(target.get(n.id) ?? { x: n.x, y: n.y }) }));
+    setGroups(finalGroups);
+    const finalNodes = list.map((n) => ({
+      ...n,
+      ...(target.get(n.id) ?? { x: n.x, y: n.y }),
+      groupId: autoGroupIdByNode.get(n.id) ?? n.groupId,
+    }));
 
     // Smooth glide into place (skipped for reduced motion / huge
     // boards), then fit the whole board once.
@@ -6199,6 +6517,14 @@ export function CanvasWorkspace({
       setNodes(finalNodes);
       fitAll(finalNodes);
     } else {
+      // Membership first, so the new group frames glide together
+      // with their members instead of popping in at the end.
+      setNodes(
+        list.map((n) => {
+          const groupId = autoGroupIdByNode.get(n.id);
+          return groupId ? { ...n, groupId } : n;
+        }),
+      );
       const start = performance.now();
       const DURATION = 480;
       let finished = false;
@@ -6231,12 +6557,18 @@ export function CanvasWorkspace({
         } else {
           finished = true;
           window.clearTimeout(fallback);
+          setNodes(finalNodes);
           fitAll(finalNodes);
         }
       };
       layoutAnimRef.current = window.requestAnimationFrame(step);
     }
-    showToast(`已一键整理 ${list.length} 个节点到各自工位，点「撤销整理」可恢复原位`);
+    const lockedGroupCount = finalGroups.filter((g) => g.locked).length;
+    showToast(
+      newGroups.length
+        ? `已一键整理并自动编组：新建 ${newGroups.length} 组（${newGroups.map((g) => g.title).join("、")}），共 ${lockedGroupCount} 组已锁定防误触；点节点看详情，点组标题锁图标解锁`
+        : `已一键整理 ${list.length} 个节点到各自工位，${lockedGroupCount} 组已锁定防误触；点节点看详情，点组标题锁图标解锁`,
+    );
   }, [fitAll, markDirty, showToast]);
 
   const undoLayout = useCallback(() => {
@@ -6244,34 +6576,72 @@ export function CanvasWorkspace({
     if (!before) return;
     window.cancelAnimationFrame(layoutAnimRef.current ?? 0);
     markDirty();
+    // Restore positions, group membership and lock states; nodes
+    // or groups created after the organize are left alone.
     setNodes(
       stateRef.current.nodes.map((n) => {
-        const pos = before.get(n.id);
-        return pos ? { ...n, x: pos.x, y: pos.y } : n;
+        const pos = before.positions.get(n.id);
+        if (!pos) return n;
+        return {
+          ...n,
+          x: pos.x,
+          y: pos.y,
+          groupId: before.groupIds.has(n.id) ? (before.groupIds.get(n.id) ?? null) : n.groupId,
+        };
       }),
     );
+    const restoredIds = new Set(before.groups.map((g) => g.id));
+    const createdIds = new Set(before.createdGroupIds);
+    setGroups([
+      ...before.groups,
+      ...stateRef.current.groups.filter(
+        (g) => !restoredIds.has(g.id) && !createdIds.has(g.id),
+      ),
+    ]);
     setLayoutUndo(null);
-    showToast("已撤销整理，节点回到原位");
+    showToast("已撤销整理，节点回到原位、编组与锁定恢复原样");
   }, [layoutUndo, markDirty, showToast]);
 
   /* ---------- groups & workflow templates ---------- */
 
-  const groupSelected = useCallback(() => {
+  const groupSelected = useCallback((idsArg?: string[]) => {
     const s = stateRef.current;
-    if (s.selectedIds.length < 2) {
+    const ids = idsArg && idsArg.length ? idsArg : s.selectedIds;
+    if (ids.length < 2) {
       showToast("先框选（Shift+拖拽）或 Shift 点选至少 2 个节点再打组");
       return;
     }
-    const group: CanvasGroup = { id: uid(), title: `组 ${s.groups.length + 1}` };
+    // 编组锁定防误触： a member of a locked group cannot be pulled
+    // into a new group until its group is unlocked.
+    const movableIds = ids.filter((id) => {
+      const node = s.nodes.find((n) => n.id === id);
+      return node && !lockedGroupOf(node);
+    });
+    if (movableIds.length < 2) {
+      showToast("选中的节点在已锁定组里，先点组标题的锁图标解锁，再重新打组");
+      return;
+    }
+    // 编组即锁定防误触 (same as 一键整理自动编组）.
+    const group: CanvasGroup = { id: uid(), title: `组 ${s.groups.length + 1}`, locked: true };
     markDirty();
     setGroups((list) => [...list, group]);
-    setNodes((list) => list.map((n) => (s.selectedIds.includes(n.id) ? { ...n, groupId: group.id } : n)));
+    setNodes((list) => list.map((n) => (movableIds.includes(n.id) ? { ...n, groupId: group.id } : n)));
     setSelectedGroupId(group.id);
-    showToast("已打组：拖组标题整体移动，右键组可解组 / 存为工作流");
-  }, [markDirty, showToast]);
+    showToast(
+      movableIds.length < ids.length
+        ? `已打组并锁定防误触（${ids.length - movableIds.length} 个已锁定组内节点没动）：点节点看详情，点组标题锁图标解锁后可拖动/解组`
+        : "已打组并锁定防误触：点节点看详情，点组标题锁图标解锁后可拖动整组/解组",
+    );
+  }, [lockedGroupOf, markDirty, showToast]);
 
   const ungroup = useCallback(
     (groupId: string) => {
+      const group = stateRef.current.groups.find((g) => g.id === groupId);
+      if (group?.locked) {
+        setContextMenu(null);
+        showToast(`「${group.title}」已锁定防误触，点组标题的锁图标解锁后才能解组`);
+        return;
+      }
       markDirty();
       setGroups((list) => list.filter((g) => g.id !== groupId));
       setNodes((list) => list.map((n) => (n.groupId === groupId ? { ...n, groupId: null } : n)));
@@ -6305,7 +6675,9 @@ export function CanvasWorkspace({
           generationJobId: null,
           generationStartedAt: null,
         })),
-        edges: s.edges.filter((e) => nodeIds.includes(e.from) && nodeIds.includes(e.to)),
+        edges: s.edges
+          .filter((e) => nodeIds.includes(e.from) && nodeIds.includes(e.to))
+          .map((e) => ({ ...e, kind: e.kind ?? "" })),
       };
       markDirty();
       setTemplates((list) => [template, ...list].slice(0, 50));
@@ -6488,6 +6860,8 @@ export function CanvasWorkspace({
           url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
           content: n.content.trim().slice(0, 2000),
           role: referenceRoleOf(n),
+          semantics: n.refSemantics,
+          swapKind: "" as const,
         }));
         return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
       }
@@ -6498,6 +6872,11 @@ export function CanvasWorkspace({
           (a, b) =>
             referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b)),
         );
+      const swapKindByParent = new Map(
+        s.edges
+          .filter((e) => e.to === node.id && e.kind)
+          .map((e) => [e.from, e.kind as "person-swap" | "product-swap"]),
+      );
       const referenceMedia = referenceNodes.slice(0, 20).map((n) => ({
         nodeId: n.id,
         title: n.title,
@@ -6505,7 +6884,33 @@ export function CanvasWorkspace({
         url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
         content: n.content.trim().slice(0, 2000),
         role: referenceRoleOf(n),
+        semantics: n.refSemantics,
+        swapKind: swapKindByParent.get(n.id) ?? ("" as const),
       }));
+      // 参考语义 / 换人换品手动连线 lock lines (server enforces the
+      // same from stored nodes + edge kinds as a backstop).
+      const narrowed = referenceNodes.filter(
+        (n) => refSemanticsSummary(n.refSemantics) !== "全部参考",
+      );
+      if (narrowed.length) {
+        lines.push(
+          ``,
+          `参考语义锁定：${narrowed.map((n) => `「${n.title}」${refSemanticsSummary(n.refSemantics)}`).join("；")}。只取打开的方面，权重越高越严格对齐；关掉的方面不要照抄这张参考。`,
+        );
+      }
+      for (const n of referenceNodes) {
+        const kind = swapKindByParent.get(n.id);
+        if (kind === "person-swap")
+          lines.push(
+            ``,
+            `换人物锁定：「${n.title}」是手动连线换进来的人物，只换人物（脸/发型/服装/体型按它），场景、构图、动作、商品保持不变。`,
+          );
+        if (kind === "product-swap")
+          lines.push(
+            ``,
+            `换品锁定：「${n.title}」是手动连线换进来的商品，只换商品（款式/配色/材质/Logo 按它），人物、场景、构图、动作保持不变。`,
+          );
+      }
       // 三视图 → 分镜图 → 镜头视频 lock lines, so the generating
       // agent knows exactly which references to feed and what to
       // keep identical (the server appends the same lock as a
@@ -6741,6 +7146,8 @@ export function CanvasWorkspace({
             url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
             content: n.content.trim().slice(0, 2000),
             role: referenceRoleOf(n),
+            semantics: n.refSemantics,
+            swapKind: "" as const,
           })),
         });
         patchNode(target.id, { generationJobId: res.jobId });
@@ -6811,6 +7218,90 @@ export function CanvasWorkspace({
     [markDirty, showToast],
   );
 
+  // 换人物/换品手动连线： arm from the character/product node, then
+  // tap the target node on the canvas to wire the swap edge.
+  const startSwapConnect = useCallback(
+    (node: CanvasNode, kind: "person-swap" | "product-swap") => {
+      setSwapConnect({ fromId: node.id, kind });
+      setDetailNodeId(null);
+      showToast(
+        kind === "person-swap"
+          ? `换人物连线中：点选要换人物的分镜图/视频节点（「${node.title}」只换人物）`
+          : `换品连线中：点选要换商品的画面/视频节点（「${node.title}」只换商品）`,
+      );
+    },
+    [showToast],
+  );
+
+  // 待回传重试： apply the staged result without regenerating.
+  const retryBackfill = useCallback(
+    async (node: CanvasNode) => {
+      const job =
+        genJobsRef.current.find(
+          (j) => j.nodeId === node.id && j.status === "awaiting-backfill",
+        ) ??
+        (node.generationJobId
+          ? genJobsRef.current.find((j) => j.id === node.generationJobId)
+          : undefined);
+      if (!job) {
+        showToast("没找到待回传的生成结果，等任务状态刷新后再试");
+        return;
+      }
+      try {
+        const res = await api.retryGenerationBackfill({ jobId: job.id });
+        if (res.status === "done") {
+          showToast(`「${node.title}」回传好了，已填回节点（没重新生成）`);
+          const status = await api.generationStatus({ canvasId });
+          mergeJobsRef.current?.(status.jobs);
+        } else if (res.status === "awaiting-backfill") {
+          showToast("结果还暂存着没落到节点：确认节点还在画布上，再点一次重试回传");
+        } else {
+          showToast(`回传状态：${res.status}`);
+        }
+      } catch (e) {
+        showToast(e instanceof Error ? `重试回传失败：${e.message}` : "重试回传失败，再试一次");
+      }
+    },
+    [canvasId, showToast],
+  );
+
+  // A/B 恢复旧版： swap current take with an archived version (the
+  // current take goes into history, so nothing is lost either way).
+  const restoreVersion = useCallback(
+    (node: CanvasNode, versionId: string) => {
+      const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
+      const old = current.versions.find((v) => v.id === versionId);
+      if (!old) return;
+      const archiveCurrent = {
+        id: `ver-restore-${Date.now().toString(36)}`,
+        label: current.version || "恢复前版本",
+        mediaUrl: current.mediaUrl.startsWith("blob:") ? "" : current.mediaUrl,
+        posterUrl: current.posterUrl,
+        thumbUrl: current.thumbUrl,
+        content: current.content,
+        version: current.version,
+        createdAt: new Date().toISOString(),
+        jobId: current.generationJobId ?? "",
+      };
+      markDirty();
+      patchNode(current.id, {
+        mediaUrl: old.mediaUrl || current.mediaUrl,
+        posterUrl: old.posterUrl,
+        thumbUrl: old.thumbUrl,
+        content: old.content || current.content,
+        version: old.version || current.version,
+        status: "done",
+        generationError: "",
+        versions: [
+          archiveCurrent,
+          ...current.versions.filter((v) => v.id !== versionId),
+        ].slice(0, 20),
+      });
+      showToast(`已恢复旧版「${old.label || "旧版"}」，恢复前的版本也保留在历史里`);
+    },
+    [markDirty, patchNode, showToast],
+  );
+
   // 生成 = enqueue a job; the server spawns the generating agent and
   // the result lands back on this node. No clipboard, no modal.
   const handleGenerate = useCallback(
@@ -6838,7 +7329,7 @@ export function CanvasWorkspace({
       if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
         askConfirm(
           "生成前确认",
-          `将生成「${current.title}」（${TYPE_META[current.type].label}）。样片先低清验证、正片再高清，能省额度。确认开始生成？`,
+          `将生成「${current.title}」（${TYPE_META[current.type].label}）。${estimateQuotaLabel(current.type, current.count, current.type === "compose" || current.studioRole === "timeline")}。样片先低清验证、正片再高清，能省额度。确认开始生成？`,
           "确认生成",
           () => {
             gateBypassRef.current += 1;
@@ -7004,7 +7495,7 @@ export function CanvasWorkspace({
       if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
         askConfirm(
           "生成前确认",
-          `将批量生成 ${targets.length} 个节点${skippedVideos ? `（另有 ${skippedVideos} 个镜头视频等分镜图）` : ""}。确认开始？`,
+          `将批量生成 ${targets.length} 个节点${skippedVideos ? `（另有 ${skippedVideos} 个镜头视频等分镜图）` : ""}。${estimateQuotaBatch(targets)}。确认开始？`,
           "确认批量生成",
           () => {
             gateBypassRef.current += targets.length;
@@ -7046,6 +7537,81 @@ export function CanvasWorkspace({
       void handleGenerate({ ...current, version, review: "pending" });
     },
     [handleGenerate, patchNode, showToast],
+  );
+
+  // 计划表自动建节点连线 （直播复刻）: each row becomes
+  // 文本（提示词） → 生成配置（计数组装） → 结果节点， all rows in
+  // one unlocked group so prompts stay editable; optional immediate
+  // generation runs each config hub in turn.
+  const buildPlanTable = useCallback(
+    (rows: PlanRow[], autoGenerate: boolean) => {
+      if (!rows.length) return;
+      const s = stateRef.current;
+      const originX = s.nodes.length
+        ? Math.max(...s.nodes.map((n) => n.x + nodeW(n))) + 180
+        : viewCenterWorld().x - 640;
+      const originY = s.nodes.length
+        ? Math.min(...s.nodes.map((n) => n.y))
+        : viewCenterWorld().y - rows.length * 230;
+      const group: CanvasGroup = {
+        id: uid(),
+        title: `计划表 · ${rows.length} 条`,
+        locked: false,
+      };
+      const newNodes: CanvasNode[] = [];
+      const newEdges: CanvasEdge[] = [];
+      const configIds: string[] = [];
+      rows.forEach((row, i) => {
+        const y = originY + i * 470;
+        const text = blankNode("text", originX, y, {
+          title: `${row.title}·提示词`,
+          content: row.prompt,
+          groupId: group.id,
+        });
+        const config = blankNode("config", originX + 440, y, {
+          title: `${row.title}·生成配置`,
+          content: "",
+          genKind: row.kind,
+          count: row.count,
+          aspect: row.kind === "video" ? "9:16" : "16:9",
+          groupId: group.id,
+        });
+        const result = blankNode(row.kind, originX + 920, y, {
+          title: `${row.title}·${planKindLabel(row.kind)}结果`,
+          content: row.prompt,
+          count: row.count,
+          aspect: row.kind === "video" ? "9:16" : "16:9",
+          groupId: group.id,
+          version: "R01",
+          review: "pending",
+        });
+        newNodes.push(text, config, result);
+        newEdges.push(
+          { id: uid(), from: text.id, to: config.id },
+          { id: uid(), from: config.id, to: result.id },
+        );
+        configIds.push(config.id);
+      });
+      markDirty();
+      setGroups((list) => [...list, group]);
+      addNodes(newNodes, newEdges, false);
+      setSelectedIds(newNodes.map((n) => n.id));
+      fitAll([...s.nodes, ...newNodes]);
+      showToast(
+        `计划表已建 ${rows.length} 组（文本→配置→结果，共 ${newNodes.length} 节点 ${newEdges.length} 连线）${autoGenerate ? "，正在逐组生成" : "，点配置节点「开始生成」即可"}`,
+      );
+      if (autoGenerate) {
+        window.setTimeout(() => {
+          void (async () => {
+            for (const id of configIds) {
+              const cfg = stateRef.current.nodes.find((n) => n.id === id);
+              if (cfg) await handleGenerate(cfg);
+            }
+          })();
+        }, 700);
+      }
+    },
+    [addNodes, fitAll, handleGenerate, markDirty, showToast, viewCenterWorld],
   );
 
   // Group-header ops （短剧按集分组 / 资产区）: generate everything in
@@ -7691,6 +8257,33 @@ export function CanvasWorkspace({
             if (!already) {
               changed = true;
               if (node.status === "generating") finishedTitles.push(node.title);
+              // A/B 保留旧版 (client mirror of the server archive):
+              // the outgoing take stays in versions, never lost.
+              const outgoingChanged =
+                (job.resultMediaUrl &&
+                  node.mediaUrl &&
+                  node.mediaUrl !== job.resultMediaUrl) ||
+                (job.nodeType === "text" &&
+                  job.resultText.trim() &&
+                  node.content.trim() &&
+                  node.content !== job.resultText);
+              if (outgoingChanged) {
+                const archiveId = `ver-${job.id}`.slice(0, 80);
+                patch.versions = [
+                  {
+                    id: archiveId,
+                    label: node.version || `旧版 ${node.versions.length + 1}`,
+                    mediaUrl: node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl,
+                    posterUrl: node.posterUrl,
+                    thumbUrl: node.thumbUrl,
+                    content: node.content,
+                    version: node.version,
+                    createdAt: new Date().toISOString(),
+                    jobId: node.generationJobId ?? "",
+                  },
+                  ...node.versions.filter((v) => v.id !== archiveId),
+                ].slice(0, 20);
+              }
               next = next.map((n) => (n.id === node.id ? { ...n, ...patch } : n));
             }
             // Extra images (count > 1) become sibling nodes, with the
@@ -7715,6 +8308,27 @@ export function CanvasWorkspace({
                 },
               ];
             });
+          } else if (job.status === "awaiting-backfill") {
+            // 生成与回传解耦： result generated + staged, not yet on
+            // the node. Surface 待回传 with a retry entry (detail
+            // panel / generator), never as a plain failure to rerun.
+            const message =
+              job.error ||
+              "结果已生成并暂存，待回传到节点。点节点详情里的「重试回传」，不用重新生成、不耗额度。";
+            if (node.status !== "failed" || node.generationError !== message) {
+              changed = true;
+              next = next.map((n) =>
+                n.id === node.id
+                  ? {
+                      ...n,
+                      status: "failed" as const,
+                      generationError: message,
+                      generationJobId: job.id,
+                      generationStartedAt: null,
+                    }
+                  : n,
+              );
+            }
           } else if (job.status === "cancelled") {
             // User stopped it: node back to draft, no error banner,
             // and the late backfill (if any) never lands.
@@ -7767,7 +8381,15 @@ export function CanvasWorkspace({
             const patch: Partial<CanvasNode> | null =
               job.status === "done"
                 ? { status: "done", generationError: "", generationStartedAt: null }
-                : job.status === "failed"
+                : job.status === "awaiting-backfill"
+                  ? {
+                      status: "failed",
+                      generationError:
+                        job.error ||
+                        "结果已生成并暂存，待回传。点下游节点详情里的「重试回传」。",
+                      generationStartedAt: null,
+                    }
+                  : job.status === "failed"
                   ? {
                       status: "failed",
                       generationError: job.error || "生成失败，再试一次。",
@@ -7800,6 +8422,7 @@ export function CanvasWorkspace({
     },
     [showToast],
   );
+  mergeJobsRef.current = mergeJobs;
 
   useEffect(() => {
     if (!loaded) return;
@@ -7826,7 +8449,12 @@ export function CanvasWorkspace({
       const s = stateRef.current;
       const active =
         s.nodes.some((n) => n.status === "generating") ||
-        genJobsRef.current.some((j) => j.status === "queued" || j.status === "running");
+        genJobsRef.current.some(
+          (j) =>
+            j.status === "queued" ||
+            j.status === "running" ||
+            j.status === "awaiting-backfill",
+        );
       if (active) void poll();
     }, 3000);
     return () => {
@@ -8793,7 +9421,7 @@ export function CanvasWorkspace({
     const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = "Muse画布大王.json";
+    a.download = "Muse无限画布.json";
     a.click();
     URL.revokeObjectURL(url);
     showToast("已导出 JSON");
@@ -9834,8 +10462,12 @@ export function CanvasWorkspace({
   // grounded in the actual clip, not its title. Only structure and
   // method are borrowed — characters/lines/scenes are rewritten.
   const runBenchmark = useCallback(
-    async (file: File, direction: string) => {
+    async (file: File, options: BenchmarkOptions) => {
+      const direction = options.direction;
       const { url, posterUrl } = await uploadToSpace(file);
+      const productUpload = options.productFile
+        ? await uploadToSpace(options.productFile)
+        : null;
       const origin = toolChainOrigin();
       const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
       const directionLine = direction
@@ -9852,6 +10484,18 @@ export function CanvasWorkspace({
         status: "done",
         aspect: "9:16",
         asset: true,
+        // 对标换品： the benchmark only lends scene/composition/
+        // action — its product and person are never taken.
+        refSemantics: options.swapProduct
+          ? {
+              product: false,
+              person: false,
+              scene: true,
+              composition: true,
+              action: true,
+              weights: { product: 0, person: 0, scene: 80, composition: 90, action: 90 },
+            }
+          : undefined,
       });
       const colX = origin.x + nodeW(benchNode) + 140;
       const structureNode = blankNode("text", colX, origin.y, {
@@ -9885,29 +10529,112 @@ export function CanvasWorkspace({
         colX + nodeW(structureNode) + 140,
         origin.y + 260,
         {
-          title: `改编分镜脚本·${stamp}`,
+          title: options.swapProduct
+            ? `换品带货脚本·${stamp}`
+            : `改编分镜脚本·${stamp}`,
           content: [
-            direction
-              ? `按对标结构改编：${direction}。`
-              : "按对标结构改编：人物、台词、场景全部换新，只保留钩子位置、反转节奏和剪辑逻辑。",
+            options.swapProduct
+              ? `对标换品：保留对标视频的钩子位置、反转节奏、构图和动作，只把商品换成「${options.productName || "我的商品"}」。卖点只用商品信息节点里用户给的，不编造功效销量。${direction ? `改编方向：${direction}。` : ""}`
+              : direction
+                ? `按对标结构改编：${direction}。`
+                : "按对标结构改编：人物、台词、场景全部换新，只保留钩子位置、反转节奏和剪辑逻辑。",
             `结构看 @${structureNode.title}，节奏看 @${editingNode.title}，画面提示词套 @${templateNode.title}。`,
             "点「立即生成分镜表」拆成分镜；生成前可先改这段梗概。",
           ].join("\n"),
           aspect: "9:16",
         },
       );
-      addNodes(
-        [benchNode, structureNode, editingNode, templateNode, scriptNode],
-        [
-          { id: uid(), from: benchNode.id, to: structureNode.id },
-          { id: uid(), from: benchNode.id, to: editingNode.id },
-          { id: uid(), from: benchNode.id, to: templateNode.id },
-          { id: uid(), from: structureNode.id, to: scriptNode.id },
-          { id: uid(), from: editingNode.id, to: scriptNode.id },
-          { id: uid(), from: templateNode.id, to: scriptNode.id },
-        ],
-        false,
-      );
+      const chainNodes: CanvasNode[] = [
+        benchNode,
+        structureNode,
+        editingNode,
+        templateNode,
+        scriptNode,
+      ];
+      const chainEdges: CanvasEdge[] = [
+        { id: uid(), from: benchNode.id, to: structureNode.id },
+        { id: uid(), from: benchNode.id, to: editingNode.id },
+        { id: uid(), from: benchNode.id, to: templateNode.id },
+        { id: uid(), from: structureNode.id, to: scriptNode.id },
+        { id: uid(), from: editingNode.id, to: scriptNode.id },
+        { id: uid(), from: templateNode.id, to: scriptNode.id },
+      ];
+      if (options.swapProduct) {
+        // 对标换品 chain: 商品图/信息 → 换品脚本 → 换品带货视频，
+        // product wired with a product-swap edge (only the product
+        // is taken), benchmark wired for scene/composition/action.
+        const productInfoNode = blankNode("text", origin.x, origin.y + 760, {
+          title: `商品信息·${options.productName || "换品"}`,
+          content: [
+            `商品名称：${options.productName || "（未填，看商品图）"}`,
+            options.sellingPoints
+              ? `核心卖点：\n${options.sellingPoints}`
+              : "核心卖点：（未填，只按商品图可见特征写，不编造）",
+            "换品规则：只换商品，保留对标的钩子/节奏/构图/动作；卖点价格只用这里给的真实信息。",
+          ].join("\n"),
+          asset: true,
+        });
+        chainNodes.push(productInfoNode);
+        chainEdges.push({ id: uid(), from: productInfoNode.id, to: scriptNode.id });
+        let productNode: CanvasNode | null = null;
+        if (productUpload) {
+          productNode = blankNode("image", origin.x, origin.y + 1040, {
+            title: `商品参考·主图·换品${stamp}`,
+            content: `换品商品主图：${options.productName || "我的商品"}，生成时只参考商品（款式/配色/材质/Logo 锁定），不参考它的背景构图。`,
+            mediaUrl: productUpload.url,
+            thumbUrl: productUpload.thumbUrl,
+            status: "done",
+            aspect: "1:1",
+            asset: true,
+            refSemantics: {
+              product: true,
+              person: false,
+              scene: false,
+              composition: false,
+              action: false,
+              weights: { product: 100, person: 0, scene: 0, composition: 0, action: 0 },
+            },
+          });
+          chainNodes.push(productNode);
+          chainEdges.push({
+            id: uid(),
+            from: productNode.id,
+            to: scriptNode.id,
+            kind: "product-swap",
+          });
+        }
+        const swapVideoNode = blankNode(
+          "video",
+          colX + nodeW(structureNode) + 140 + nodeW(scriptNode) + 140,
+          origin.y + 260,
+          {
+            title: `换品带货视频·${options.productName || stamp}`,
+            aspect: "9:16",
+            duration: 15,
+            content: [
+              `对标换品带货视频：按 @${scriptNode.title} 的分镜生成，保留对标视频的钩子、节奏、构图和动作，只把商品换成「${options.productName || "我的商品"}」。`,
+              productNode
+                ? `商品外观严格按 @${productNode.title}（只参考商品），不要改款、不要多加配件、不要出现原商品或其它品牌。`
+                : "商品外观按商品信息节点的外观/卖点文字生成同一件商品。",
+              "人物、台词换新，不照抄原片；卖点只用商品信息里给的，不编造功效销量，不用绝对化违禁词。",
+            ].join("\n"),
+            review: "pending",
+            version: "R01",
+          },
+        );
+        chainNodes.push(swapVideoNode);
+        chainEdges.push({ id: uid(), from: scriptNode.id, to: swapVideoNode.id });
+        chainEdges.push({ id: uid(), from: benchNode.id, to: swapVideoNode.id });
+        if (productNode)
+          chainEdges.push({
+            id: uid(),
+            from: productNode.id,
+            to: swapVideoNode.id,
+            kind: "product-swap",
+          });
+        chainEdges.push({ id: uid(), from: productInfoNode.id, to: swapVideoNode.id });
+      }
+      addNodes(chainNodes, chainEdges, false);
       setSelectedIds([structureNode.id]);
       window.setTimeout(() => locateNodeRef.current?.(benchNode), 80);
       await withGenerateGate(
@@ -9920,7 +10647,11 @@ export function CanvasWorkspace({
           await handleGenerate(templateNode, [benchNode]);
         },
       );
-      showToast("对标反推已开始：三路分析写好会自动填回节点，链尾是改编分镜脚本");
+      showToast(
+        options.swapProduct
+          ? "对标换品已开始：三路反推写好后，点换品脚本生成分镜，再生成换品带货视频（只换商品）"
+          : "对标反推已开始：三路分析写好会自动填回节点，链尾是改编分镜脚本",
+      );
     },
     [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
   );
@@ -10171,7 +10902,7 @@ export function CanvasWorkspace({
         },
         mediaInventory,
         readme: [
-          "这是 Muse画布大王 的画布数据包（备份/迁移用）。",
+          "这是 Muse无限画布 的画布数据包（备份/迁移用）。",
           "恢复结构：在画布项目菜单点「导入 JSON」选这个文件（或只导出的画布 JSON）。",
           "媒体文件不在包内嵌：mediaInventory 里是每个媒体在空间存储中的链接，链接有效期内可下载保存到本地。",
           "画布当前运行在 Muse 空间；本地版走 Windows 程序入口（卡密 → 登录 Muse 账号 → 进入私有画布），数据包本身不改变运行位置。",
@@ -10183,7 +10914,7 @@ export function CanvasWorkspace({
     const url = URL.createObjectURL(new Blob([payload], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${s.title || "Muse画布大王"}-数据包.json`;
+    a.download = `${s.title || "Muse无限画布"}-数据包.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(`已导出数据包：${s.nodes.length} 个节点、${mediaInventory.length} 个媒体链接`);
@@ -10408,17 +11139,24 @@ export function CanvasWorkspace({
       setSelectedEdgeId(null);
       closeMenus();
       const world = toWorld(e.clientX, e.clientY);
+      const group = s.groups.find((g) => g.id === groupId);
       gestureRef.current = {
         kind: "node",
         pointerId: e.pointerId,
         ids: memberIds,
         startWorld: world,
-        // Locked members stay put while the group moves.
-        orig: new Map(
-          s.nodes
-            .filter((n) => memberIds.includes(n.id) && !n.locked)
-            .map((n) => [n.id, { x: n.x, y: n.y }]),
-        ),
+        startClient: { x: e.clientX, y: e.clientY },
+        // Locked assets stay put while the group moves; a locked
+        // group （编组锁定防误触） does not move at all.
+        orig: group?.locked
+          ? new Map()
+          : new Map(
+              s.nodes
+                .filter((n) => memberIds.includes(n.id) && !n.locked)
+                .map((n) => [n.id, { x: n.x, y: n.y }]),
+            ),
+        tapNodeId: null,
+        lockedGroupTitle: group?.locked ? group.title : undefined,
       };
       return;
     }
@@ -10453,12 +11191,15 @@ export function CanvasWorkspace({
         pointerId: e.pointerId,
         ids: dragIds,
         startWorld: world,
-        // Locked nodes can be selected but never dragged.
+        startClient: { x: e.clientX, y: e.clientY },
+        // Locked assets and members of a locked group （防误触） can
+        // be selected / tapped for detail but never dragged.
         orig: new Map(
           s.nodes
-            .filter((n) => dragIds.includes(n.id) && !n.locked)
+            .filter((n) => dragIds.includes(n.id) && !n.locked && !lockedGroupOf(n))
             .map((n) => [n.id, { x: n.x, y: n.y }]),
         ),
+        tapNodeId: dragIds.length === 1 ? nodeId : null,
       };
       return;
     }
@@ -10518,10 +11259,17 @@ export function CanvasWorkspace({
       if (Math.abs(dx) + Math.abs(dy) > 3) gesture.moved = true;
       setViewport({ ...gesture.orig, x: gesture.orig.x + dx, y: gesture.orig.y + dy });
     } else if (gesture.kind === "node") {
+      // Tap dead-zone: under 6 screen px is a click （点节点打开
+      // 详情）, not a drag — the node must not creep on every tap.
+      if (
+        Math.hypot(e.clientX - gesture.startClient.x, e.clientY - gesture.startClient.y) < 6
+      ) {
+        return;
+      }
       const world = toWorld(e.clientX, e.clientY);
       const dx = world.x - gesture.startWorld.x;
       const dy = world.y - gesture.startWorld.y;
-      if (dx !== 0 || dy !== 0) markDirty();
+      if (gesture.orig.size && (dx !== 0 || dy !== 0)) markDirty();
       setNodes((list) =>
         list.map((n) => {
           const orig = gesture.orig.get(n.id);
@@ -10566,10 +11314,62 @@ export function CanvasWorkspace({
     setDragActive(false);
     const s = stateRef.current;
 
+    if (gesture.kind === "node") {
+      const movedPx = Math.hypot(
+        e.clientX - gesture.startClient.x,
+        e.clientY - gesture.startClient.y,
+      );
+      if (gesture.lockedGroupTitle && movedPx >= 6) {
+        // Tried to drag a locked group: refuse + teach the unlock.
+        showToast(
+          `「${gesture.lockedGroupTitle}」已锁定防误触，拖不动；点组标题的锁图标解锁后可整组拖动`,
+        );
+      } else if (gesture.tapNodeId && movedPx < 6) {
+        // 点节点打开详情： a tap (not a drag) on a single node.
+        // Locked-group members open detail too — the lock only
+        // stops dragging/deleting, never looking.
+        const node = s.nodes.find((n) => n.id === gesture.tapNodeId);
+        const swap = swapConnectRef.current;
+        if (node && swap && node.id !== swap.fromId) {
+          // 换人物/换品手动连线： this tap picks the swap target.
+          const from = s.nodes.find((n) => n.id === swap.fromId);
+          setSwapConnect(null);
+          if (from) {
+            markDirty();
+            setEdges((list) => {
+              const existing = list.find(
+                (e) => e.from === from.id && e.to === node.id,
+              );
+              if (existing)
+                return list.map((e) =>
+                  e.id === existing.id ? { ...e, kind: swap.kind } : e,
+                );
+              return [
+                ...list,
+                { id: uid(), from: from.id, to: node.id, kind: swap.kind },
+              ];
+            });
+            setSelectedIds([node.id]);
+            setDetailNodeId(node.id);
+            showToast(
+              swap.kind === "person-swap"
+                ? `已连线换人物：「${from.title}」→「${node.title}」，生成时只换人物，场景/构图/动作/商品不变`
+                : `已连线换品：「${from.title}」→「${node.title}」，生成时只换商品，人物/场景/构图/动作不变`,
+            );
+          }
+        } else if (node) {
+          setSelectedIds([node.id]);
+          setSelectedEdgeId(null);
+          setGeneratorCollapsed(false);
+          setDetailNodeId(node.id);
+        }
+      }
+    }
     if (gesture.kind === "pan" && gesture.background && !gesture.moved) {
       setSelectedIds([]);
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
+      setDetailNodeId(null);
       // Double-tap blank canvas = add-node menu (touch twin of
       // double-click; phones have no reliable dblclick).
       const now = Date.now();
@@ -10770,6 +11570,7 @@ export function CanvasWorkspace({
         if (o.templatePickerOpen) { setTemplatePickerOpen(false); return; }
         if (o.confirmClear) { setConfirmClear(false); return; }
         if (o.startCardsOpen && o.nodes.length > 0) { setStartCardsOpen(false); return; }
+        if (o.detailNodeId) { setDetailNodeId(null); return; }
         if (editing) return;
         if (o.agentOpen) { setAgentOpen(false); return; }
         if (o.studioOpen) { setStudioOpen(false); return; }
@@ -11060,7 +11861,7 @@ export function CanvasWorkspace({
         t,
         n: ns.map((n) => [n.id, n.type, n.title, Math.round(n.x), Math.round(n.y), n.groupId]),
         e: es.map((e) => [e.from, e.to]),
-        g: gs.map((g) => [g.id, g.title]),
+        g: gs.map((g) => [g.id, g.title, g.locked]),
       }),
     [],
   );
@@ -11277,6 +12078,13 @@ export function CanvasWorkspace({
             </button>
           </>
         )}
+        {!multi && (
+          <button type="button" aria-label={`打开节点详情：${node.title}`} title="打开节点详情（点节点也可以）"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/8 px-2.5 text-xs font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
+            onClick={() => setDetailNodeId(node.id)}>
+            <IconExpand size={14} /> 详情
+          </button>
+        )}
         <button type="button" aria-label="复制节点" title="复制（Ctrl+D）" className={btn}
           onClick={() => duplicateNodes(multi ? selectedIds : [node.id])}>
           <IconCopy size={15} />
@@ -11364,7 +12172,7 @@ export function CanvasWorkspace({
             <IconPencil size={15} />
           </button>
         )}
-        <button type="button" aria-label="打组" title="打组（Ctrl+G）" className={btn} onClick={groupSelected}>
+        <button type="button" aria-label="打组" title="打组（Ctrl+G）" className={btn} onClick={() => groupSelected()}>
           <IconGroup size={15} />
         </button>
         <button type="button" aria-label="删除节点" title="删除（Delete）"
@@ -11466,6 +12274,10 @@ export function CanvasWorkspace({
 
   const videoModalNode = videoModalId ? (nodeById.get(videoModalId) ?? null) : null;
   const imageModalNode = imageModalId ? (nodeById.get(imageModalId) ?? null) : null;
+  const detailNode = detailNodeId ? (nodeById.get(detailNodeId) ?? null) : null;
+  const detailGroup = detailNode?.groupId
+    ? (groups.find((g) => g.id === detailNode.groupId) ?? null)
+    : null;
   const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
 
@@ -11516,36 +12328,70 @@ export function CanvasWorkspace({
                 <div
                   key={group.id}
                   data-group-frame={group.id}
+                  data-group-locked={group.locked || undefined}
                   className="absolute rounded-3xl border border-dashed"
                   style={{
                     left: b.x,
                     top: b.y,
                     width: b.w,
                     height: b.h,
-                    borderColor: active ? "rgba(34,211,238,0.7)" : "rgba(34,211,238,0.3)",
-                    background: "rgba(34,211,238,0.04)",
+                    // Locked （防误触） reads amber, unlocked cyan.
+                    borderColor: group.locked
+                      ? active
+                        ? "rgba(251,191,36,0.85)"
+                        : "rgba(251,191,36,0.45)"
+                      : active
+                        ? "rgba(34,211,238,0.7)"
+                        : "rgba(34,211,238,0.3)",
+                    background: group.locked
+                      ? "rgba(251,191,36,0.045)"
+                      : "rgba(34,211,238,0.04)",
                     zIndex: 0,
                   }}
                 >
                   <div
                     data-group-title={group.id}
-                    className="flex cursor-grab items-center gap-2 px-3 pt-2 active:cursor-grabbing"
-                    title="拖动整体移动这一组"
+                    className={`flex items-center gap-2 px-3 pt-2 ${group.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
+                    title={
+                      group.locked
+                        ? "已锁定防误触：组内节点拖不动、删不掉，点节点看详情，点锁图标解锁"
+                        : "拖动整体移动这一组"
+                    }
                   >
-                    <span className="text-cyan-300">
+                    <span className={group.locked ? "text-amber-300" : "text-cyan-300"}>
                       <IconGroup size={14} />
                     </span>
                     <input
                       aria-label={`组名：${group.title}`}
                       value={group.title}
+                      disabled={group.locked}
+                      title={group.locked ? "已锁定，解锁后才能改组名" : undefined}
                       {...FIELDS.saveCanvas.groups.title}
                       onChange={(e) => {
                         markDirty();
                         setGroups((list) => list.map((g) => (g.id === group.id ? { ...g, title: e.target.value } : g)));
                       }}
-                      className="min-w-0 flex-1 bg-transparent text-[13px] font-medium text-cyan-100 outline-none"
+                      className={`min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none disabled:cursor-default ${group.locked ? "text-amber-100" : "text-cyan-100"}`}
                     />
-                    <span className="shrink-0 text-[11px] text-[var(--dim)]">{b.members.length} 个节点</span>
+                    <button
+                      type="button"
+                      aria-label={group.locked ? `解锁组：${group.title}` : `锁定组防误触：${group.title}`}
+                      aria-pressed={group.locked}
+                      title={
+                        group.locked
+                          ? "解锁这一组：解锁后可拖动整组、解组、删除组内节点"
+                          : "锁定这一组防误触：组内节点拖不动、删不掉，点节点仍可看详情"
+                      }
+                      onClick={() => setGroupLocked(group.id, !group.locked)}
+                      className={`flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition active:scale-[0.98] ${
+                        group.locked
+                          ? "bg-amber-300 text-[#3a2703] hover:brightness-110"
+                          : "bg-white/8 text-[#d8d8de] hover:bg-white/15"
+                      }`}
+                    >
+                      {group.locked ? <IconUnlock size={12} /> : <IconLock size={12} />}
+                      {group.locked ? "解锁" : "锁定"}
+                    </button>
                     {(() => {
                       const scriptInGroup = b.members.find(
                         (n) => n.studioRole === "episode-script" || (n.type === "script" && n.shots.length),
@@ -11567,24 +12413,36 @@ export function CanvasWorkspace({
                         </button>
                       );
                     })()}
-                    <button
-                      type="button"
-                      aria-label={`整组生成：${group.title}`}
-                      title="生成组内还没生成的节点"
-                      onClick={() => groupGenerate(group)}
-                      className="flex shrink-0 items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
-                    >
-                      <IconSparkles size={12} /> 整组生成
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`整组确认：${group.title}`}
-                      title="把组内待确认节点全部确认"
-                      onClick={() => groupConfirm(group)}
-                      className="flex shrink-0 items-center gap-1 rounded-full bg-emerald-400/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/25 active:scale-[0.98]"
-                    >
-                      <IconCheck size={12} /> 整组确认
-                    </button>
+                    {b.members.some(
+                      (n) =>
+                        !n.locked &&
+                        (n.type === "image" || n.type === "video" || n.type === "audio") &&
+                        n.studioRole !== "timeline" &&
+                        n.review !== "discarded" &&
+                        n.status !== "done" &&
+                        n.status !== "generating",
+                    ) && (
+                      <button
+                        type="button"
+                        aria-label={`整组生成：${group.title}`}
+                        title="生成组内还没生成的节点"
+                        onClick={() => groupGenerate(group)}
+                        className="flex shrink-0 items-center gap-1 rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                      >
+                        <IconSparkles size={12} /> 整组生成
+                      </button>
+                    )}
+                    {b.members.some((n) => n.review === "pending") && (
+                      <button
+                        type="button"
+                        aria-label={`整组确认：${group.title}`}
+                        title="把组内待确认节点全部确认"
+                        onClick={() => groupConfirm(group)}
+                        className="flex shrink-0 items-center gap-1 rounded-full bg-emerald-400/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-400/25 active:scale-[0.98]"
+                      >
+                        <IconCheck size={12} /> 整组确认
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -11778,6 +12636,16 @@ export function CanvasWorkspace({
                 onSequenceAddSelected={sequenceAddSelected}
                 onCreateSample={generateSampleInPlace}
                 onConfirmSample={confirmSampleToFinal}
+                groupTitle={groups.find((g) => g.id === node.groupId)?.title ?? ""}
+                groupLocked={Boolean(
+                  node.groupId && groups.find((g) => g.id === node.groupId)?.locked,
+                )}
+                onOpenDetail={(n) => {
+                  setSelectedIds([n.id]);
+                  setSelectedEdgeId(null);
+                  setGeneratorCollapsed(false);
+                  setDetailNodeId(n.id);
+                }}
               />
             ))}
 
@@ -11795,7 +12663,49 @@ export function CanvasWorkspace({
                 >
                   <span className="min-w-0 truncate text-xs font-medium text-cyan-100">
                     {fromNode.title} <span className="text-cyan-300">→</span> {toNode.title}
+                    {selectedEdge.kind === "person-swap" && (
+                      <span className="ml-1.5 rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">换人物</span>
+                    )}
+                    {selectedEdge.kind === "product-swap" && (
+                      <span className="ml-1.5 rounded-full bg-emerald-400/25 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">换品</span>
+                    )}
                   </span>
+                  {(
+                    [
+                      { kind: "person-swap" as const, label: "换人物" },
+                      { kind: "product-swap" as const, label: "换品" },
+                      { kind: "" as const, label: "普通" },
+                    ]
+                  ).map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      aria-label={`把这条连线设为${opt.label}连线`}
+                      aria-pressed={(selectedEdge.kind ?? "") === opt.kind}
+                      onClick={() => {
+                        markDirty();
+                        setEdges((list) =>
+                          list.map((e) =>
+                            e.id === selectedEdge.id ? { ...e, kind: opt.kind } : e,
+                          ),
+                        );
+                        showToast(
+                          opt.kind === "person-swap"
+                            ? "已设为换人物连线：生成时只换人物"
+                            : opt.kind === "product-swap"
+                              ? "已设为换品连线：生成时只换商品"
+                              : "已设为普通连线",
+                        );
+                      }}
+                      className={`shrink-0 rounded-full px-2 py-1.5 text-[11px] font-medium ${
+                        (selectedEdge.kind ?? "") === opt.kind
+                          ? "bg-cyan-300 font-semibold text-[#04121d]"
+                          : "bg-white/[0.07] text-[#c9c9d1] hover:bg-white/12"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                   <button type="button" aria-label={`定位上游节点：${fromNode.title}`}
                     onClick={() => locateNode(fromNode)}
                     className="shrink-0 rounded-full bg-amber-400/15 px-2.5 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-400/25">
@@ -11979,6 +12889,8 @@ export function CanvasWorkspace({
           {railBtn("添加序列节点", <IconFilm size={18} />, () => addNode("sequence"))}
           <span className="mx-2 my-1 h-px bg-white/8" />
           {railBtn("从角色开始", <IconCharacter size={18} />, startFromCharacter)}
+          {railBtn("计划表建节点", <IconScript size={18} />, () => setPlanOpen(true), planOpen)}
+          {railBtn("重跑对比", <IconLayers size={18} />, () => { setCompareIds(null); setComparePickerOpen(true); }, comparePickerOpen)}
           {railBtn("Skill中心", <IconWand size={18} />, () => setSkillCenterOpen(true), skillCenterOpen)}
           {railBtn("灵感库", <IconBulb size={18} />, () => setInspirationOpen(true), inspirationOpen)}
           {railPanelBtn("library", "节点库", <IconListManage size={18} />)}
@@ -12189,7 +13101,15 @@ export function CanvasWorkspace({
                       }}
                       className="flex items-center gap-1.5 rounded-full bg-cyan-300 px-3.5 py-1.5 text-xs font-semibold text-[#04121d] hover:brightness-110"
                     >
-                      <IconChat size={13} /> 加入对话
+                      <IconChat size={13} /> 加入对话（{libraryChecked.length}）
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`批量下载勾选的 ${libraryChecked.length} 个节点`}
+                      onClick={() => void downloadSelected(libraryChecked)}
+                      className="flex items-center gap-1.5 rounded-full bg-emerald-300 px-3.5 py-1.5 text-xs font-semibold text-[#04150c] hover:brightness-110"
+                    >
+                      <IconDownload size={13} /> 批量下载
                     </button>
                   </div>
                 )}
@@ -12206,7 +13126,7 @@ export function CanvasWorkspace({
                   onClick={() => fileInputRef.current?.click()} />
                 <MenuItem icon={<IconFit size={15} />} label="适应全部节点"
                   onClick={() => { fitAll(nodes); setRailPanel(null); }} />
-                <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="工位排版"
+                <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="自动编组+锁定"
                   onClick={() => { autoLayout(); setRailPanel(null); }} />
                 <div className="my-1.5 h-px bg-white/5" />
                 <MenuItem icon={<IconEraser size={15} />} label="清空画布" danger
@@ -12252,12 +13172,12 @@ export function CanvasWorkspace({
               <>
                 <div className="flex items-center gap-2 px-2.5 pb-1 pt-1.5">
                   <p className="flex-1 text-sm font-semibold">
-                    资产库 {assetNodes.length}
-                    <span className="ml-2 text-[11px] font-normal text-[var(--dim)]">
-                      图片/视频/音频 · 点卡片定位
+                    资产墙 {assetNodes.length}
+                    <span className="ml-2 text-[11px] font-normal text-emerald-300">
+                      ● 与画布同步 · 点卡片定位 · 勾选批量操作
                     </span>
                   </p>
-                  <button type="button" aria-label="关闭资产库" onClick={() => setRailPanel(null)}
+                  <button type="button" aria-label="关闭资产墙" onClick={() => setRailPanel(null)}
                     className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
                     <IconX size={15} />
                   </button>
@@ -12315,8 +13235,8 @@ export function CanvasWorkspace({
                     没有匹配的资产，换个关键词或类型看看。
                   </p>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2 px-1.5 pb-1.5">
-                    {filteredAssets.slice(0, 80).map((node) => {
+                  <div className="grid grid-cols-3 gap-1.5 px-1.5 pb-1.5" aria-label="资产墙（与画布同步）">
+                    {filteredAssets.slice(0, 90).map((node) => {
                       const meta = TYPE_META[node.type];
                       const Icon = meta.icon;
                       const thumb =
@@ -12325,8 +13245,9 @@ export function CanvasWorkspace({
                           : node.type === "video" || node.type === "compose"
                             ? node.posterUrl
                             : "";
+                      const checked = assetChecked.includes(node.id);
                       return (
-                        <div key={node.id} className="overflow-hidden rounded-2xl border border-white/8 bg-black/30">
+                        <div key={node.id} className={`relative overflow-hidden rounded-2xl border bg-black/30 ${checked ? "border-cyan-300/80" : "border-white/8"}`}>
                           <button
                             type="button"
                             aria-label={`定位资产 ${node.title}`}
@@ -12356,7 +13277,27 @@ export function CanvasWorkspace({
                                 </span>
                               )}
                             </span>
-                            <span className="block truncate px-2 py-1.5 text-xs">{node.title}</span>
+                            <span className="flex items-center gap-1 px-2 py-1.5 text-xs">
+                              <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${node.status === "generating" ? "status-blink bg-cyan-300" : node.status === "failed" ? "bg-rose-400" : "bg-emerald-400"}`} />
+                              <span className="min-w-0 flex-1 truncate">{node.title}</span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`${checked ? "取消勾选" : "勾选"}资产 ${node.title}`}
+                            aria-pressed={checked}
+                            onClick={() =>
+                              setAssetChecked((cur) =>
+                                checked ? cur.filter((id) => id !== node.id) : [...cur, node.id],
+                              )
+                            }
+                            className={`absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md border text-[11px] ${
+                              checked
+                                ? "border-cyan-300 bg-cyan-300 text-black"
+                                : "border-white/30 bg-black/55 text-transparent hover:text-white/70"
+                            }`}
+                          >
+                            <IconCheck size={13} />
                           </button>
                           <div className="px-2 pb-2">
                             <button
@@ -12373,15 +13314,55 @@ export function CanvasWorkspace({
                     })}
                   </div>
                 )}
-                {filteredAssets.length > 80 && (
+                {filteredAssets.length > 90 && (
                   <p className="px-2.5 pb-2 text-[11px] text-[var(--dim)]">
-                    只显示前 80 个，用搜索缩小范围（共 {filteredAssets.length} 个）。
+                    只显示前 90 个，用搜索缩小范围（共 {filteredAssets.length} 个）。
                   </p>
+                )}
+                {assetChecked.length > 0 && (
+                  <div className="sticky bottom-0 flex flex-wrap items-center gap-1.5 rounded-2xl bg-[#141824]/95 px-2.5 py-2 backdrop-blur">
+                    <span className="flex-1 text-xs text-[var(--dim)]">资产墙已选 {assetChecked.length} 个</span>
+                    <button type="button" aria-label="清空资产墙勾选" onClick={() => setAssetChecked([])}
+                      className="rounded-full border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5">清空</button>
+                    <button type="button" aria-label={`把资产墙勾选的 ${assetChecked.length} 个加入对话`}
+                      onClick={() => { joinChat(assetChecked); setAssetChecked([]); }}
+                      className="flex items-center gap-1 rounded-full bg-cyan-300 px-3 py-1.5 text-xs font-semibold text-[#04121d] hover:brightness-110">
+                      <IconChat size={13} /> 加入对话（{assetChecked.length}）
+                    </button>
+                    <button type="button" aria-label={`批量下载资产墙勾选的 ${assetChecked.length} 个`}
+                      onClick={() => void downloadSelected(assetChecked)}
+                      className="flex items-center gap-1 rounded-full bg-emerald-300 px-3 py-1.5 text-xs font-semibold text-[#04150c] hover:brightness-110">
+                      <IconDownload size={13} /> 批量下载
+                    </button>
+                    <button type="button" aria-label="把资产墙勾选的节点打组"
+                      onClick={() => groupSelected(assetChecked)}
+                      className="flex items-center gap-1 rounded-full border border-white/15 px-3 py-1.5 text-xs hover:bg-white/5">
+                      <IconGroup size={13} /> 打组
+                    </button>
+                  </div>
                 )}
               </>
             )}
             {railPanel === "history" && (
               <>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] font-medium text-[var(--dim)]">任务五段耗时（入队→派单→接单→生成→回填完成）</p>
+                {genJobs.length === 0 ? (
+                  <p className="px-2.5 pb-2 text-xs leading-relaxed text-[var(--dim)]">还没有生成任务，生成一次后这里按五段显示每段耗时。</p>
+                ) : (
+                  <div className="space-y-2 px-1.5 pb-2">
+                    {genJobs.slice(0, 8).map((job) => (
+                      <div key={job.id} className="rounded-2xl bg-black/30 px-2 py-1.5">
+                        <p className="flex items-center gap-1.5 truncate text-xs">
+                          <span className="min-w-0 flex-1 truncate">{job.title}</span>
+                          <span className="shrink-0 text-[10px] text-[var(--dim)]">
+                            {job.status === "done" ? "已完成" : job.status === "awaiting-backfill" ? "待回传" : job.status === "failed" ? "失败" : job.status === "cancelled" ? "已停止" : job.status === "running" ? "生成中" : "排队中"}
+                          </span>
+                        </p>
+                        <FiveStageTiming job={job} compact />
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">生成历史（点一条用原提示词新建节点并立即生成）</p>
                 {history.length === 0 ? (
                   <p className="px-2.5 py-2 text-sm leading-relaxed text-[var(--dim)]">还没有生成记录。选中节点在底部点「立即生成」后会出现在这里。</p>
@@ -12449,13 +13430,28 @@ export function CanvasWorkspace({
             <button type="button" aria-label={`把选中的 ${selectedIds.length} 个节点加入对话`}
               onClick={() => joinChat(selectedIds)}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-cyan-400/15 px-3.5 py-2 text-[13px] font-medium text-cyan-200 transition hover:bg-cyan-400/25">
-              <IconChat size={15} /> 加入对话
+              <IconChat size={15} /> 加入对话（{selectedIds.length}）
             </button>
+            <button type="button" aria-label={`批量下载选中的 ${selectedIds.length} 个节点`}
+              onClick={() => void downloadSelected(selectedIds)}
+              className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-400/15 px-3.5 py-2 text-[13px] font-medium text-emerald-200 transition hover:bg-emerald-400/25">
+              <IconDownload size={15} /> 批量下载
+            </button>
+            {selectedIds.length === 2 && (
+              <button type="button" aria-label="对比选中的两个节点"
+                onClick={() => {
+                  const [a, b] = selectedIds;
+                  if (a && b) setCompareIds([a, b]);
+                }}
+                className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-violet-400/15 px-3.5 py-2 text-[13px] font-medium text-violet-200 transition hover:bg-violet-400/25">
+                <IconLayers size={15} /> 对比
+              </button>
+            )}
             <button type="button" aria-label="把选中的镜头编成序列" onClick={createSequenceFromSelected}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-orange-400/15 px-3 py-2 text-[13px] font-medium text-orange-200 transition hover:bg-orange-400/25">
               <IconFilm size={15} /> 编成序列
             </button>
-            <button type="button" aria-label="把选中的节点打组" onClick={groupSelected}
+            <button type="button" aria-label="把选中的节点打组" onClick={() => groupSelected()}
               className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-2 text-[13px] text-[#d8d8de] transition hover:bg-white/10 hover:text-white">
               <IconGroup size={15} /> 打组
             </button>
@@ -12513,7 +13509,7 @@ export function CanvasWorkspace({
               className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconFit size={15} />
             </button>
-            <button type="button" aria-label="一键整理画布" title="一键整理画布"
+            <button type="button" aria-label="一键整理画布" title="一键整理：工位排版后自动编组并锁定防误触（可撤销）"
               onClick={autoLayout}
               className="grid h-11 w-9 place-items-center rounded-full hover:bg-white/5 sm:h-8 sm:w-8">
               <IconLayout size={15} />
@@ -12532,6 +13528,7 @@ export function CanvasWorkspace({
             upstream={selectedUpstream}
             collapsed={generatorCollapsed}
             lifted={timelineOpen}
+            shifted={Boolean(detailNodeId)}
             textareaRef={promptRef}
             onToggleCollapse={() => setGeneratorCollapsed((cur) => !cur)}
             onClose={() => setSelectedIds([])}
@@ -12669,6 +13666,12 @@ export function CanvasWorkspace({
             )}
             {contextMenu.kind === "node" && contextNode && (
               <>
+                <MenuItem icon={<IconExpand size={15} />} label="打开节点详情" hint="点节点也可以"
+                  onClick={() => {
+                    setContextMenu(null);
+                    setSelectedIds([contextNode.id]);
+                    setDetailNodeId(contextNode.id);
+                  }} />
                 {(contextNode.type === "video" || contextNode.type === "compose") && contextNode.mediaUrl && (
                   <MenuItem icon={<IconPlay size={15} />} label="放大播放" hint="双击画面"
                     onClick={() => { setContextMenu(null); openVideoModal(contextNode); }} />
@@ -12766,6 +13769,18 @@ export function CanvasWorkspace({
                     }}
                   />
                 )}
+                {contextNode.type === "image" && (
+                  <MenuItem icon={<IconCharacter size={15} />} label="换人物手动连线" hint="点选目标只换人"
+                    onClick={() => { setContextMenu(null); startSwapConnect(contextNode, "person-swap"); }} />
+                )}
+                {contextNode.type === "image" && (
+                  <MenuItem icon={<IconCart size={15} />} label="换品手动连线" hint="点选目标只换商品"
+                    onClick={() => { setContextMenu(null); startSwapConnect(contextNode, "product-swap"); }} />
+                )}
+                {genJobs.some((j) => j.nodeId === contextNode.id && j.status === "awaiting-backfill") && (
+                  <MenuItem icon={<IconDownload size={15} />} label="重试回传" hint="结果已暂存不重生成"
+                    onClick={() => { setContextMenu(null); void retryBackfill(contextNode); }} />
+                )}
                 {contextNode.mediaUrl && (
                   <a role="menuitem" aria-label="下载媒体" href={contextNode.mediaUrl} download target="_blank" rel="noreferrer"
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-white/5"
@@ -12783,7 +13798,19 @@ export function CanvasWorkspace({
             )}
             {contextMenu.kind === "group" && contextGroup && (
               <>
-                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">{contextGroup.title}</p>
+                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
+                  {contextGroup.title}
+                  {contextGroup.locked ? " · 已锁定防误触" : ""}
+                </p>
+                <MenuItem
+                  icon={contextGroup.locked ? <IconUnlock size={15} /> : <IconLock size={15} />}
+                  label={contextGroup.locked ? "解锁组" : "锁定组防误触"}
+                  hint={contextGroup.locked ? "可拖动/解组" : "拖不动删不掉"}
+                  onClick={() => {
+                    setGroupLocked(contextGroup.id, !contextGroup.locked);
+                    setContextMenu(null);
+                  }}
+                />
                 <MenuItem icon={<IconSparkles size={15} />} label="整组生成" hint="未生成的节点"
                   onClick={() => { groupGenerate(contextGroup); setContextMenu(null); }} />
                 <MenuItem icon={<IconCheck size={15} />} label="整组确认" hint="待确认→已确认"
@@ -12792,11 +13819,18 @@ export function CanvasWorkspace({
                   onClick={() =>
                     saveAsWorkflow(nodes.filter((n) => n.groupId === contextGroup.id).map((n) => n.id), contextGroup.title)
                   } />
-                <MenuItem icon={<IconGroup size={15} />} label="解组" hint="Ctrl+Shift+G"
+                <MenuItem icon={<IconGroup size={15} />} label="解组"
+                  hint={contextGroup.locked ? "先解锁组" : "Ctrl+Shift+G"}
                   onClick={() => ungroup(contextGroup.id)} />
                 <div className="my-1.5 h-px bg-white/5" />
-                <MenuItem icon={<IconTrash size={15} />} label="删除组内节点" danger
+                <MenuItem icon={<IconTrash size={15} />} label="删除组内节点"
+                  hint={contextGroup.locked ? "先解锁组" : undefined} danger
                   onClick={() => {
+                    if (contextGroup.locked) {
+                      setContextMenu(null);
+                      showToast(`「${contextGroup.title}」已锁定防误触，点组标题的锁图标解锁后才能删除组内节点`);
+                      return;
+                    }
                     deleteNodes(nodes.filter((n) => n.groupId === contextGroup.id).map((n) => n.id));
                     ungroup(contextGroup.id);
                   }} />
@@ -12881,7 +13915,7 @@ export function CanvasWorkspace({
                   setProjectMenu(false);
                   showToast(`已按${TIER_LABEL[tier]}尺寸适配画布`);
                 }} />
-              <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="工位排版"
+              <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="自动编组+锁定"
                 onClick={() => { autoLayout(); setProjectMenu(false); }} />
               <MenuItem icon={<IconTemplate size={15} />} label="打开起始卡" hint="素材/模板/角色/灵感/短剧"
                 onClick={() => { setStartCardsOpen(true); setProjectMenu(false); }} />
@@ -12903,7 +13937,7 @@ export function CanvasWorkspace({
                 {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
               </button>
               <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 「更多」菜单里有资产库/视图/工具/模式 · Shift+拖拽框选，Ctrl+G 打组 · 滚轮缩放，空格+拖拽平移
+                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 「更多」菜单里有资产库/视图/工具/模式 · Shift+拖拽框选，Ctrl+G 打组（编组即锁定防误触，点组标题锁图标解锁）· 一键整理后自动编组并锁定 · 点节点打开详情，拖动移动节点 · 滚轮缩放，空格+拖拽平移
               </p>
             </div>
           )}
@@ -13062,12 +14096,12 @@ export function CanvasWorkspace({
                       <span className="flex-1">资产库</span>
                       <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-cyan-100">{assetNodes.length}</span>
                     </button>
-                    <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布（只动位置，可撤销）"
+                    <button type="button" aria-label="一键整理画布" title="把节点按分组/工位整齐排布，整理后自动编组并锁定防误触（可撤销）"
                       onClick={() => { setMoreMenuOpen(false); autoLayout(); }}
                       className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
                       <span className="text-cyan-300"><IconLayout size={16} /></span>
                       <span className="flex-1">一键整理</span>
-                      <span className="text-xs text-[var(--dim)]">工位排版 · 可撤销</span>
+                      <span className="text-xs text-[var(--dim)]">自动编组+锁定 · 可撤销</span>
                     </button>
                     <button type="button" aria-label={edgesVisible ? "淡化连接线" : "高亮显示连接线"} aria-pressed={edgesVisible}
                       title={edgesVisible ? "连接线高亮中，点一下淡化" : "连接线已淡化，点一下高亮显示"}
@@ -13600,10 +14634,10 @@ export function CanvasWorkspace({
           className="glass-strong absolute bottom-safe-offset-20 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 shadow-lg"
           role="status"
         >
-          <span className="whitespace-nowrap text-sm">已整理整齐</span>
+          <span className="whitespace-nowrap text-sm">已整理 · 已编组锁定</span>
           <button
             type="button"
-            aria-label="撤销整理，恢复节点原位"
+            aria-label="撤销整理，恢复节点原位和编组锁定状态"
             onClick={undoLayout}
             className="flex min-h-10 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-300 px-3.5 text-sm font-semibold text-[#04121d] transition hover:brightness-110"
           >
@@ -13618,6 +14652,518 @@ export function CanvasWorkspace({
             <IconX size={14} />
           </button>
         </div>
+      )}
+
+      {swapConnect && (
+        <div
+          role="status"
+          className="glass-strong absolute left-1/2 top-16 z-40 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 shadow-xl"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span className="truncate text-[13px] font-medium text-cyan-100">
+            {swapConnect.kind === "person-swap" ? "换人物连线中" : "换品连线中"}：
+            点选目标节点完成连线
+          </span>
+          <button
+            type="button"
+            aria-label="取消换人换品连线"
+            onClick={() => setSwapConnect(null)}
+            className="shrink-0 rounded-full bg-white/10 px-3 py-1.5 text-xs font-medium text-[#d8d8de] hover:bg-white/15"
+          >
+            取消
+          </button>
+        </div>
+      )}
+
+      {/* ---------- 节点详情 (tap a node) ---------- */}
+      {detailNode && (
+        <aside
+          role="dialog"
+          aria-label={`节点详情：${detailNode.title}`}
+          className="glass-strong sheet-up absolute z-40 flex flex-col overflow-hidden rounded-[28px] shadow-2xl max-sm:inset-x-3 max-sm:bottom-safe-offset-3 max-sm:max-h-[74dvh] sm:bottom-20 sm:right-3 sm:top-20 sm:w-[380px]"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <div className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3.5">
+            <span style={{ color: TYPE_META[detailNode.type].color }}>
+              {(() => {
+                const DetailIcon = TYPE_META[detailNode.type].icon;
+                return <DetailIcon size={17} />;
+              })()}
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[15px] font-semibold" title={detailNode.title}>
+                {detailNode.title}
+              </p>
+              <p className="text-[11px] text-[var(--dim)]">
+                {TYPE_META[detailNode.type].label}节点 · {STATUS_META[detailNode.status].label}
+                {detailGroup ? ` · ${detailGroup.title}` : " · 未编组"}
+              </p>
+            </div>
+            <button
+              type="button"
+              aria-label="关闭节点详情"
+              onClick={() => setDetailNodeId(null)}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[var(--dim)] transition hover:bg-white/10 hover:text-white"
+            >
+              <IconX size={16} />
+            </button>
+          </div>
+
+          <div className="agent-scroll min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 pb-4">
+            {/* preview */}
+            {detailNode.type === "image" && detailNode.mediaUrl && (
+              <button
+                type="button"
+                aria-label={`打开大图：${detailNode.title}`}
+                onClick={() => openImageModal(detailNode)}
+                className="block w-full overflow-hidden rounded-2xl border border-white/10"
+              >
+                <img
+                  src={detailNode.thumbUrl || detailNode.mediaUrl}
+                  alt={detailNode.title}
+                  className="max-h-64 w-full object-contain bg-black/40"
+                />
+              </button>
+            )}
+            {(detailNode.type === "video" || detailNode.type === "compose") &&
+              detailNode.mediaUrl && (
+                <video
+                  key={detailNode.mediaUrl}
+                  src={detailNode.mediaUrl}
+                  poster={detailNode.posterUrl || undefined}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label={`视频预览：${detailNode.title}`}
+                  className="max-h-64 w-full rounded-2xl border border-white/10 bg-black object-contain"
+                />
+              )}
+            {detailNode.type === "audio" && detailNode.mediaUrl && (
+              <audio
+                src={detailNode.mediaUrl}
+                controls
+                preload="none"
+                aria-label={`音频预览：${detailNode.title}`}
+                className="w-full"
+              />
+            )}
+            {!detailNode.mediaUrl &&
+              (detailNode.type === "image" ||
+                detailNode.type === "video" ||
+                detailNode.type === "compose" ||
+                detailNode.type === "audio") && (
+                <p className="rounded-2xl border border-dashed border-white/12 px-3.5 py-3 text-[13px] leading-relaxed text-[var(--dim)]">
+                  {detailNode.status === "generating"
+                    ? "正在生成中，好了会自动回到这个节点。"
+                    : detailNode.status === "failed"
+                      ? "上次生成没成功，看下面原因，点「重新生成」再试。"
+                      : "还没有媒体：在底部生成器写提示词点「立即生成」，或把文件拖进画布。"}
+                </p>
+              )}
+
+            {detailNode.generationError && (
+              <p className="rounded-2xl bg-rose-500/12 px-3.5 py-2.5 text-[13px] leading-relaxed text-rose-200">
+                {detailNode.generationError}
+              </p>
+            )}
+
+            {/* prompt / content */}
+            <section aria-label="节点内容">
+              <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">
+                {detailNode.type === "script" ? "故事梗概 / 提示词" : "提示词 / 内容"}
+              </h3>
+              {detailNode.content.trim() ? (
+                <p className="max-h-44 overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-white/[0.04] px-3.5 py-2.5 text-[13px] leading-relaxed text-[#e6e6eb]">
+                  {detailNode.content}
+                </p>
+              ) : (
+                <p className="rounded-2xl bg-white/[0.04] px-3.5 py-2.5 text-[13px] text-[var(--dim)]">
+                  还没写内容。选中节点后在底部生成器里写提示词。
+                </p>
+              )}
+            </section>
+
+            {detailNode.type === "script" && detailNode.shots.length > 0 && (
+              <section aria-label="分镜表">
+                <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">
+                  分镜表 · {detailNode.shots.length} 镜
+                </h3>
+                <div className="space-y-1.5">
+                  {detailNode.shots.map((shot) => (
+                    <p
+                      key={shot.id}
+                      className="rounded-xl bg-white/[0.04] px-3 py-2 text-[12px] leading-relaxed text-[#d8d8de]"
+                    >
+                      <span className="font-semibold text-emerald-300">
+                        镜{shot.no}
+                      </span>{" "}
+                      {shot.duration} {shot.shot}
+                      {shot.visual ? ` · ${shot.visual}` : ""}
+                      {shot.dialogue ? ` · 台词：${shot.dialogue}` : ""}
+                    </p>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* params */}
+            <section aria-label="节点参数">
+              <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">参数</h3>
+              <dl className="grid grid-cols-3 gap-1.5 text-center">
+                {[
+                  ["画幅", detailNode.aspect],
+                  ["分辨率", detailNode.resolution],
+                  ["时长", `${detailNode.duration}s`],
+                  ["数量", String(detailNode.count)],
+                  [
+                    "模型",
+                    detailNode.genModel || TYPE_META[detailNode.type].model,
+                  ],
+                  [
+                    "状态",
+                    detailNode.review !== "none"
+                      ? `${REVIEW_META[detailNode.review].label}${detailNode.version ? ` ${detailNode.version}` : ""}`
+                      : STATUS_META[detailNode.status].label,
+                  ],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-xl bg-white/[0.04] px-1.5 py-2">
+                    <dt className="text-[10px] text-[var(--dim)]">{label}</dt>
+                    <dd className="truncate text-[12px] font-medium" title={value}>
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              {(detailNode.studioRole || detailNode.episode > 0 || detailNode.asset) && (
+                <p className="pt-1.5 text-[12px] text-[var(--dim)]">
+                  {[
+                    detailNode.studioRole
+                      ? STUDIO_ROLE_LABEL[detailNode.studioRole]
+                      : "",
+                    detailNode.episode > 0 ? `第${detailNode.episode}集` : "",
+                    detailNode.asset ? "资产" : "",
+                    detailNode.referenceVideo ? "参考视频" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              )}
+            </section>
+
+            {/* group + lock */}
+            <section aria-label="所属编组">
+              <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">所属编组</h3>
+              {detailGroup ? (
+                <div className="flex items-center gap-2 rounded-2xl bg-white/[0.04] px-3.5 py-2.5">
+                  <span className={detailGroup.locked ? "text-amber-300" : "text-cyan-300"}>
+                    <IconGroup size={15} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">
+                      {detailGroup.title}
+                    </span>
+                    <span className="block text-[11px] text-[var(--dim)]">
+                      {detailGroup.locked
+                        ? "已锁定防误触：拖不动、删不掉"
+                        : "未锁定：可拖动整组"}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={
+                      detailGroup.locked
+                        ? `解锁组：${detailGroup.title}`
+                        : `锁定组防误触：${detailGroup.title}`
+                    }
+                    aria-pressed={detailGroup.locked}
+                    onClick={() => setGroupLocked(detailGroup.id, !detailGroup.locked)}
+                    className={`flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition active:scale-[0.98] ${
+                      detailGroup.locked
+                        ? "bg-amber-300 text-[#3a2703] hover:brightness-110"
+                        : "bg-white/10 text-[#d8d8de] hover:bg-white/15"
+                    }`}
+                  >
+                    {detailGroup.locked ? <IconUnlock size={13} /> : <IconLock size={13} />}
+                    {detailGroup.locked ? "解锁组" : "锁定组"}
+                  </button>
+                </div>
+              ) : (
+                <p className="rounded-2xl bg-white/[0.04] px-3.5 py-2.5 text-[13px] text-[var(--dim)]">
+                  未编组。点「一键整理」会自动编组并锁定防误触。
+                </p>
+              )}
+            </section>
+
+            {/* 参考语义开关 */}
+            {(detailNode.type === "image" ||
+              detailNode.type === "video" ||
+              detailNode.type === "compose") && (
+              <section aria-label="参考语义">
+                <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">
+                  参考语义（只参考…）
+                </h3>
+                <div className="rounded-2xl bg-white/[0.04] px-3.5 py-3">
+                  <RefSemanticsEditor
+                    nodeTitle={detailNode.title}
+                    value={detailNode.refSemantics}
+                    onChange={(next) => {
+                      markDirty();
+                      patchNode(detailNode.id, { refSemantics: next });
+                    }}
+                    showToast={showToast}
+                  />
+                  <div className="flex flex-wrap gap-1.5 pt-2.5">
+                    <button
+                      type="button"
+                      aria-label={`换人物手动连线：${detailNode.title}`}
+                      onClick={() => startSwapConnect(detailNode, "person-swap")}
+                      className="flex min-h-9 items-center gap-1 rounded-full bg-amber-400/15 px-3 text-xs font-medium text-amber-200 transition hover:bg-amber-400/25 active:scale-[0.98]"
+                    >
+                      <IconCharacter size={13} /> 换人物手动连线
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`换品手动连线：${detailNode.title}`}
+                      onClick={() => startSwapConnect(detailNode, "product-swap")}
+                      className="flex min-h-9 items-center gap-1 rounded-full bg-emerald-400/15 px-3 text-xs font-medium text-emerald-200 transition hover:bg-emerald-400/25 active:scale-[0.98]"
+                    >
+                      <IconCart size={13} /> 换品手动连线
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* 待回传重试 */}
+            {genJobs.some(
+              (j) => j.nodeId === detailNode.id && j.status === "awaiting-backfill",
+            ) && (
+              <section aria-label="待回传">
+                <div className="rounded-2xl bg-amber-400/12 px-3.5 py-3">
+                  <p className="text-[13px] leading-relaxed text-amber-100">
+                    结果已生成并暂存，待回传到这个节点。重试回传不用重新生成、不耗额度。
+                  </p>
+                  <button
+                    type="button"
+                    aria-label={`重试回传：${detailNode.title}`}
+                    onClick={() => void retryBackfill(detailNode)}
+                    className="mt-2 flex min-h-10 items-center gap-1.5 rounded-full bg-amber-300 px-4 text-[13px] font-semibold text-[#3a2703] transition hover:brightness-110 active:scale-[0.98]"
+                  >
+                    <IconDownload size={14} /> 重试回传
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* A/B 版本历史 */}
+            {detailNode.versions.length > 0 && (
+              <section aria-label="A/B 版本历史">
+                <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">
+                  A/B 版本历史（旧版保留 {detailNode.versions.length} 个）
+                </h3>
+                <div className="space-y-1.5">
+                  {detailNode.versions.map((v) => (
+                    <div
+                      key={v.id}
+                      className="flex items-center gap-2.5 rounded-2xl bg-white/[0.04] px-2.5 py-2"
+                    >
+                      {v.thumbUrl || v.posterUrl || (detailNode.type === "image" && v.mediaUrl) ? (
+                        <img
+                          src={v.thumbUrl || v.posterUrl || v.mediaUrl}
+                          alt=""
+                          loading="lazy"
+                          className="h-11 w-11 shrink-0 rounded-xl object-cover"
+                        />
+                      ) : (
+                        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white/[0.06] text-[var(--dim)]">
+                          <IconLayers size={17} />
+                        </span>
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium">
+                          {v.label || "旧版"}
+                          {v.version ? ` · ${v.version}` : ""}
+                        </span>
+                        <span className="block truncate text-[11px] text-[var(--dim)]">
+                          {v.createdAt
+                            ? new Date(v.createdAt).toLocaleString("zh-CN", {
+                                month: "numeric",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : ""}
+                          {v.content && detailNode.type === "text"
+                            ? ` · ${v.content.slice(0, 40)}`
+                            : ""}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={`A/B 对比当前版与旧版 ${v.label || ""}：${detailNode.title}`}
+                        onClick={() =>
+                          setCompareVersion({ nodeId: detailNode.id, versionId: v.id })
+                        }
+                        className="shrink-0 rounded-full bg-cyan-400/15 px-2.5 py-1.5 text-[11px] font-medium text-cyan-200 transition hover:bg-cyan-400/25 active:scale-[0.98]"
+                      >
+                        A/B 对比
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`恢复旧版 ${v.label || ""}：${detailNode.title}`}
+                        onClick={() => restoreVersion(detailNode, v.id)}
+                        className="shrink-0 rounded-full bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+                      >
+                        恢复
+                      </button>
+                      {v.mediaUrl && (
+                        <a
+                          aria-label={`下载旧版 ${v.label || ""}：${detailNode.title}`}
+                          href={v.mediaUrl}
+                          download
+                          target="_blank"
+                          rel="noreferrer"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[#d8d8de] transition hover:bg-white/15"
+                        >
+                          <IconDownload size={13} />
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* neighbours */}
+            {(["up", "down"] as const).map((dir) => {
+              const list = neighborsOf(detailNode.id, dir);
+              if (!list.length) return null;
+              return (
+                <section key={dir} aria-label={dir === "up" ? "上游节点" : "下游节点"}>
+                  <h3 className="pb-1.5 text-xs font-semibold text-[var(--dim)]">
+                    {dir === "up" ? `上游 ${list.length} 个` : `下游 ${list.length} 个`}
+                  </h3>
+                  <div className="flex flex-wrap gap-1.5">
+                    {list.map((n) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        aria-label={`定位${dir === "up" ? "上游" : "下游"}节点：${n.title}`}
+                        onClick={() => {
+                          locateNode(n);
+                          setDetailNodeId(n.id);
+                        }}
+                        className="max-w-full truncate rounded-full bg-white/[0.06] px-3 py-1.5 text-xs text-[#d8d8de] transition hover:bg-white/12"
+                      >
+                        {dir === "up" ? "← " : "→ "}
+                        {n.title}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+
+            {/* actions */}
+            <section aria-label="节点操作" className="flex flex-wrap gap-1.5 pb-1">
+              <button
+                type="button"
+                aria-label={`定位节点：${detailNode.title}`}
+                onClick={() => locateNode(detailNode)}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-cyan-400/15 px-3.5 text-[13px] font-medium text-cyan-200 transition hover:bg-cyan-400/25 active:scale-[0.98]"
+              >
+                <IconTarget size={14} /> 定位节点
+              </button>
+              {detailNode.type !== "sequence" && (
+                <button
+                  type="button"
+                  aria-label={
+                    detailNode.locked
+                      ? `「${detailNode.title}」已锁定资产，解锁后才能生成`
+                      : `生成节点：${detailNode.title}`
+                  }
+                  disabled={detailNode.locked || detailNode.status === "generating"}
+                  onClick={() => void handleGenerate(detailNode)}
+                  className="flex min-h-10 items-center gap-1.5 rounded-full bg-white px-3.5 text-[13px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <IconSparkles size={14} />
+                  {detailNode.status === "generating"
+                    ? "生成中…"
+                    : detailNode.status === "failed"
+                      ? "重新生成"
+                      : detailNode.mediaUrl || detailNode.content
+                        ? "只重做这个"
+                        : "立即生成"}
+                </button>
+              )}
+              {(detailNode.type === "video" || detailNode.type === "compose") &&
+                detailNode.mediaUrl && (
+                  <button
+                    type="button"
+                    aria-label={`放大播放：${detailNode.title}`}
+                    onClick={() => openVideoModal(detailNode)}
+                    className="flex min-h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+                  >
+                    <IconPlay size={14} /> 放大播放
+                  </button>
+                )}
+              {detailNode.mediaUrl && (
+                <a
+                  aria-label={`下载媒体：${detailNode.title}`}
+                  href={detailNode.mediaUrl}
+                  download
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex min-h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+                >
+                  <IconDownload size={14} /> 下载
+                </a>
+              )}
+              <button
+                type="button"
+                aria-label={`把节点加入对话：${detailNode.title}`}
+                onClick={() => joinChat([detailNode.id])}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+              >
+                <IconChat size={14} /> 加入对话
+              </button>
+              <button
+                type="button"
+                aria-label={`复制节点：${detailNode.title}`}
+                onClick={() => duplicateNodes([detailNode.id])}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+              >
+                <IconCopy size={14} /> 复制
+              </button>
+              <button
+                type="button"
+                aria-label={
+                  detailNode.locked
+                    ? `解锁资产：${detailNode.title}`
+                    : `锁定资产：${detailNode.title}`
+                }
+                aria-pressed={detailNode.locked}
+                onClick={() => setNodesLocked([detailNode.id], !detailNode.locked)}
+                className={`flex min-h-10 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition active:scale-[0.98] ${
+                  detailNode.locked
+                    ? "bg-amber-300 text-[#3a2703] hover:brightness-110"
+                    : "bg-amber-400/15 text-amber-200 hover:bg-amber-400/25"
+                }`}
+              >
+                {detailNode.locked ? <IconUnlock size={14} /> : <IconLock size={14} />}
+                {detailNode.locked ? "解锁资产" : "锁定资产"}
+              </button>
+              <button
+                type="button"
+                aria-label={`删除节点：${detailNode.title}`}
+                onClick={() => deleteNodes([detailNode.id])}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-rose-500/15 px-3.5 text-[13px] font-medium text-rose-200 transition hover:bg-rose-500/25 active:scale-[0.98]"
+              >
+                <IconTrash size={14} /> 删除
+              </button>
+            </section>
+          </div>
+        </aside>
       )}
 
       {/* ---------- Agent creation panel ---------- */}
@@ -13736,9 +15282,72 @@ export function CanvasWorkspace({
         onGenerateBatch={runArtTextBatch}
       />
 
+      <PlanTablePanel
+        open={planOpen}
+        onClose={() => setPlanOpen(false)}
+        onBuild={buildPlanTable}
+      />
+
+      {(compareIds || comparePickerOpen || compareVersion) && (
+        <ComparePanel
+          nodes={
+            compareVersion
+              ? (() => {
+                  const node = nodes.find((n) => n.id === compareVersion.nodeId);
+                  const old = node?.versions.find(
+                    (v) => v.id === compareVersion.versionId,
+                  );
+                  if (!node || !old) return null;
+                  return [
+                    { ...node, title: `${node.title}（当前版）` },
+                    {
+                      ...node,
+                      id: `${node.id}-ab-${old.id}`,
+                      title: `${node.title}（${old.label || "旧版"}）`,
+                      mediaUrl: old.mediaUrl,
+                      posterUrl: old.posterUrl,
+                      thumbUrl: old.thumbUrl,
+                      content: old.content,
+                      version: old.version,
+                    },
+                  ];
+                })()
+              : compareIds
+                ? (() => {
+                    const a = nodes.find((n) => n.id === compareIds[0]);
+                    const b = nodes.find((n) => n.id === compareIds[1]);
+                    return a && b ? [a, b] : null;
+                  })()
+                : null
+          }
+          candidates={nodes.filter(
+            (n) => n.mediaUrl || n.content.trim(),
+          )}
+          onPick={(ids) => {
+            setCompareIds(ids);
+            setComparePickerOpen(false);
+          }}
+          onClose={() => {
+            setCompareIds(null);
+            setComparePickerOpen(false);
+            setCompareVersion(null);
+          }}
+          onRerun={(node) => {
+            const full = nodes.find((n) => n.id === node.id);
+            if (full) handleReshoot(full);
+          }}
+          onDownload={(node) => void downloadSelected([node.id])}
+        />
+      )}
+
       <SkillCenter
         open={skillCenterOpen}
         onClose={() => setSkillCenterOpen(false)}
+        onCompare={() => {
+          setSkillCenterOpen(false);
+          setCompareIds(null);
+          setComparePickerOpen(true);
+        }}
         onRun={(name, template, prompt) => {
           setSkillCenterOpen(false);
           openAgent({ skillRun: { name, template, prompt } });
@@ -13844,6 +15453,7 @@ export function CanvasWorkspace({
                   setSelectedIds([]);
                   setSelectedEdgeId(null);
                   setSelectedGroupId(null);
+                  setDetailNodeId(null);
                   setConfirmClear(false);
                   showToast("画布已清空");
                 }}

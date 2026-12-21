@@ -133,8 +133,26 @@ return ok;
 }
 }
 
+const CART_META: Record<string, { label: string; color: string }> = {
+none: { label: "未挂车", color: "#9aa7bd" },
+pending: { label: "待挂车", color: "#fbbf24" },
+attached: { label: "已挂车", color: "#34d399" },
+failed: { label: "挂车失败", color: "#fb7185" },
+"needs-login": { label: "挂车待登录", color: "#fb7185" },
+};
+const AI_META: Record<string, { label: string; color: string }> = {
+pending: { label: "AI标识待设置", color: "#fbbf24" },
+labeled: { label: "AI已标识", color: "#34d399" },
+"not-needed": { label: "平台无AI标识入口", color: "#9aa7bd" },
+failed: { label: "AI标识失败", color: "#fb7185" },
+};
+
 function copyPackText(item: PublishItem): string {
 const lines = [`《${item.title}》发布文案包`, ""];
+if (item.attachCart && item.productUrl)
+lines.push(`挂车商品：${item.productName || "商品"} ${item.productUrl}`, "");
+if (item.aiDisclosure !== "not-needed")
+lines.push(`AI标识：${item.aiLabelText || "内容由AI生成"}`, "");
 for (const platformId of item.platforms) {
 const copy = item.copies.find((c) => c.platform === platformId);
 lines.push(``);
@@ -179,6 +197,9 @@ showToast: (msg: string) => void;
 const [selectedId, setSelectedId] = useState<string>("");
 const [addNodeId, setAddNodeId] = useState("");
 const [copyPlatform, setCopyPlatform] = useState("");
+// 发布确认门：每条发布都必须由用户当场明确确认，才会真的用
+// 其已登录创作者账号对外发布；不确认绝不启动发布任务。
+const [confirmPublishId, setConfirmPublishId] = useState("");
 const item = items.find((it) => it.id === selectedId)?? items[0]?? null;
 const queuedNodeIds = useMemo(() => new Set(items.map((it) => it.nodeId)), [items]);
 const addable = videos.filter((v) => v.mediaUrl &&!queuedNodeIds.has(v.id));
@@ -304,6 +325,14 @@ color: STATUS_META[it.status].color,
 >
 {STATUS_META[it.status].label}
 </span>
+{it.attachCart && (
+<span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: `${CART_META[it.cartStatus]?.color ?? "#9aa7bd"}22`, color: CART_META[it.cartStatus]?.color ?? "#9aa7bd" }}>
+{CART_META[it.cartStatus]?.label ?? it.cartStatus}
+</span>
+)}
+<span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: `${AI_META[it.aiDisclosure]?.color ?? "#9aa7bd"}22`, color: AI_META[it.aiDisclosure]?.color ?? "#9aa7bd" }}>
+{AI_META[it.aiDisclosure]?.label ?? it.aiDisclosure}
+</span>
 </button>
 ))}
 </div>
@@ -411,6 +440,126 @@ return p? `${p.name}：${p.flow}`: "";
 })
 .filter(Boolean)
 .join("；")}
+</p>
+</section>
+
+<section aria-label="挂车与AI标识" className="rounded-2xl bg-black/25 px-3.5 py-3">
+<div className="mb-2 flex flex-wrap items-center gap-2">
+<h3 className="text-[13px] font-semibold">挂车与 AI 标识</h3>
+<span className="rounded-full px-2 py-0.5 text-[11px] font-medium" style={{ background: `${CART_META[item.cartStatus]?.color ?? "#9aa7bd"}22`, color: CART_META[item.cartStatus]?.color ?? "#9aa7bd" }}>
+{CART_META[item.cartStatus]?.label ?? item.cartStatus}
+</span>
+<span className="rounded-full px-2 py-0.5 text-[11px] font-medium" style={{ background: `${AI_META[item.aiDisclosure]?.color ?? "#9aa7bd"}22`, color: AI_META[item.aiDisclosure]?.color ?? "#9aa7bd" }}>
+{AI_META[item.aiDisclosure]?.label ?? item.aiDisclosure}
+</span>
+<label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-[#d8d8de]">
+<input
+type="checkbox"
+aria-label="发布时挂车（挂商品链接）"
+checked={item.attachCart}
+onChange={(e) =>
+onUpdate(item.id, {
+attachCart: e.target.checked,
+cartStatus: e.target.checked
+? item.productUrl
+? "pending"
+: item.cartStatus === "none"
+? "pending"
+: item.cartStatus
+: "none",
+})
+}
+className="h-4 w-4 accent-rose-400"
+/>
+发布时挂车
+</label>
+</div>
+<div className="grid gap-2 sm:grid-cols-2">
+<input
+{...FIELDS.updatePublishItem.productName}
+aria-label="挂车商品名称"
+value={item.productName}
+onChange={(e) => onUpdate(item.id, { productName: e.target.value })}
+placeholder="商品名称（如：红蓝双色充电头）"
+className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none placeholder:text-[var(--dim)]/70 focus:border-rose-300/40"
+/>
+<input
+{...FIELDS.updatePublishItem.productUrl}
+aria-label="挂车商品链接"
+value={item.productUrl}
+onChange={(e) =>
+onUpdate(item.id, {
+productUrl: e.target.value.trim(),
+cartStatus:
+item.attachCart && e.target.value.trim()
+? "pending"
+: item.cartStatus,
+})
+}
+placeholder="商品链接 https://…（平台商品页/橱窗链接）"
+inputMode="url"
+className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none placeholder:text-[var(--dim)]/70 focus:border-rose-300/40"
+/>
+</div>
+{item.attachCart && !item.productUrl && (
+<p role="alert" className="pt-1.5 text-xs text-amber-300">
+已开挂车但还没填商品链接：填上平台商品链接，发布时才会挂车并回填状态。
+</p>
+)}
+{item.productUrl && !/^https?:\/\//.test(item.productUrl) && (
+<p role="alert" className="pt-1.5 text-xs text-amber-300">
+商品链接要以 http:// 或 https:// 开头，不然平台挂不上。
+</p>
+)}
+<div className="flex flex-wrap items-center gap-2 pt-2.5">
+<label className="flex items-center gap-1.5 text-xs text-[#c9c9d1]">
+挂车状态
+<select
+aria-label="挂车状态"
+value={item.cartStatus}
+onChange={(e) =>
+onUpdate(item.id, {
+cartStatus: e.target.value as PublishItem["cartStatus"],
+})
+}
+className="rounded-full border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs outline-none"
+>
+<option value="none">未挂车</option>
+<option value="pending">待挂车</option>
+<option value="attached">已挂车</option>
+<option value="failed">挂车失败</option>
+<option value="needs-login">待登录</option>
+</select>
+</label>
+<label className="flex items-center gap-1.5 text-xs text-[#c9c9d1]">
+AI标识
+<select
+aria-label="AI标识状态"
+value={item.aiDisclosure}
+onChange={(e) =>
+onUpdate(item.id, {
+aiDisclosure: e.target.value as PublishItem["aiDisclosure"],
+})
+}
+className="rounded-full border border-white/10 bg-black/40 px-2.5 py-1.5 text-xs outline-none"
+>
+<option value="pending">待设置</option>
+<option value="labeled">已标识</option>
+<option value="not-needed">平台无入口</option>
+<option value="failed">标识失败</option>
+</select>
+</label>
+<input
+{...FIELDS.updatePublishItem.aiLabelText}
+aria-label="AI标识文案"
+value={item.aiLabelText}
+onChange={(e) => onUpdate(item.id, { aiLabelText: e.target.value })}
+placeholder="AI标识文案"
+className="min-w-[140px] flex-1 rounded-full border border-white/10 bg-black/40 px-3 py-1.5 text-xs outline-none placeholder:text-[var(--dim)]/70 focus:border-rose-300/40"
+/>
+</div>
+<p className="pt-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
+全自动发布时按这里挂商品链接、勾 AI 生成标识，逐平台结果（已挂车/失败/待登录、AI已标识/无入口）会回填到下面发布记录。
 </p>
 </section>
 
@@ -566,7 +715,7 @@ className="rounded-full border border-white/10 bg-black/40 px-3 py-1.5 text-sm o
 type="button"
 aria-label="全自动发布到所选平台"
 disabled={busyIds.includes(item.id) || remainingPlatforms.length === 0}
-onClick={() => onPublish(item)}
+onClick={() => setConfirmPublishId(item.id)}
 className="flex min-h-11 items-center gap-1.5 rounded-full bg-rose-400 px-6 text-sm font-semibold text-black shadow-[0_8px_24px_rgba(251,113,133,0.35)] transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
 >
 <IconFilm size={16} />
@@ -583,6 +732,45 @@ className="flex min-h-11 items-center gap-1.5 rounded-full bg-rose-400 px-6 text
 </span>
 )}
 </div>
+{confirmPublishId === item.id && remainingPlatforms.length > 0 && (
+<div
+role="alertdialog"
+aria-label="确认发布"
+className="mt-3 rounded-2xl bg-rose-500/10 px-4 py-3 text-[13px] leading-relaxed text-rose-100"
+>
+<p>
+确认把《{item.title}》发布到
+{remainingPlatforms.map(platformName).join("、")}？
+发布会用你本人已登录的创作者账号上传视频、封面和上面文案；
+{item.attachCart && item.productUrl
+? `并挂车商品「${item.productName || "商品"}」；`
+: ""}
+按「{item.aiLabelText || "内容由AI生成"}」设置 AI 标识，逐平台回填挂车/AI标识状态；
+未登录/要验证码的平台会停下等你验证。
+</p>
+<div className="mt-2.5 flex flex-wrap gap-2">
+<button
+type="button"
+aria-label="确认发布到所选平台"
+onClick={() => {
+setConfirmPublishId("");
+onPublish(item);
+}}
+className="flex min-h-10 items-center rounded-full bg-rose-400 px-5 text-sm font-semibold text-black transition hover:brightness-110 active:scale-[0.98]"
+>
+确认发布
+</button>
+<button
+type="button"
+aria-label="取消发布"
+onClick={() => setConfirmPublishId("")}
+className="flex min-h-10 items-center rounded-full bg-white/10 px-5 text-sm text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
+>
+取消，先不发
+</button>
+</div>
+</div>
+)}
 </section>
 
 {item.results.length > 0 && (
@@ -604,6 +792,16 @@ color: RESULT_META[r.status]?.color?? "#9aa7bd",
 >
 {RESULT_META[r.status]?.label?? r.status}
 </span>
+{r.cartStatus && r.cartStatus !== "none" && (
+<span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: `${CART_META[r.cartStatus]?.color ?? "#9aa7bd"}22`, color: CART_META[r.cartStatus]?.color ?? "#9aa7bd" }}>
+{CART_META[r.cartStatus]?.label ?? r.cartStatus}
+</span>
+)}
+{r.aiDisclosure && (
+<span className="rounded-full px-1.5 py-0.5 text-[10px] font-medium" style={{ background: `${AI_META[r.aiDisclosure]?.color ?? "#9aa7bd"}22`, color: AI_META[r.aiDisclosure]?.color ?? "#9aa7bd" }}>
+{AI_META[r.aiDisclosure]?.label ?? r.aiDisclosure}
+</span>
+)}
 {r.at && (
 <span className="text-xs text-[var(--dim)]">
 {new Date(r.at).toLocaleString("zh-CN", {
