@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState} from "react";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { api} from "./api";
+import { NANA_AGENT_TEMPLATE_FULLAUTO } from "./directorAgent";
 
 const FIELDS = actionFields<typeof Actions>();
 import {
@@ -345,7 +346,7 @@ setBusy("");
 }
 }
 
-async function agentRefine() {
+async function agentRefine(kind: "refine" | "plan" | "generate" = "refine") {
 if (refineActive(refine)) return;
 if (!script.trim()) {
 setMessage("先粘贴剧本再交 Agent 精修（或点「填入样例剧本」试流程）。");
@@ -365,14 +366,14 @@ beforeNodes = (await api.getCanvas({ canvasId: id })).nodes.length;
 const res = await api.sendAgentMessage({
 canvasId: id,
 sessionId: null,
-content: `用 Nana 导演台协议规划下面剧本，只建节点不生成，资产缺参考图就标缺图停在门禁前。\n\n${script}`,
-skillName: "Nana 导演台（画布版）",
-skillTemplate: AGENT_TEMPLATE,
+content: kind === "generate" ? `用 Nana 导演台协议全自动串行生成下面剧本的全部 Sequence：资产门禁已在面板确认通过，referenceMedia 真传已有资产参考图，同场景串行关系帧续接，生成回填原节点并审核汇报；缺图资产对应的段落跳过并报因，不要重复生成已有媒体。\n\n${script}` : kind === "plan" ? `用 Nana 导演台协议全自动规划下面剧本：六阶段拆解、自动建节点连线填提示词，只建节点不生成，资产缺参考图就标缺图停在资产门禁前汇报。\n\n${script}` : `用 Nana 导演台协议规划下面剧本，只建节点不生成，资产缺参考图就标缺图停在门禁前。\n\n${script}`,
+skillName: "Nana导演台",
+skillTemplate: kind === "refine" ? AGENT_TEMPLATE : NANA_AGENT_TEMPLATE_FULLAUTO,
 settings: {
-mode: "confirm", mediaKind: "video", model: "智能模型",
+mode: kind === "refine" ? "confirm" : "fullauto", mediaKind: "video", model: "智能模型",
 aspect: aspect === "9:16"? "9:16": aspect === "16:9"? "16:9": "智能",
 resolution: "720P", duration: 10, style: "", count: 1,
-permission: "confirm-generate", studio: null, voice: "",
+permission: kind === "generate" ? "auto" : "confirm-generate", studio: null, voice: "",
 },
 attachments: [],
 references: [],
@@ -596,9 +597,18 @@ style={{ ...btnGhost, opacity: refineActive(refine) ? 0.65 : 1 }}
 disabled={Boolean(busy) || refineActive(refine)}
 onClick={() => void agentRefine()}
 >
-{refineActive(refine) ? "精修中…（别重复点）" : "交 Agent 精修"}
+{refineActive(refine) ? "Agent推进中…（别重复点）" : "交 Agent 精修"}
+</button>
+<button
+type="button"
+style={{ ...btnPrimary, opacity: refineActive(refine) ? 0.65 : 1 }}
+disabled={Boolean(busy) || refineActive(refine)}
+onClick={() => void agentRefine("plan")}
+>
+Agent全自动·规划落节点
 </button>
 </div>
+<p style={{ fontSize: 12, color: "#9aa7bd", lineHeight: 1.6}}>Agent 全自动：六阶段自动拆解落节点，停在资产门禁；资产图齐了在下方点「Agent全自动·串行生成」。技能菜单/Skill 中心也可直接选「Nana导演台」。</p>
 {plan && (
 <>
 <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 16}}>
@@ -646,6 +656,13 @@ disabled={Boolean(busy) ||!run ||!gate?.pass || plan.issues.length > 0}
 onClick={() => void generateSerial()}
 >
 {confirmGenerate ? "确认生成（花额度）" : "确认后串行生成"}
+</button>
+<button
+type="button" style={btnPrimary}
+disabled={Boolean(busy) || refineActive(refine) || !run || !gate?.pass || plan.issues.length > 0}
+onClick={() => void agentRefine("generate")}
+>
+Agent全自动·串行生成
 </button>
 {busy === "串行生成中" && (
 <button type="button" style={btnGhost} onClick={() => { stopRef.current = true;}}>停止后续生成</button>

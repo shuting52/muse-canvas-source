@@ -4,6 +4,7 @@ import { Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./shell";
 import { NanaDirectorLauncher } from "./nanaDirector";
+import { SciFiDirectorLauncher } from "./sciFiDirector";
 import { hardReopenCanvas } from "./reopen";
 import "./theme.css";
 
@@ -153,6 +154,7 @@ void waitForStylesheet().then(() => {
           <CanvasErrorBoundary>
             <App />
             <NanaDirectorLauncher />
+            <SciFiDirectorLauncher />
           </CanvasErrorBoundary>
         </div>
       </QueryClientProvider>
