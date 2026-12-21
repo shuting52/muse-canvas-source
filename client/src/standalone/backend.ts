@@ -16,6 +16,12 @@
 
 import { ActionError } from "./errors";
 import { hasStoredApiKey, runLocalAction } from "./localStore";
+import {
+  getCachedMuseAuth,
+  museActionPost,
+  refreshMuseAuth,
+  type MuseHttpError,
+} from "./museClient";
 
 export { ActionError } from "./errors";
 
@@ -103,11 +109,18 @@ export function isStandaloneBuild(): boolean {
   }
 }
 
-// Offline local mode: standalone runtime AND no backend URL configured.
-// Every call re-reads localStorage, so saving a backend URL in 后端设置
-// switches the next request straight back to the remote gateway.
+// Offline local mode: standalone runtime AND no backend URL configured AND no
+// Muse.ai session connected. Every call re-reads localStorage / the cached
+// Muse auth status, so saving a backend URL or logging in to Muse.ai switches
+// the next request straight to that backend.
+export function isMuseDirectMode(): boolean {
+  const m = getCachedMuseAuth();
+  return m.loggedIn && m.spaceAccess;
+}
+
 export function isLocalStandaloneMode(): boolean {
   if (getConfiguredBackendBase()) return false;
+  if (isMuseDirectMode()) return false;
   try {
     if (
       typeof document !== "undefined" &&
@@ -156,10 +169,14 @@ function actionFeatureLabel(action: string): string {
 
 // Friendly, actionable explanation for remote-only actions in local mode.
 export function localOfflineMessage(feature = "AI 生成和 Agent 功能"): string {
-  if (hasStoredApiKey()) {
-    return `离线本地模式：本机已保存 API Key，但${feature}需要连接后端转发，暂时用不了。请点右上角「后端」填写后端地址后再试；画布的新建、编辑和保存在本机照常可用。`;
+  const muse = getCachedMuseAuth();
+  if (muse.loggedIn && !muse.spaceAccess) {
+    return `已登录 Muse.ai，但${muse.note ? `${muse.note}，` : "当前账号访问不了画布空间「Muse无限画布」，"}${feature}暂时用不了。请用空间所有者账号重新登录 Muse.ai，或在右上角「··· → 后端」填写后端地址；本机画布的新建、编辑和保存照常可用。`;
   }
-  return `离线本地模式：还没配置后端地址，也没有保存 API Key，${feature}需要连接后端才能用。点「+ 新建」可以在本机直接新建画布、编辑节点并自动保存在本机；想用 AI 能力，点右上角「后端」填地址，或点「API Key」填你自己的 Key。`;
+  if (hasStoredApiKey()) {
+    return `离线本地模式：本机已保存 API Key，但${feature}需要连接后端或 Muse.ai 转发，暂时用不了。点右上角「登录 Muse.ai」登录后可直接用 Muse 生成，或点「··· → 后端」填写后端地址；画布的新建、编辑和保存在本机照常可用。`;
+  }
+  return `离线本地模式：还没配置后端地址，也还没登录 Muse.ai。点「登录 Muse.ai」登录后会自动识别并直接调用 Muse 生成；也可以点「··· → 后端」填后端地址，或点「API Key」填你自己的 Key。画布的新建、编辑和保存本机照常可用。`;
 }
 
 // Turn a configured base URL (for example `https://pool.example.com`,
@@ -187,7 +204,40 @@ function pickErrorMessage(data: unknown): string | null {
   return null;
 }
 
+async function invokeMuseAction<T>(action: string, args: unknown): Promise<T> {
+  try {
+    return (await museActionPost(action, args)) as T;
+  } catch (e) {
+    const museErr = e as MuseHttpError;
+    const status = typeof museErr.museStatus === "number" ? museErr.museStatus : 0;
+    if (status === 401 || status === 403) {
+      // Session expired or the account can't see the space: re-probe so the
+      // cached status (and the home page pill) reflects reality.
+      void refreshMuseAuth();
+      if (status === 401) {
+        throw new ActionError("Muse.ai 登录已失效，请回主页重新登录 Muse.ai", 401, "MUSE_AUTH");
+      }
+      throw new ActionError(
+        "当前 Muse.ai 账号无权访问空间「Muse无限画布」：请用空间所有者账号登录 Muse.ai，或在「后端」填写自己的后端地址。",
+        403,
+        "MUSE_FORBIDDEN",
+      );
+    }
+    throw new ActionError(
+      `Muse 调用失败：${e instanceof Error ? e.message : String(e)}`,
+      status || 502,
+      status === 0 ? "MUSE_NETWORK" : undefined,
+    );
+  }
+}
+
 export async function invokeAction<T>(action: string, args: unknown): Promise<T> {
+  // No custom backend configured, but the user logged in to Muse.ai with a
+  // session that can access the space → call Muse directly (its own runtime
+  // executes the same typed actions, including real AI generation).
+  if (!getConfiguredBackendBase() && isMuseDirectMode()) {
+    return invokeMuseAction<T>(action, args);
+  }
   if (isLocalStandaloneMode()) {
     const local = runLocalAction(action, args);
     if (local.handled) return local.result as T;

@@ -14,7 +14,7 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.7.0 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：创作台、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.8.0 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**深色 LibTV 首页 + Liquid Glass（Tab Bar / Segmented）+ 44 个题材 + Muse.ai 登录自动识别直连生成 + 全新 SVG 图标**；创作台、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
 | 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.0 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 

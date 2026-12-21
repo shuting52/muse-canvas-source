@@ -11,7 +11,7 @@
     <application
         android:label="Muse无限画布"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/AppTheme"
         android:allowBackup="true"
         android:usesCleartextTraffic="false"
@@ -26,6 +26,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- In-app Muse.ai login sheet (WebView + cookie/token auto-detection) -->
+        <activity
+            android:name=".MuseAuthActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/AppTheme" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="top.muse.canvas.fileprovider"

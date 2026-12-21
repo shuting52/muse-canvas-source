@@ -25,9 +25,14 @@ const SOURCE_TABS: Array<{ kind: StudioSourceKind; label: string; hint: string }
   { kind: "ecommerce", label: "电商短剧", hint: "商品植入剧情带货" },
 ];
 
+// 热门短剧 / AI 视频题材库（44 个，可多选最多 6 个）
 const GENRES = [
   "重生", "逆袭", "霸总", "甜宠", "悬疑", "年代", "都市", "古风",
   "科幻", "搞笑", "家庭", "职场", "玄幻", "乡村",
+  "复仇", "穿书", "系统", "末世", "校园", "民国", "宫斗", "宅斗",
+  "修仙", "灵异", "战神", "神医", "萌宝", "真假千金", "先婚后爱", "破镜重圆",
+  "双强", "无限流", "赛博朋克", "武侠", "权谋", "美食", "奇幻治愈", "谍战",
+  "豪门", "娱乐圈", "团宠", "赘婿", "青春", "马甲",
 ];
 const STYLES = ["真人写实", "3D动画", "2D漫剧", "国风", "赛博朋克", "电影感"];
 const ASPECTS = ["9:16", "16:9", "1:1", "3:4"] as const;
@@ -354,7 +359,12 @@ export function StudioPanel({
           </div>
 
           <div>
-            <span className={label}>题材（可多选，最多 6 个）</span>
+            <span className={`${label} flex items-center justify-between gap-2`}>
+              <span>题材（可多选，最多 6 个）</span>
+              <span className={genres.length >= 6 ? "text-amber-300" : "text-[var(--dim)]"}>
+                已选 {genres.length}/6
+              </span>
+            </span>
             <div className="flex flex-wrap gap-1.5">
               {GENRES.map((genre) => (
                 <button

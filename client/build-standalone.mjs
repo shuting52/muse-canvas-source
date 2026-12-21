@@ -13,7 +13,7 @@
 //   bun ./client/build-standalone.mjs --outdir platforms/windows/web
 //   bun ./client/build-standalone.mjs --outdir platforms/android/app/src/main/assets/web
 
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwind from "bun-plugin-tailwind";
@@ -80,6 +80,16 @@ if (!result.success) {
 // The bundle is also loaded from `file://` (Electron / Android WebView).
 // Strip Bun's `crossorigin` attribute so local module scripts and stylesheets
 // never enter CORS mode under the opaque file:// origin.
+// Static brand assets referenced from index.html: favicon SVG (same
+// artwork as the Android adaptive launcher icon) + apple-touch-icon.
+for (const assetName of ["favicon.svg", "apple-touch-icon.png"]) {
+  try {
+    await copyFile(path.join(root, "client", assetName), path.join(outdir, assetName));
+  } catch {
+    /* optional asset: build continues without it */
+  }
+}
+
 const htmlPath = path.join(outdir, "index.html");
 try {
   const html = await readFile(htmlPath, "utf8");

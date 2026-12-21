@@ -1,4 +1,4 @@
-# Muse无限画布 · 安卓版 v0.7.0（原项目独立版）
+# Muse无限画布 · 安卓版 v0.8.0（原项目独立版 + Muse.ai 登录直连）
 
 **下载 APK**：https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk
 
@@ -56,6 +56,7 @@ GitHub Actions「Build Android APK」已加入前面两步：先 `bun install &&
 
 ## 版本记录
 
+- **v0.8.0（2026-12-22）**：深色 LibTV 首页（Liquid Glass Tab Bar：首页/作品/技能/我的）；Liquid Glass Segmented；44 个题材；`MuseAuthActivity` 应用内登录 muse.ai 并自动识别（CookieManager + 页面 JS 探测 + 空间 actions 探测），`window.MuseAndroid.museFetch/getMuseAuthStatus/openMuseLogin/logoutMuse` Cookie 桥，登录后直接调用 Muse 空间生成；@Allin1828 Muse Video2 X 精选提示词卡；全新 SVG 图标（自适应矢量 + mipmap PNG）。
 - **v0.7.0（2026-12-22）**：手机画布极简改版（仿 LibTV：顶栏只留关闭/项目名/菜单+Agent，左下 `+` 底部面板，右下撤销/重做/`···` 胶囊）；修复预览图路径 `./assets/...`；应用内更新改读 `muse-canvas-source` Releases 并支持 `window.MuseAndroid.checkUpdate()`；统一签名 v1+v2+v3 支持 Gradle 属性/环境变量 keystore。
 - **v0.6.0（2026-12-22）**：原项目独立版：WebView 直接加载打包的 `client/` 独立构建，删掉 `muse.ai` 套壳与 `PROBE` 自动进入脚本；新增「后端」设置与可选 `standalone_url`。
 - v0.5.5–v0.5.0：旧版套壳 / 原生备用版本（已被 v0.6.0 取代）。

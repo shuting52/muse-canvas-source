@@ -47,10 +47,15 @@ class MainActivity : Activity() {
         private const val SOURCE_UPDATE_URL =
             "https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json"
         private const val REQ_FILE = 2003
+        private const val REQ_MUSE_LOGIN = 2004
         private const val ASSET_ENTRY = "file:///android_asset/web/index.html"
         private const val PREFS = "muse-canvas"
         private const val PREF_STANDALONE_URL = "standalone_url"
         private const val PREF_UPDATE_URL = "update_url"
+        private const val PREF_MUSE_LOGGED_IN = "muse_logged_in"
+        private const val PREF_MUSE_SPACE_ACCESS = "muse_space_access"
+        private const val PREF_MUSE_PROFILE = "muse_profile_json"
+        private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
     private val cBg = Color.parseColor("#05070D")
@@ -201,8 +206,9 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             catch (_: Exception) { toast("打不开下载链接") }
         }
-        // JS bridge: `window.MuseAndroid.checkUpdate()` lets the page trigger
-        // a manual in-app update check (also used by the home page button).
+        // JS bridge: `window.MuseAndroid.*` — update checks plus the Muse.ai
+        // login/session bridge (auto-detected login + cookie-authenticated
+        // requests to the private Muse space actions endpoint, no CORS).
         webView.addJavascriptInterface(object {
             @android.webkit.JavascriptInterface
             fun checkUpdate() {
@@ -214,6 +220,124 @@ class MainActivity : Activity() {
 
             @android.webkit.JavascriptInterface
             fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+
+            // ---- Muse.ai login bridge ----
+            @android.webkit.JavascriptInterface
+            fun getMuseAuthStatus(): String = museAuthStatusJson()
+
+            @android.webkit.JavascriptInterface
+            fun setMuseAuthStatus(json: String) {
+                try {
+                    val o = JSONObject(json)
+                    val prefs = getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    if (o.has("loggedIn")) prefs.putBoolean(PREF_MUSE_LOGGED_IN, o.optBoolean("loggedIn", false))
+                    if (o.has("spaceAccess")) prefs.putBoolean(PREF_MUSE_SPACE_ACCESS, o.optBoolean("spaceAccess", false))
+                    if (o.has("profile")) prefs.putString(PREF_MUSE_PROFILE, o.optJSONObject("profile")?.toString() ?: "{}")
+                    if (o.has("updatedAt")) prefs.putLong(PREF_MUSE_CHECKED_AT, o.optLong("updatedAt", System.currentTimeMillis()))
+                    prefs.apply()
+                } catch (_: Exception) {
+                    // ignore malformed status payload
+                }
+            }
+
+            @android.webkit.JavascriptInterface
+            fun openMuseLogin() {
+                runOnUiThread {
+                    try {
+                        startActivityForResult(Intent(this@MainActivity, MuseAuthActivity::class.java), REQ_MUSE_LOGIN)
+                    } catch (e: Exception) {
+                        toast("打不开 Muse.ai 登录：${e.message}")
+                    }
+                }
+            }
+
+            @android.webkit.JavascriptInterface
+            fun logoutMuse() {
+                try {
+                    val cm = CookieManager.getInstance()
+                    val cookie = cm.getCookie("https://muse.ai") ?: ""
+                    cookie.split(";").forEach { piece ->
+                        val name = piece.trim().substringBefore("=").trim()
+                        if (name.isNotEmpty()) {
+                            cm.setCookie("https://muse.ai", "$name=; Max-Age=0; Path=/")
+                            cm.setCookie("https://muse.ai", "$name=; Max-Age=0; Path=/; Domain=.muse.ai")
+                            cm.setCookie("https://www.muse.ai", "$name=; Max-Age=0; Path=/")
+                        }
+                    }
+                    cm.flush()
+                } catch (_: Exception) {
+                    // cookie cleanup is best-effort
+                }
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .remove(PREF_MUSE_LOGGED_IN)
+                    .remove(PREF_MUSE_SPACE_ACCESS)
+                    .remove(PREF_MUSE_PROFILE)
+                    .remove(PREF_MUSE_CHECKED_AT)
+                    .apply()
+                runOnUiThread {
+                    webView.evaluateJavascript("window.__museAuthChanged && window.__museAuthChanged()", null)
+                }
+            }
+
+            /**
+             * Cookie-authenticated HTTP request to muse.ai made on Kotlin's
+             * WebView bridge thread (HttpURLConnection + CookieManager).
+             * optionsJson: { method, headers, body, timeoutMs }
+             * returns JSON: { ok, status, body, error? }
+             */
+            @android.webkit.JavascriptInterface
+            fun museFetch(url: String, optionsJson: String): String {
+                return try {
+                    val uri = Uri.parse(url)
+                    val host = (uri.host ?: "").lowercase()
+                    if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) {
+                        return JSONObject()
+                            .put("ok", false).put("status", 0).put("body", "")
+                            .put("error", "museFetch 只允许请求 https://muse.ai").toString()
+                    }
+                    val parsed = if (optionsJson.isBlank()) JSONObject() else JSONObject(optionsJson)
+                    val method = parsed.optString("method", "GET").uppercase()
+                    val timeout = parsed.optInt("timeoutMs", 60000).coerceIn(5000, 180000)
+                    val conn = URL(url).openConnection() as HttpURLConnection
+                    conn.requestMethod = method
+                    conn.connectTimeout = minOf(timeout, 20000)
+                    conn.readTimeout = timeout
+                    conn.instanceFollowRedirects = true
+                    conn.doInput = true
+                    val headers = parsed.optJSONObject("headers")
+                    headers?.let { h ->
+                        h.keys().forEach { key -> conn.setRequestProperty(key, h.optString(key)) }
+                    }
+                    if (headers == null || !headers.has("User-Agent")) {
+                        conn.setRequestProperty("User-Agent", webView.settings.userAgentString)
+                    }
+                    if (headers == null || !headers.has("Origin")) conn.setRequestProperty("Origin", "https://muse.ai")
+                    if (headers == null || !headers.has("Referer")) conn.setRequestProperty("Referer", "https://muse.ai/")
+                    CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
+                        conn.setRequestProperty("Cookie", it)
+                    }
+                    val bodyValue = if (parsed.isNull("body")) null else parsed.optString("body", "")
+                    if (method != "GET" && method != "HEAD" && bodyValue != null) {
+                        val bytes = bodyValue.toByteArray(Charsets.UTF_8)
+                        conn.doOutput = true
+                        conn.setFixedLengthStreamingMode(bytes.size)
+                        conn.outputStream.use { it.write(bytes) }
+                    }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+                    conn.disconnect()
+                    JSONObject()
+                        .put("ok", code in 200..299)
+                        .put("status", code)
+                        .put("body", text)
+                        .toString()
+                } catch (e: Exception) {
+                    JSONObject()
+                        .put("ok", false).put("status", 0).put("body", "")
+                        .put("error", e.message ?: e.javaClass.simpleName).toString()
+                }
+            }
         }, "MuseAndroid")
 
         root.addView(webView, FrameLayout.LayoutParams(
@@ -240,6 +364,16 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MUSE_LOGIN) {
+            // MuseAuthActivity saved the session profile; let the page know
+            // the auth state changed so it re-probes and refreshes the UI.
+            if (resultCode == RESULT_OK) toast("Muse.ai 已登录")
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__museAuthChanged && window.__museAuthChanged()", null
+                )
+            }
+        }
         if (requestCode == REQ_FILE) {
             val cb = fileCallback ?: return
             fileCallback = null
@@ -253,6 +387,37 @@ class MainActivity : Activity() {
                 for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
             }
             cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+        }
+    }
+
+    // ---------- Muse.ai auth state (shared with the login sheet) ----------
+    private fun looksLikeAuthCookieName(name: String): Boolean {
+        val n = name.lowercase()
+        return n == "c_user" || n == "xs" || n == "uid" || n == "user_id" ||
+            n.contains("session") || n.contains("token") || n.contains("auth") ||
+            n == "hatch_session" || n.startsWith("__host-") || n.startsWith("__secure-")
+    }
+
+    private fun museAuthStatusJson(): String {
+        return try {
+            val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+            val cookie = try { CookieManager.getInstance().getCookie("https://muse.ai") ?: "" } catch (_: Exception) { "" }
+            val names = cookie.split(";").map { it.trim().substringBefore("=") }.filter { it.isNotEmpty() }
+            val authCookie = names.any { looksLikeAuthCookieName(it) }
+            val savedLoggedIn = prefs.getBoolean(PREF_MUSE_LOGGED_IN, false)
+            val savedSpace = prefs.getBoolean(PREF_MUSE_SPACE_ACCESS, false)
+            val profile = try { JSONObject(prefs.getString(PREF_MUSE_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+            val loggedIn = authCookie || (savedLoggedIn && cookie.isNotEmpty())
+            JSONObject()
+                .put("loggedIn", loggedIn)
+                .put("hasSessionCookies", cookie.isNotEmpty())
+                .put("authCookie", authCookie)
+                .put("spaceAccess", savedSpace && loggedIn)
+                .put("profile", profile)
+                .put("updatedAt", prefs.getLong(PREF_MUSE_CHECKED_AT, 0L))
+                .toString()
+        } catch (e: Exception) {
+            "{\"loggedIn\":false,\"hasSessionCookies\":false,\"authCookie\":false,\"spaceAccess\":false,\"profile\":{}}"
         }
     }
 

@@ -1,0 +1,25 @@
+// Preload bridge for the bundled client page (contextIsolation on).
+// Mirrors the Android `window.MuseAndroid` bridge so the same
+// client/src/standalone/museClient.ts drives Muse.ai login, auto-detection
+// and cookie-authenticated requests to the private Muse space on Windows.
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("MuseDesktop", {
+  getMuseAuthStatus: () => ipcRenderer.invoke("muse-auth-status"),
+  setMuseAuthStatus: (json) => ipcRenderer.send("muse-set-auth-status", json),
+  openMuseLogin: () => ipcRenderer.send("muse-open-login"),
+  logoutMuse: () => ipcRenderer.invoke("muse-logout"),
+  museFetch: (url, optionsJson) => ipcRenderer.invoke("muse-fetch", url, optionsJson),
+  onAuthChanged: (cb) => {
+    if (typeof cb !== "function") return;
+    const listener = (_event, status) => {
+      try {
+        cb(status);
+      } catch {
+        /* ignore callback errors */
+      }
+    };
+    ipcRenderer.on("muse-auth-changed", listener);
+    return () => ipcRenderer.removeListener("muse-auth-changed", listener);
+  },
+});

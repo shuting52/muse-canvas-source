@@ -27,6 +27,8 @@ import { useQuery } from "@tanstack/react-query";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError } from "./standalone/backend";
+import { openMuseLogin, getCachedMuseAuth } from "./standalone/museClient";
+import { GlassSegmented, GlassSegmentedItem, GlassTab, GlassTabBar } from "@moerat/liquid-glass/react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";
@@ -154,7 +156,9 @@ IconVolume,
 IconVolumeMute,
 IconWand,
 IconWorkflow,
-IconX
+IconX,
+IconHome,
+IconCanvasTab
 } from "./icons";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -3945,25 +3949,29 @@ function Seg<T extends string | number>({
   options: Array<{ value: T; label: string }>;
   onChange: (v: T) => void;
 }) {
+  // Liquid Glass Segmented (@moerat/liquid-glass): draggable spring pill with
+  // WebGL2 refraction; falls back to a frosted capsule when the engine can't
+  // start (e.g. a WebView without WebGL2).
+  const current = options.find((opt) => opt.value === value) ?? options[0];
   return (
     <div className="flex items-center gap-1" role="group" aria-label={label}>
       <span className="mr-0.5 hidden text-[11px] text-[var(--dim)] sm:inline">{label}</span>
-      <div className="flex rounded-full bg-white/5 p-0.5">
+      <GlassSegmented
+        kind="radio"
+        value={current === undefined ? null : String(current.value)}
+        onValueChange={(v) => {
+          const hit = options.find((opt) => String(opt.value) === v);
+          if (hit) onChange(hit.value);
+        }}
+        aria-label={label}
+        className="seg-glass"
+      >
         {options.map((opt) => (
-          <button
-            key={String(opt.value)}
-            type="button"
-            aria-label={`${label} ${opt.label}`}
-            aria-pressed={value === opt.value}
-            onClick={() => onChange(opt.value)}
-            className={`min-h-11 rounded-full px-3.5 py-1 text-[13px] transition sm:min-h-8 sm:px-2.5 sm:text-xs ${
-              value === opt.value ? "bg-white font-semibold text-black" : "text-[#c9c9d1] hover:bg-white/10"
-            }`}
-          >
+          <GlassSegmentedItem key={String(opt.value)} value={String(opt.value)}>
             {opt.label}
-          </button>
+          </GlassSegmentedItem>
         ))}
-      </div>
+      </GlassSegmented>
     </div>
   );
 }
@@ -4301,7 +4309,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] max-sm:bottom-safe-offset-16 max-sm:left-2 max-sm:right-2 md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
+      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+90px)] max-sm:left-2 max-sm:right-2 md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -5051,6 +5059,9 @@ export function CanvasWorkspace({
   const [confirmClear, setConfirmClear] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
+  // Shown when a generation / Agent action hits LOCAL_OFFLINE: one-tap
+  // "登录 Muse.ai" right inside the canvas.
+  const [museHint, setMuseHint] = useState(false);
   const [agentOpen, setAgentOpen] = useState(Boolean(initialAgentSessionId));
   const [agentSignal, setAgentSignal] = useState<AgentSignal>(
     initialAgentSessionId
@@ -7190,9 +7201,10 @@ export function CanvasWorkspace({
           generationError: `生成任务没发出去：${message}`,
           generationStartedAt: null,
         });
+        setMuseHint(true);
         showToast(
           e instanceof ActionError && e.code === "LOCAL_OFFLINE"
-            ? "离线本地模式：生成需要先配置后端地址（从主页右上角菜单进「后端」）"
+            ? "离线本地模式：登录 Muse.ai 即可直接生成（点上方「登录 Muse.ai」），或在主页「··· → 后端」填后端地址"
             : "生成任务没发出去，生成配置节点上可以重试",
         );
         return false;
@@ -7455,9 +7467,10 @@ export function CanvasWorkspace({
           generationError: `生成任务没发出去：${message}`,
           generationStartedAt: null,
         });
+        setMuseHint(true);
         showToast(
           e instanceof ActionError && e.code === "LOCAL_OFFLINE"
-            ? "离线本地模式：生成需要先配置后端地址（从主页右上角菜单进「后端」）"
+            ? "离线本地模式：登录 Muse.ai 即可直接生成（点上方「登录 Muse.ai」），或在主页「··· → 后端」填后端地址"
             : "生成任务没发出去，节点上可以重试",
         );
         return false;
@@ -13439,7 +13452,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {selectedIds.length > 1 && !dragActive && (
-          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-safe-offset-20 max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+94px)] max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -13736,65 +13749,49 @@ export function CanvasWorkspace({
               </div>
             )}
 
-            {/* Bottom-left + : node creation & quick tools bottom sheet */}
+            {/* Bottom floating Liquid Glass Tab Bar: 画布 · 添加 · 工具 · 主页 */}
             {!timelineOpen && (
-              <>
-                <button
-                  type="button"
-                  aria-label="添加节点和快捷工具"
-                  title="添加节点 / 快捷工具"
-                  aria-expanded={mobilePlusOpen}
-                  onClick={() => {
-                    setMobilePlusOpen((cur) => !cur);
-                    setMobileMoreOpen(false);
-                    setProjectMenu(false);
-                    setRailPanel(null);
-                  }}
-                  className="glass-circle absolute bottom-safe-offset-3 left-3 z-30 grid h-12 w-12 place-items-center rounded-full text-white"
-                >
-                  {mobilePlusOpen ? <IconX size={22} /> : <IconPlus size={24} />}
-                </button>
-
-                {/* Bottom-right capsule: undo · redo · ··· */}
-                <div className="glass absolute bottom-safe-offset-3 right-3 z-30 flex items-center gap-0.5 rounded-full p-1">
-                  <button
-                    type="button"
-                    aria-label="撤销"
-                    title="撤销"
-                    disabled={undoCount === 0}
-                    onClick={undo}
-                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
-                  >
-                    <IconUndo size={18} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="重做"
-                    title="重做"
-                    disabled={redoCount === 0}
-                    onClick={redo}
-                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
-                  >
-                    <IconRedo size={18} />
-                  </button>
-                  <span className="mx-0.5 h-5 w-px bg-white/12" />
-                  <button
-                    type="button"
-                    aria-label="更多画布功能"
-                    aria-expanded={mobileMoreOpen}
-                    title="缩放/适应 · 导演台/剪辑台 · 待发布 · 更多工具"
-                    onClick={() => {
-                      setMobileMoreOpen((cur) => !cur);
-                      setMobilePlusOpen(false);
-                      setProjectMenu(false);
-                      setRailPanel(null);
+              <div className="pointer-events-none absolute inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] z-40 flex justify-center px-3">
+                <div className="app-tabbar pointer-events-auto">
+                  <GlassTabBar
+                    value={mobilePlusOpen ? "add" : mobileMoreOpen ? "tools" : "canvas"}
+                    onValueChange={(v) => {
+                      if (v === "canvas") {
+                        setMobilePlusOpen(false);
+                        setMobileMoreOpen(false);
+                        setProjectMenu(false);
+                        return;
+                      }
+                      if (v === "add") {
+                        setMobileMoreOpen(false);
+                        setProjectMenu(false);
+                        setRailPanel(null);
+                        setMobilePlusOpen(true);
+                        return;
+                      }
+                      if (v === "tools") {
+                        setMobilePlusOpen(false);
+                        setProjectMenu(false);
+                        setRailPanel(null);
+                        setMobileMoreOpen(true);
+                        return;
+                      }
+                      if (v === "home") {
+                        setMobilePlusOpen(false);
+                        setMobileMoreOpen(false);
+                        setProjectMenu(false);
+                        window.setTimeout(() => void handleBackHome(), 120);
+                      }
                     }}
-                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10"
+                    aria-label="画布控制栏"
                   >
-                    <IconMore size={20} />
-                  </button>
+                    <GlassTab value="canvas" icon={<IconCanvasTab size={26} />} label="画布" />
+                    <GlassTab value="add" icon={<IconPlus size={26} />} label="添加" />
+                    <GlassTab value="tools" icon={<IconSliders size={26} />} label="工具" />
+                    <GlassTab value="home" icon={<IconHome size={26} />} label="主页" />
+                  </GlassTabBar>
                 </div>
-              </>
+              </div>
             )}
 
             {/* ··· sheet: zoom/fit, director/editor desk, publish, more tools */}
@@ -13809,7 +13806,7 @@ export function CanvasWorkspace({
                 <div
                   role="dialog"
                   aria-label="更多画布功能"
-                  className="glass-strong sheet-up fixed inset-x-2 bottom-safe-offset-3 z-50 max-h-[76dvh] overflow-y-auto rounded-[28px] p-3"
+                  className="glass-strong sheet-up fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom,0px)+92px)] z-50 max-h-[66dvh] overflow-y-auto rounded-[28px] p-3"
                 >
                   <div className="flex items-center gap-2 px-2 pb-2">
                     <p className="flex-1 text-sm font-semibold">画布与工具</p>
@@ -13844,32 +13841,45 @@ export function CanvasWorkspace({
                     </button>
                   </div>
 
-                  {/* director / editor desk switch */}
-                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
-                  <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="导演台剪辑台切换">
-                    {([
-                      { value: "director", label: "导演台", icon: <IconClapper size={15} /> },
-                      { value: "editor", label: "剪辑台", icon: <IconCompose size={15} /> },
-                    ] as Array<{ value: DeskMode; label: string; icon: ReactNode }>).map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        aria-label={`切换到${item.label}`}
-                        aria-pressed={deskMode === item.value}
-                        onClick={() => { switchDeskMode(item.value); setMobileMoreOpen(false); }}
-                        className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[13px] transition ${
-                          deskMode === item.value
-                            ? item.value === "editor"
-                              ? "bg-cyan-300 font-semibold text-[#04121d]"
-                              : "bg-rose-300 font-semibold text-[#2b0a12]"
-                            : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
-                        }`}
-                      >
-                        {item.icon}
-                        {item.label}
-                      </button>
-                    ))}
+                  {/* undo / redo (moved here from the old bottom capsule) */}
+                  <div className="mt-2 grid grid-cols-2 gap-1.5" role="group" aria-label="撤销重做">
+                    <button
+                      type="button"
+                      aria-label="撤销"
+                      disabled={undoCount === 0}
+                      onClick={undo}
+                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-2xl bg-white/5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98] disabled:opacity-30"
+                    >
+                      <IconUndo size={16} /> 撤销
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="重做"
+                      disabled={redoCount === 0}
+                      onClick={redo}
+                      className="flex min-h-11 items-center justify-center gap-1.5 rounded-2xl bg-white/5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98] disabled:opacity-30"
+                    >
+                      <IconRedo size={16} /> 重做
+                    </button>
                   </div>
+
+                  {/* director / editor desk switch — Liquid Glass Segmented */}
+                  <p className="px-2 pb-1.5 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
+                  <GlassSegmented
+                    kind="radio"
+                    value={deskMode}
+                    onValueChange={(v) => {
+                      if (v === "director" || v === "editor") {
+                        switchDeskMode(v);
+                        setMobileMoreOpen(false);
+                      }
+                    }}
+                    aria-label="导演台剪辑台切换"
+                    className="seg-glass w-full"
+                  >
+                    <GlassSegmentedItem value="director">导演台</GlassSegmentedItem>
+                    <GlassSegmentedItem value="editor">剪辑台</GlassSegmentedItem>
+                  </GlassSegmented>
 
                   {/* pending publish */}
                   <button
@@ -13926,7 +13936,7 @@ export function CanvasWorkspace({
                 <div
                   role="dialog"
                   aria-label="添加节点和快捷工具"
-                  className="glass-strong sheet-up fixed inset-x-2 bottom-safe-offset-3 z-50 max-h-[76dvh] overflow-y-auto rounded-[28px] p-3"
+                  className="glass-strong sheet-up fixed inset-x-2 bottom-[calc(env(safe-area-inset-bottom,0px)+92px)] z-50 max-h-[66dvh] overflow-y-auto rounded-[28px] p-3"
                 >
                   <div className="flex items-center gap-2 px-2 pb-2">
                     <p className="flex-1 text-sm font-semibold">添加节点</p>
@@ -14616,22 +14626,23 @@ export function CanvasWorkspace({
                       <span className="flex-1">灵感库</span>
                       <span className="text-xs text-[var(--dim)]">流程卡一键套用</span>
                     </button>
-                    {/* 模式 */}
+                    {/* 模式 — Liquid Glass Segmented */}
                     <p className="px-2 pb-1.5 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
-                    <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="导演台剪辑台切换">
-                      {([
-                        { value: "director", label: "导演台", hint: "导演台：建节点、生成镜头，时间轴收成底部细条" },
-                        { value: "editor", label: "剪辑台", hint: "剪辑台：画布与时间轴同屏，排片段、按目标时长精剪、合成成片" },
-                      ] as Array<{ value: DeskMode; label: string; hint: string }>).map((item) => (
-                        <button key={item.value} type="button"
-                          aria-label={`切换到${item.label}`} aria-pressed={deskMode === item.value} title={item.hint}
-                          onClick={() => { switchDeskMode(item.value); setMoreMenuOpen(false); }}
-                          className={`flex min-h-10 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2 py-2 text-[13px] transition ${deskMode === item.value ? (item.value === "editor" ? "bg-cyan-300 font-semibold text-[#04121d]" : "bg-rose-300 font-semibold text-[#2b0a12]") : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"}`}>
-                          {item.value === "editor" ? <IconCompose size={13} /> : <IconClapper size={13} />}
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
+                    <GlassSegmented
+                      kind="radio"
+                      value={deskMode}
+                      onValueChange={(v) => {
+                        if (v === "director" || v === "editor") {
+                          switchDeskMode(v);
+                          setMoreMenuOpen(false);
+                        }
+                      }}
+                      aria-label="导演台剪辑台切换"
+                      className="seg-glass w-full"
+                    >
+                      <GlassSegmentedItem value="director">导演台</GlassSegmentedItem>
+                      <GlassSegmentedItem value="editor">剪辑台</GlassSegmentedItem>
+                    </GlassSegmented>
                     <button type="button" aria-label={`权限分级：当前${PERMISSION_META[permission].label}，点击切换`}
                       aria-expanded={permissionMenuOpen} title={`权限：${PERMISSION_META[permission].desc}`}
                       onClick={() => setPermissionMenuOpen((cur) => !cur)}
@@ -14691,6 +14702,39 @@ export function CanvasWorkspace({
           </>
         )}
         </div>
+
+        {museHint && !getCachedMuseAuth().loggedIn && (
+          <div
+            role="status"
+            className="glass-strong glass-pop absolute left-1/2 top-safe-offset-16 z-[75] flex w-max max-w-[94vw] -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-[13px] font-medium text-white shadow-lg"
+          >
+            <span className="text-cyan-300">
+              <IconSparkles size={15} />
+            </span>
+            <span>登录 Muse.ai 即可直接生成</span>
+            <button
+              type="button"
+              aria-label="登录 Muse.ai"
+              onClick={() => {
+                openMuseLogin();
+                window.setTimeout(() => {
+                  if (getCachedMuseAuth().loggedIn) setMuseHint(false);
+                }, 4000);
+              }}
+              className="min-h-9 rounded-full bg-cyan-300 px-3.5 text-[13px] font-bold text-[#04121d]"
+            >
+              登录 Muse.ai
+            </button>
+            <button
+              type="button"
+              aria-label="关闭登录提示"
+              onClick={() => setMuseHint(false)}
+              className="grid h-8 w-8 place-items-center rounded-full text-white/60 hover:bg-white/10 hover:text-white"
+            >
+              <IconX size={14} />
+            </button>
+          </div>
+        )}
 
         {toast && (
           <div role="status"

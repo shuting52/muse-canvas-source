@@ -5,6 +5,7 @@
     "": {
       "name": "hatch-ts-space-libtvshi-wu-xian-hua-bu",
       "dependencies": {
+        "@moerat/liquid-glass": "0.1.0",
         "@tanstack/react-query": "5.100.10",
         "drizzle-orm": "0.45.2",
         "react": "19.2.5",
@@ -25,6 +26,8 @@
   },
   "packages": {
     "@babel/runtime": ["@babel/runtime@7.29.20", "", {}, "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ=="],
+
+    "@moerat/liquid-glass": ["@moerat/liquid-glass@0.1.0", "", { "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-5VzV5LmA+1/Tx1IRSPkoRw7ip8nbbjn8Sg+jqm9Yxst3IATxvWj8+7ZEbUIXh/lShedn+XFl0YvF7N7h8YYFqg=="],
 
     "@tanstack/query-core": ["@tanstack/query-core@5.100.10", "", {}, "sha512-8UR0yJR+GiQ40m3lPhUr0xbfAupe6GSQiksSBSa9SM2NjezFyxXCIA69/lz8cSoNKZLrw1/PktIyQBJcVeMi3w=="],
 

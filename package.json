@@ -14,6 +14,7 @@
     "build:standalone:android": "bun ./client/build-standalone.mjs --outdir platforms/android/app/src/main/assets/web"
   },
   "dependencies": {
+    "@moerat/liquid-glass": "0.1.0",
     "@tanstack/react-query": "5.100.10",
     "drizzle-orm": "0.45.2",
     "react": "19.2.5",

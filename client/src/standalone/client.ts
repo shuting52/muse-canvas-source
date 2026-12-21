@@ -93,6 +93,7 @@ export {
   getStoredApiToken,
   hasConfiguredApiKey,
   isLocalStandaloneMode,
+  isMuseDirectMode,
   isStandaloneBuild,
   localOfflineMessage,
   resolveActionEndpoint,

@@ -1,6 +1,9 @@
-v0.7.0 手机画布极简改版 + 预览图修复 + 应用内更新地址切到源码仓库
+v0.8.0 深色 LibTV 首页 + Liquid Glass + 扩充题材 + Muse.ai 登录直连生成 + 全新 SVG 图标
 
-- 手机画布改版（仿 LibTV 极简布局）：去掉左侧常驻工具栏和中间大卡片；顶栏只留关闭/项目名/菜单+Agent；左下角 + 打开节点与快捷工具底部面板；右下角胶囊只留撤销/重做/···（缩放、适应、导演台/剪辑台、待发布、更多工具都收进去），画布不再被多条工具栏挡住
-- 修复所有预览图（Skill 中心、精选技能、作品广场封面）在 APK 内/静态部署下裂图：打包脚本把 ./xxx.jpg 重写成真实的 ./assets/xxx.jpg
-- 应用内更新：从 shuting52/muse-canvas-source Releases 读取 version.json（旧仓库地址作兜底），支持 releaseNotes/版本号比对、应用内进度条下载、SHA-256 校验、直接调系统安装器；网页可用 window.MuseAndroid.checkUpdate() 手动检查
-- 统一签名 v1+v2+v3：build.gradle.kts 读取 SIGNING_KEYSTORE_PATH / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD（Gradle 属性或环境变量），无 keystore 时回退 debug 签名；CI 配好 secrets 后产出可直接覆盖安装的正式签名包
+- 全新深色极简首页（对标 LibTV）：顶部品牌 + Muse.ai 连接状态胶囊 + ··· 菜单；「+ 新建画布创作」大卡与快捷输入（展开即可一句话发送）；最近项目横排；热门模型横滑条；「创作精选」分类筛选 + 双列瀑布流封面卡（文字完整不截断）；底部 **Liquid Glass Tab Bar**（首页 / 作品 / 技能 / 我的）
+- Liquid Glass 组件：接入 @moerat/liquid-glass（WebGL2 折射玻璃，WebView 不支持时自动降级为琉璃胶囊）：画布内画幅/分辨率/时长/数量/导演台·剪辑台切换用 Liquid Glass Segmented，手机画布底部悬浮控制栏用 Liquid Glass Tab Bar
+- 题材库扩充：短剧工作室题材从 14 个扩到 44 个热门短剧题材（复仇、穿书、系统、末世、校园、民国、宫斗、宅斗、修仙、灵异、战神、神医、萌宝、真假千金、先婚后爱、破镜重圆、双强、无限流、赛博朋克、武侠、权谋、美食、奇幻治愈、谍战、豪门、娱乐圈、团宠、赘婿、青春、马甲），保持多选最多 6 个；短剧大师也加入热门题材快捷选择
+- Muse.ai 登录 + 自动识别 + 直连生成：App 内一键打开 Muse.ai 登录页，CookieManager 与页面 JS 双重监听自动识别登录成功并存下账号信息；登录后所有画布/生成/Agent 动作直接调用 Muse 空间运行时（携带登录 Cookie，无 CORS），不再报「没配后端」；首页顶栏、后端设置、「离线本地模式」提示里都有「登录 Muse.ai」入口；原有后端地址与 API Key 照常可用
+- 创作精选加入 X 精选提示词：@Allin1828 的 Muse Video2「古镇夜市手势舞」预览图 + 完整提示词，可预览 / 一键复制 / 装入输入框
+- 全新应用图标：深色圆角方块 + 霓虹青紫无限画布环 + 播放框 + 星芒；安卓自适应矢量图标（含旧版 launcher 全密度 PNG）、Windows 图标、网页 favicon 与首页/画布品牌标一致
+- 版本号 0.8.0（versionCode 13）

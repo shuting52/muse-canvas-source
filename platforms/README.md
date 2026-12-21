@@ -4,7 +4,7 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.7.0 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.8.0 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；深色 LibTV 首页 / Liquid Glass / 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
 | 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.0 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`（独立后端）或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面；独立部署可在首页「后端」填 action 网关/流量池地址。说明 [`web/`](web/) |
 
@@ -38,6 +38,7 @@ bun run typecheck                    # client + server TypeScript 检查
 
 | 日期 | 端 | 版本 | 内容 |
 |---|---|---|---|
+| 2026-12-22 | 安卓 | v0.8.0 | 深色 LibTV 首页（Liquid Glass Tab Bar：首页 / 作品 / 技能 / 我的）；Liquid Glass Segmented（画幅 / 分辨率 / 时长 / 数量 / 导演台·剪辑台）与画布底部 Glass Tab Bar；@moerat/liquid-glass；44 个短剧题材；Muse.ai 登录自动识别直连生成（MuseAuthActivity + museFetch Cookie 桥）；@Allin1828 Muse Video2 X 精选提示词卡；全新 SVG 应用图标（自适应矢量 + 全密度 PNG） |
 | 2026-12-22 | 安卓 | v0.6.0 | 重构为原项目独立架构：直接加载打包的 `client/` 独立构建，删除 `muse.ai` 套壳与 `PROBE` 自动点击；新增后端配置 |
 | 2026-12-22 | Windows | v0.9.0 | 重构为原项目独立架构：Electron 直接加载 `client/` 独立构建，删除 webview 套壳与 `PROBE`；新增后端设置窗口；清理旧版 `shell.html` / `index.html` / `app.js` |
 | 2026-12-22 | 网页 | — | 客户端从 `@hatch/space-sdk` 解耦，新增独立构建脚本与后端/流量池配置；三端文档统一为「Muse无限画布」 |

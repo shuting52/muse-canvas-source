@@ -1,0 +1,428 @@
+// Muse.ai in-app login sheet for Muse无限画布.
+//
+// Opens https://muse.ai inside a full-screen WebView. The user signs in with
+// their Muse account (mobile/email or the linked Meta/Facebook/Instagram
+// flow). While the sheet is open we watch for the session automatically:
+//   1. JS probe injected into muse.ai pages reports document.cookie,
+//      localStorage token hints, GET /api/me status and a real POST to the
+//      space actions endpoint (`.../s/libtvshi-wu-xian-hua-bu/actions`).
+//   2. Native polling reads the shared CookieManager and probes the space
+//      actions endpoint with the collected cookies (HttpURLConnection).
+// Once authenticated (HTTP 2xx from the space actions endpoint, or /api/me
+// 200, or an auth-looking session cookie), the profile is saved and the sheet
+// closes itself so the main WebView can continue with `window.MuseAndroid`
+// museFetch routing (cookies included, zero CORS).
+package top.muse.canvas
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
+import kotlin.concurrent.thread
+
+class MuseAuthActivity : Activity() {
+
+    companion object {
+        private const val PREFS = "muse-canvas"
+        private const val PREF_LOGGED_IN = "muse_logged_in"
+        private const val PREF_SPACE_ACCESS = "muse_space_access"
+        private const val PREF_PROFILE = "muse_profile_json"
+        private const val PREF_CHECKED_AT = "muse_checked_at"
+        private const val MUSE_ORIGIN = "https://muse.ai/"
+        private const val MUSE_SPACE_ACTIONS =
+            "https://muse.ai/s/libtvshi-wu-xian-hua-bu/actions"
+    }
+
+    private lateinit var webView: WebView
+    private lateinit var root: FrameLayout
+    private var headerText: TextView? = null
+    private var popup: WebView? = null
+    private val finished = AtomicBoolean(false)
+    private val checking = AtomicBoolean(false)
+    private val handler = Handler(Looper.getMainLooper())
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (finished.get() || isFinishing || isDestroyed) return
+            checkCookiesAndSpace()
+            handler.postDelayed(this, 1600)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.statusBarColor = Color.parseColor("#0B0C10")
+        window.navigationBarColor = Color.parseColor("#0B0C10")
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0B0C10"))
+        }
+
+        // Compact top bar: status hint + close button
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#111318"))
+            val pad = (12 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        headerText = TextView(this).apply {
+            text = "登录 Muse.ai · 登录成功会自动识别并返回"
+            setTextColor(Color.parseColor("#F2F5FA"))
+            textSize = 14f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = TextView(this).apply {
+            text = "✕ 返回"
+            setTextColor(Color.parseColor("#9AA7BD"))
+            textSize = 14f
+            gravity = Gravity.CENTER
+            val p = (10 * resources.displayMetrics.density).toInt()
+            setPadding(p, p, p, p)
+            setOnClickListener { finishWithResult(false) }
+        }
+        bar.addView(headerText)
+        bar.addView(closeBtn)
+        column.addView(bar, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        root = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        webView = WebView(this)
+        configureWebView(webView)
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onResult(json: String) {
+                runOnUiThread { handleProbe(json) }
+            }
+        }, "__museProbe")
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView, request: WebResourceRequest,
+            ): Boolean {
+                val url = request.url.toString()
+                if (url.startsWith("http://") || url.startsWith("https://")) return false
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, request.url)); true
+                } catch (_: Exception) { true }
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                CookieManager.getInstance().flush()
+                if (url.startsWith("https://muse.ai")) {
+                    injectProbe(view)
+                    checkCookiesAndSpace()
+                }
+            }
+        }
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView, isDialog: Boolean, isUserGesture: Boolean,
+                resultMsg: android.os.Message,
+            ): Boolean {
+                // OAuth / login popups (Meta, Facebook, Instagram) open in an
+                // overlaid WebView that shares the same CookieManager.
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val p = WebView(this@MuseAuthActivity)
+                configureWebView(p)
+                p.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(v: WebView, url: String) {
+                        CookieManager.getInstance().flush()
+                        if (url.contains("muse.ai")) {
+                            injectProbe(webView)
+                            checkCookiesAndSpace()
+                        }
+                    }
+                }
+                p.webChromeClient = WebChromeClient()
+                p.layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                popup?.let { old ->
+                    root.removeView(old)
+                    old.destroy()
+                }
+                popup = p
+                root.addView(p)
+                transport.webView = p
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                if (window === popup) {
+                    root.removeView(window)
+                    window.destroy()
+                    popup = null
+                }
+            }
+        }
+        root.addView(webView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        column.addView(root)
+
+        setContentView(column)
+        setResult(RESULT_CANCELED)
+
+        val startUrl = intent?.getStringExtra("url")?.takeIf {
+            it.startsWith("https://muse.ai")
+        } ?: MUSE_ORIGIN
+        webView.loadUrl(startUrl)
+        handler.postDelayed(pollRunnable, 1500)
+    }
+
+    private fun configureWebView(view: WebView) {
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            userAgentString = "Mozilla/5.0 (Linux; Android 14; Pixel 8) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
+    }
+
+    // JS probe runs inside the muse.ai page origin: cookies are attached
+    // automatically, so the space actions POST is a real end-to-end check.
+    private fun injectProbe(view: WebView) {
+        val js = """
+            (function(){
+              try {
+                var out = { url: location.href, cookies: document.cookie || "", storage: [], actionsStatus: 0, actionsBody: "", meStatus: 0, meBody: "" };
+                try {
+                  for (var i = 0; i < localStorage.length; i++) {
+                    var k = localStorage.key(i) || "";
+                    if (/token|session|auth|user|account|uid/i.test(k)) {
+                      out.storage.push(k + "=" + String(localStorage.getItem(k) || "").slice(0, 160));
+                    }
+                  }
+                } catch (e) {}
+                var done = function(){ try { window.__museProbe.onResult(JSON.stringify(out)); } catch (e) {} };
+                var tasks = [];
+                try {
+                  tasks.push(fetch("/s/libtvshi-wu-xian-hua-bu/actions", {
+                    method: "POST", credentials: "include",
+                    headers: { "content-type": "application/json", "accept": "application/json" },
+                    body: JSON.stringify({ action: "listCanvases", args: {} })
+                  }).then(function(r){ out.actionsStatus = r.status; return r.text().then(function(t){ out.actionsBody = t.slice(0, 300); }); }).catch(function(e){ out.actionsError = String(e); }));
+                } catch (e) {}
+                try {
+                  tasks.push(fetch("/api/me", { credentials: "include", headers: { "accept": "application/json" } })
+                    .then(function(r){ out.meStatus = r.status; return r.text().then(function(t){ out.meBody = t.slice(0, 1500); if (r.status === 200) out.meBody = t.slice(0, 1500); }); }).catch(function(e){}));
+                } catch (e) {}
+                Promise.all(tasks).then(done, done);
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun handleProbe(json: String) {
+        if (finished.get()) return
+        try {
+            val o = JSONObject(json)
+            val actionsStatus = o.optInt("actionsStatus", 0)
+            val meStatus = o.optInt("meStatus", 0)
+            val cookieStr = o.optString("cookies", "")
+            val storageCount = o.optJSONArray("storage")?.length() ?: 0
+            if (actionsStatus in 200..299) {
+                val profile = extractProfile(o.optString("meBody", ""))
+                finishSuccess(profile, spaceAccess = true)
+                return
+            }
+            if (meStatus == 200) {
+                val profile = extractProfile(o.optString("meBody", ""))
+                // Logged in; space access will be decided by the next probe.
+                finishSuccess(profile, spaceAccess = actionsStatus == 0)
+                return
+            }
+            if (actionsStatus == 403 && (looksLikeAuthCookieString(cookieStr) || storageCount > 0)) {
+                val profile = extractProfile(o.optString("meBody", ""))
+                finishSuccess(profile, spaceAccess = false)
+                return
+            }
+        } catch (_: Exception) {
+            // ignore malformed probe payload
+        }
+    }
+
+    // Native poller: CookieManager is shared across WebViews (main app +
+    // login sheet + popup), so once the session shows up we can probe the
+    // space actions endpoint from Kotlin with those cookies.
+    private fun checkCookiesAndSpace() {
+        if (finished.get() || checking.get()) return
+        checking.set(true)
+        thread {
+            try {
+                val cookie = try {
+                    CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
+                } catch (_: Exception) { "" }
+                if (cookie.isEmpty()) return@thread
+                val authCookie = looksLikeAuthCookieString(cookie)
+                if (!authCookie) return@thread
+                var code = 0
+                var body = ""
+                try {
+                    val conn = URL(MUSE_SPACE_ACTIONS).openConnection() as HttpURLConnection
+                    conn.requestMethod = "POST"
+                    conn.connectTimeout = 10000
+                    conn.readTimeout = 15000
+                    conn.instanceFollowRedirects = true
+                    conn.setRequestProperty("Content-Type", "application/json")
+                    conn.setRequestProperty("Accept", "application/json")
+                    conn.setRequestProperty("Origin", "https://muse.ai")
+                    conn.setRequestProperty("Referer", "$MUSE_ORIGIN/")
+                    conn.setRequestProperty("Cookie", cookie)
+                    val payload = """{"action":"listCanvases","args":{}}""".toByteArray(Charsets.UTF_8)
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(payload.size)
+                    conn.outputStream.use { it.write(payload) }
+                    code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+                    conn.disconnect()
+                } catch (_: Exception) {
+                    // network hiccup: try again on the next poll
+                }
+                runOnUiThread {
+                    if (finished.get()) return@runOnUiThread
+                    if (code in 200..299) {
+                        finishSuccess(extractProfile(body), spaceAccess = true)
+                    } else if (code == 403 && authCookie) {
+                        finishSuccess(JSONObject(), spaceAccess = false)
+                    }
+                }
+            } finally {
+                checking.set(false)
+            }
+        }
+    }
+
+    private fun looksLikeAuthCookieString(cookie: String): Boolean {
+        if (cookie.isBlank()) return false
+        return cookie.split(";").any { piece ->
+            val name = piece.trim().substringBefore("=").lowercase()
+            name == "c_user" || name == "xs" || name == "uid" || name == "user_id" ||
+                name.contains("session") || name.contains("token") || name.contains("auth") ||
+                name == "hatch_session" || name.startsWith("__host-") || name.startsWith("__secure-")
+        }
+    }
+
+    // Pull a display name / email / avatar out of whatever JSON the profile
+    // endpoint answers (best effort — never required for login success).
+    private fun extractProfile(raw: String): JSONObject {
+        val out = JSONObject()
+        if (raw.isBlank()) return out
+        try {
+            val o = JSONObject(raw)
+            findString(o, listOf("name", "display_name", "displayName", "full_name", "username"))?.let {
+                if (it.length in 1..80) out.put("name", it)
+            }
+            findString(o, listOf("email", "email_address"))?.let {
+                if (it.contains("@") && it.length < 120) out.put("email", it)
+            }
+            findString(o, listOf("avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"))?.let {
+                if (it.startsWith("http")) out.put("avatarUrl", it)
+            }
+        } catch (_: Exception) { /* non-JSON body: keep empty profile */ }
+        return out
+    }
+
+    private fun findString(o: JSONObject, keys: List<String>, depth: Int = 0): String? {
+        if (depth > 4) return null
+        for (k in keys) {
+            val v = o.optString(k, "")
+            if (v.isNotBlank() && v != "null") return v
+        }
+        val nested = o.optJSONObject("user") ?: o.optJSONObject("profile") ?: o.optJSONObject("data") ?: o.optJSONObject("account")
+        if (nested != null) return findString(nested, keys, depth + 1)
+        return null
+    }
+
+    private fun finishSuccess(profile: JSONObject, spaceAccess: Boolean) {
+        if (!finished.compareAndSet(false, true)) return
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        val oldProfile = try { JSONObject(prefs.getString(PREF_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
+        // Prefer freshly extracted values, keep previously saved ones missing now.
+        val merged = JSONObject()
+        for (k in listOf("name", "email", "avatarUrl")) {
+            val v = profile.optString(k, "").ifBlank { oldProfile.optString(k, "") }
+            if (v.isNotBlank()) merged.put(k, v)
+        }
+        prefs.edit()
+            .putBoolean(PREF_LOGGED_IN, true)
+            .putBoolean(PREF_SPACE_ACCESS, spaceAccess)
+            .putString(PREF_PROFILE, merged.toString())
+            .putLong(PREF_CHECKED_AT, System.currentTimeMillis())
+            .apply()
+        CookieManager.getInstance().flush()
+        Toast.makeText(
+            this,
+            if (spaceAccess) "已识别 Muse.ai 登录，正在连接 Muse 空间…" else "已识别 Muse.ai 登录",
+            Toast.LENGTH_SHORT,
+        ).show()
+        val data = Intent().apply {
+            putExtra("spaceAccess", spaceAccess)
+            putExtra("profile", merged.toString())
+        }
+        setResult(RESULT_OK, data)
+        finish()
+    }
+
+    private fun finishWithResult(ok: Boolean) {
+        if (!finished.compareAndSet(false, true)) return
+        if (!ok) setResult(RESULT_CANCELED)
+        finish()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        val w = popup
+        if (w != null && w.canGoBack()) {
+            w.goBack()
+            return
+        }
+        if (webView.canGoBack()) {
+            webView.goBack()
+            return
+        }
+        finishWithResult(false)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(pollRunnable)
+        super.onDestroy()
+    }
+}

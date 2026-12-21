@@ -20,6 +20,7 @@ type ComponentType,
 } from "react";
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
+import { GlassScene, preloadGlassEngine } from "@moerat/liquid-glass/react";
 import {
 consumeReopenTarget,
 hardReopenCanvas,
@@ -46,6 +47,14 @@ function importCanvasWorkspace(
 }
 
 const CanvasWorkspace = lazy(importCanvasWorkspace);
+
+// Warm the Liquid Glass WebGL2 worker as soon as the shell loads so the first
+// glass surface (home tab bar / segmented controls) appears without delay.
+try {
+  preloadGlassEngine();
+} catch {
+  /* engine warm-up is best-effort */
+}
 
 let canvasChunkPrefetched = false;
 function prefetchCanvasChunk(): void {
@@ -251,22 +260,28 @@ export function App() {
   }, [screen.kind]);
 
   if (screen.kind === "home") {
-    return <HomePage onOpenCanvas={openCanvas} />;
+    return (
+      <GlassScene className="h-dvh w-full" appearance="dark" adaptive specular>
+        <HomePage onOpenCanvas={openCanvas} />
+      </GlassScene>
+    );
   }
   return (
-    <Suspense
-      fallback={
-        <CanvasChunkFallback onBackHome={() => void backHome()} />
-      }
-    >
-      <CanvasWorkspace
-        key={screen.canvasId}
-        canvasId={screen.canvasId}
-        initialPublishOpen={screen.openPublish}
-        initialAgentSessionId={screen.agentSessionId}
-        onBackHome={backHome}
-        onRegisterFlush={registerFlush}
-      />
-    </Suspense>
+    <GlassScene className="h-dvh w-full" appearance="dark" adaptive specular>
+      <Suspense
+        fallback={
+          <CanvasChunkFallback onBackHome={() => void backHome()} />
+        }
+      >
+        <CanvasWorkspace
+          key={screen.canvasId}
+          canvasId={screen.canvasId}
+          initialPublishOpen={screen.openPublish}
+          initialAgentSessionId={screen.agentSessionId}
+          onBackHome={backHome}
+          onRegisterFlush={registerFlush}
+        />
+      </Suspense>
+    </GlassScene>
   );
 }

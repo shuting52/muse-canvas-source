@@ -1,9 +1,294 @@
-const { app, BrowserWindow, Menu, dialog, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain, session } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
 let win = null;
 let settingsWin = null;
+
+// ---------- Muse.ai login / session bridge ----------
+const MUSE_ORIGIN = "https://muse.ai";
+const MUSE_SPACE_ACTIONS = "https://muse.ai/s/libtvshi-wu-xian-hua-bu/actions";
+const MUSE_PARTITION = "persist:muse-canvas";
+let museLoginWin = null;
+let museLoginTimer = null;
+
+function museAuthFile() {
+  return path.join(app.getPath("userData"), "muse-auth.json");
+}
+function readMuseAuth() {
+  try {
+    return JSON.parse(fs.readFileSync(museAuthFile(), "utf8")) || {};
+  } catch {
+    return {};
+  }
+}
+function writeMuseAuth(data) {
+  try {
+    fs.writeFileSync(museAuthFile(), JSON.stringify(data));
+  } catch {
+    /* best effort */
+  }
+}
+function looksLikeAuthCookie(cookies) {
+  return cookies.some((c) => {
+    const n = String(c.name || "").toLowerCase();
+    return (
+      n === "c_user" ||
+      n === "xs" ||
+      n === "uid" ||
+      n === "user_id" ||
+      n.includes("session") ||
+      n.includes("token") ||
+      n.includes("auth") ||
+      n === "hatch_session" ||
+      n.startsWith("__host-") ||
+      n.startsWith("__secure-")
+    );
+  });
+}
+async function computeMuseAuthStatus() {
+  const ses = session.fromPartition(MUSE_PARTITION);
+  let cookies = [];
+  try {
+    cookies = await ses.cookies.get({ domain: "muse.ai" });
+  } catch {
+    cookies = [];
+  }
+  const saved = readMuseAuth();
+  const authCookie = looksLikeAuthCookie(cookies);
+  const loggedIn = authCookie || (Boolean(saved.loggedIn) && cookies.length > 0);
+  return {
+    loggedIn,
+    hasSessionCookies: cookies.length > 0,
+    authCookie,
+    spaceAccess: Boolean(saved.spaceAccess) && loggedIn,
+    profile: saved.profile && typeof saved.profile === "object" ? saved.profile : {},
+    updatedAt: saved.updatedAt || 0,
+  };
+}
+function notifyMuseAuthChanged(status) {
+  if (win && !win.isDestroyed()) {
+    try {
+      win.webContents.send("muse-auth-changed", status || {});
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function museFetchJson(url, optionsJson) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== "https:" || (u.hostname !== "muse.ai" && !u.hostname.endsWith(".muse.ai"))) {
+      return JSON.stringify({ ok: false, status: 0, body: "", error: "museFetch 只允许请求 https://muse.ai" });
+    }
+    let opts = {};
+    try {
+      opts = JSON.parse(String(optionsJson || "{}")) || {};
+    } catch {
+      opts = {};
+    }
+    const method = String(opts.method || "GET").toUpperCase();
+    const headers = { ...(opts.headers || {}) };
+    if (!headers["Origin"]) headers["Origin"] = "https://muse.ai";
+    if (!headers["Referer"]) headers["Referer"] = "https://muse.ai/";
+    const ses = session.fromPartition(MUSE_PARTITION);
+    const ctrl = new AbortController();
+    const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 60000, 5000), 180000);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await ses.fetch(String(url), {
+        method,
+        headers,
+        body: method === "GET" || method === "HEAD" || opts.body == null ? undefined : String(opts.body),
+        signal: ctrl.signal,
+        credentials: "include",
+      });
+      const body = await res.text();
+      return JSON.stringify({ ok: res.ok, status: res.status, body });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    return JSON.stringify({
+      ok: false,
+      status: 0,
+      body: "",
+      error: e && e.message ? e.message : String(e),
+    });
+  }
+}
+
+const MUSE_PROBE_JS = `(async function(){
+  var out = { actionsStatus: 0, actionsBody: "", meStatus: 0, meBody: "" };
+  try {
+    var r = await fetch("/s/libtvshi-wu-xian-hua-bu/actions", {
+      method: "POST", credentials: "include",
+      headers: { "content-type": "application/json", "accept": "application/json" },
+      body: JSON.stringify({ action: "listCanvases", args: {} })
+    });
+    out.actionsStatus = r.status;
+    out.actionsBody = (await r.text()).slice(0, 300);
+  } catch (e) {}
+  try {
+    var r2 = await fetch("/api/me", { credentials: "include", headers: { "accept": "application/json" } });
+    out.meStatus = r2.status;
+    out.meBody = (await r2.text()).slice(0, 1500);
+  } catch (e) {}
+  return out;
+})()`;
+
+function extractMuseProfile(raw) {
+  const out = {};
+  try {
+    const o = JSON.parse(String(raw || ""));
+    const walk = (obj, depth) => {
+      if (!obj || typeof obj !== "object" || depth > 4) return;
+      const keys = ["user", "profile", "data", "account"];
+      if (!out.name) {
+        for (const k of ["name", "display_name", "displayName", "full_name", "username"]) {
+          if (typeof obj[k] === "string" && obj[k].trim() && obj[k].length <= 80) {
+            out.name = obj[k].trim();
+            break;
+          }
+        }
+      }
+      if (!out.email) {
+        for (const k of ["email", "email_address"]) {
+          if (typeof obj[k] === "string" && obj[k].includes("@") && obj[k].length < 120) {
+            out.email = obj[k].trim();
+            break;
+          }
+        }
+      }
+      if (!out.avatarUrl) {
+        for (const k of ["avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"]) {
+          if (typeof obj[k] === "string" && obj[k].startsWith("http")) {
+            out.avatarUrl = obj[k];
+            break;
+          }
+        }
+      }
+      for (const k of keys) if (obj[k]) walk(obj[k], depth + 1);
+    };
+    walk(o, 0);
+  } catch {
+    /* non-JSON body */
+  }
+  return out;
+}
+
+async function museLoginSuccess(profile, spaceAccess) {
+  const prev = readMuseAuth();
+  const merged = { ...(prev.profile || {}) };
+  for (const k of ["name", "email", "avatarUrl"]) {
+    if (profile && profile[k]) merged[k] = profile[k];
+  }
+  writeMuseAuth({
+    loggedIn: true,
+    spaceAccess: Boolean(spaceAccess),
+    profile: merged,
+    updatedAt: Date.now(),
+  });
+  const status = await computeMuseAuthStatus();
+  notifyMuseAuthChanged(status);
+  if (museLoginWin && !museLoginWin.isDestroyed()) {
+    museLoginTimer && clearInterval(museLoginTimer);
+    museLoginTimer = null;
+    museLoginWin.close();
+  }
+}
+
+async function checkMuseLoginWindow() {
+  if (!museLoginWin || museLoginWin.isDestroyed()) return;
+  let probe = null;
+  try {
+    probe = await museLoginWin.webContents.executeJavaScript(MUSE_PROBE_JS, true).catch(() => null);
+  } catch {
+    probe = null;
+  }
+  const cookies = await session
+    .fromPartition(MUSE_PARTITION)
+    .cookies.get({ domain: "muse.ai" })
+    .catch(() => []);
+  const authCookie = looksLikeAuthCookie(cookies);
+  if (probe && probe.actionsStatus >= 200 && probe.actionsStatus < 300) {
+    await museLoginSuccess(extractMuseProfile(probe.meBody), true);
+    return;
+  }
+  if (probe && probe.meStatus === 200) {
+    await museLoginSuccess(extractMuseProfile(probe.meBody), false);
+    return;
+  }
+  if (probe && probe.actionsStatus === 403 && authCookie) {
+    await museLoginSuccess(extractMuseProfile(probe.meBody), false);
+  }
+}
+
+function openMuseLoginWindow() {
+  if (museLoginWin && !museLoginWin.isDestroyed()) {
+    museLoginWin.focus();
+    return;
+  }
+  museLoginWin = new BrowserWindow({
+    width: 480,
+    height: 760,
+    parent: win || undefined,
+    title: "登录 Muse.ai · 登录成功自动返回",
+    backgroundColor: "#0b0c10",
+    autoHideMenuBar: true,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      partition: MUSE_PARTITION,
+    },
+  });
+  museLoginWin.loadURL(MUSE_ORIGIN + "/");
+  museLoginWin.webContents.setWindowOpenHandler(() => ({ action: "allow" }));
+  museLoginWin.webContents.on("did-finish-load", () => {
+    setTimeout(() => void checkMuseLoginWindow(), 600);
+  });
+  if (museLoginTimer) clearInterval(museLoginTimer);
+  museLoginTimer = setInterval(() => void checkMuseLoginWindow(), 1800);
+  museLoginWin.on("closed", () => {
+    if (museLoginTimer) clearInterval(museLoginTimer);
+    museLoginTimer = null;
+    museLoginWin = null;
+  });
+}
+
+ipcMain.handle("muse-auth-status", async () => JSON.stringify(await computeMuseAuthStatus()));
+ipcMain.on("muse-set-auth-status", (_event, json) => {
+  try {
+    const o = JSON.parse(String(json));
+    const prev = readMuseAuth();
+    writeMuseAuth({
+      ...prev,
+      loggedIn: Boolean(o.loggedIn),
+      spaceAccess: Boolean(o.spaceAccess),
+      profile: o.profile && typeof o.profile === "object" ? o.profile : prev.profile || {},
+      updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : Date.now(),
+    });
+  } catch {
+    /* ignore malformed payload */
+  }
+});
+ipcMain.on("muse-open-login", () => openMuseLoginWindow());
+ipcMain.handle("muse-logout", async () => {
+  try {
+    const ses = session.fromPartition(MUSE_PARTITION);
+    const cookies = await ses.cookies.get({ domain: "muse.ai" });
+    for (const c of cookies) {
+      const host = String(c.domain || "muse.ai").replace(/^\./, "");
+      await ses.cookies.remove(`https://${host}${c.path || "/"}`, c.name).catch(() => {});
+    }
+  } catch {
+    /* best effort */
+  }
+  writeMuseAuth({ loggedIn: false, spaceAccess: false, profile: {}, updatedAt: Date.now() });
+  notifyMuseAuthChanged(await computeMuseAuthStatus());
+});
+ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
 
 function resolveWebEntry() {
   const candidates = [
@@ -57,6 +342,7 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      preload: path.join(__dirname, "preload.js"),
       // The bundled page is loaded from app files (file://) and talks to a
       // user-configured action gateway / traffic-pool backend, so cross-origin
       // fetch must not be blocked by the file:// origin's opaque CORS policy.

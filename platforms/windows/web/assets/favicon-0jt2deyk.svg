@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="mc-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151a2e"/>
+      <stop offset=".55" stop-color="#0b0c10"/>
+      <stop offset="1" stop-color="#141223"/>
+    </linearGradient>
+    <linearGradient id="mc-neon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/>
+      <stop offset=".5" stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#c084fc"/>
+    </linearGradient>
+    <radialGradient id="mc-glow" cx=".28" cy=".22" r=".85">
+      <stop offset="0" stop-color="#22d3ee" stop-opacity=".42"/>
+      <stop offset=".6" stop-color="#818cf8" stop-opacity=".12"/>
+      <stop offset="1" stop-color="#818cf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="mc-glow2" cx=".82" cy=".86" r=".6">
+      <stop offset="0" stop-color="#c084fc" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#c084fc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="6" y="6" width="244" height="244" rx="60" fill="url(#mc-bg)"/>
+  <rect x="6" y="6" width="244" height="244" rx="60" fill="url(#mc-glow)"/>
+  <rect x="6" y="6" width="244" height="244" rx="60" fill="url(#mc-glow2)"/>
+  <rect x="9" y="9" width="238" height="238" rx="57" fill="none" stroke="url(#mc-neon)" stroke-opacity=".4" stroke-width="2"/>
+  <circle cx="50" cy="200" r="3" fill="#22d3ee" fill-opacity=".55"/>
+  <circle cx="72" cy="200" r="3" fill="#818cf8" fill-opacity=".5"/>
+  <circle cx="94" cy="200" r="3" fill="#c084fc" fill-opacity=".45"/>
+  <path d="M128 142 C108 110 62 103 62 142 C62 181 108 174 128 142 C148 110 194 103 194 142 C194 181 148 174 128 142 Z"
+        fill="none" stroke="#22d3ee" stroke-opacity=".22" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M128 142 C108 110 62 103 62 142 C62 181 108 174 128 142 C148 110 194 103 194 142 C194 181 148 174 128 142 Z"
+        fill="none" stroke="url(#mc-neon)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M157 126 L183 142 L157 158 Z" fill="#ffffff" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M196 44 C198.5 57 202 60.5 215 63 C202 65.5 198.5 69 196 82 C193.5 69 190 65.5 177 63 C190 60.5 193.5 57 196 44 Z" fill="#e0f7ff"/>
+  <circle cx="60" cy="106" r="5" fill="#0b0c10"/>
+  <circle cx="60" cy="106" r="3.2" fill="#67e8f9"/>
+</svg>

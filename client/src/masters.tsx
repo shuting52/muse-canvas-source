@@ -846,6 +846,12 @@ const DURATION_BANDS = [
   { band: "2-3分钟", seconds: 180 },
 ] as const;
 const MAX_SCRIPT_CHARS = 100_000;
+// 热门题材快捷选择（与短剧工作室 44 个题材库保持一致）
+const MASTER_GENRES = [
+  "重生", "逆袭", "霸总", "甜宠", "悬疑", "复仇", "穿书", "系统",
+  "年代", "古风", "宫斗", "宅斗", "修仙", "先婚后爱", "真假千金", "萌宝",
+  "战神", "神医", "无限流", "末世", "校园", "民国", "娱乐圈", "豪门",
+];
 
 export function DramaMasterPanel({
   canvasId,
@@ -1084,6 +1090,29 @@ export function DramaMasterPanel({
               onChange={(e) => setGenre(e.target.value)}
               className={inputCls}
             />
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5" aria-label="热门题材快捷选择">
+              {MASTER_GENRES.map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  aria-label={`题材：${item}`}
+                  aria-pressed={genre.split(/[\s/、，,]+/).includes(item)}
+                  onClick={() =>
+                    setGenre((cur) => {
+                      const list = cur.split(/[\s/、，,]+/).map((s) => s.trim()).filter(Boolean);
+                      return list.includes(item)
+                        ? list.filter((g) => g !== item).join(" / ")
+                        : [...list, item].slice(0, 6).join(" / ");
+                    })
+                  }
+                  className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-3 text-xs transition ${chip(
+                    genre.split(/[\s/、，,]+/).includes(item),
+                  )}`}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {source === "overseas" && (
