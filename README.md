@@ -14,8 +14,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.4/muse-canvas.apk) | v0.5.4 | 打开默认登录 Muse 直进原空间「Muse无限画布」，与空间画布一模一样（原节点原媒体真生成），不停聊天页；原生创作台降为备用（底部「备用」，Skill中心218/本地画布/Agent，厂商APIKey+卡密生成）。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.4/MuseCanvasWindows.exe) | v0.8.4 | 便携版免安装：打开默认登录 Muse 后遮罩自动进入原空间「Muse无限画布」，与空间画布一模一样（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk) | v0.5.5 | 打开即全屏原空间「Muse无限画布」，无顶部按钮无底部 Tab，就是原空间界面（原节点原媒体真生成）。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe) | v0.8.5 | 便携版免安装：打开即全屏原空间「Muse无限画布」，无顶栏按钮，就是原空间界面（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
@@ -156,4 +156,4 @@
 
 ![三端预览图](docs/preview/three-ends-grouping.jpg)
 
-网页空间、安卓 v0.5.4、Windows v0.8.4 三端统一：安卓/Windows 打开默认登录 Muse 直进原空间，功能与空间画布一模一样；安卓原生创作台仅作备用。「科幻导演台」「Nana导演台」入口已删除。
+网页空间、安卓 v0.5.5、Windows v0.8.5 三端统一：安卓/Windows 打开即全屏原空间，无壳子无 Tab，就是原空间界面。「科幻导演台」「Nana导演台」入口已删除。

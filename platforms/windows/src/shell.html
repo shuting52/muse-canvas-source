@@ -1,49 +1,38 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>Muse无限画布</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#0b0e14;color:#e8ecf4;display:flex;flex-direction:column;height:100vh}
-#bar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#121826;border-bottom:1px solid #26314a;flex-wrap:wrap}
-button{background:#1c2740;color:#e8ecf4;border:1px solid #33456e;border-radius:8px;padding:6px 14px;cursor:pointer;font-size:14px}
-button.on{background:#e5488c;border-color:#e5488c;color:#fff;font-weight:700}
-#tip{font-size:13px;color:#aeb9cf}#tip b{color:#ffd166}
-webview{flex:1;width:100%;border:0}
+*{box-sizing:border-box}body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#0b0e14;color:#e8ecf4;height:100vh;overflow:hidden}
+webview{width:100%;height:100vh;border:0}
 .hidden{display:none!important}
-#mask{position:fixed;left:0;right:0;bottom:0;top:52px;z-index:50;background:radial-gradient(1000px 600px at 50% 30%,#1b2a4d,#0b0e14);display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:24px}
+#mask{position:fixed;inset:0;z-index:50;background:radial-gradient(1000px 600px at 50% 30%,#1b2a4d,#0b0e14);display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;text-align:center;padding:24px}
 #mask .big{font-size:28px;font-weight:700}
 #mask .small{color:#aeb9cf;font-size:15px;line-height:1.8;max-width:560px}
-#mask .spin{width:44px;height:44px;border-radius:50%;border:4px solid #33456e;border-top-color:#e5488c;animation:sp 1s linear infinite}
+#mask .spin{width:44px;height:44px;border-radius:50%;border:4px solid #33456e;border-top-color:#22d3ee;animation:sp 1s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
 #maskLog{font-size:12px;color:#7f8cab;line-height:1.7;max-width:640px;white-space:pre-wrap;word-break:break-all}
+#retry{position:fixed;right:18px;bottom:22px;z-index:60;background:#22d3ee;color:#04121d;border:0;border-radius:999px;padding:10px 20px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 10px 28px rgba(0,0,0,.45)}
 </style></head><body>
-<div id="bar">
-  <button class="on">原画布空间（真生成）</button>
-  <button id="btnAuto">自动进画布</button>
-  <button id="btnBack">← 后退</button>
-  <button id="btnFwd">前进 →</button>
-  <button id="btnReload">刷新</button>
-  <span id="tip">默认直进原画布空间：登录你的 Muse 账号后自动进入，跟空间里一模一样。</span>
-</div>
-<div id="mask" class="hidden"><div class="spin"></div><div class="big">正在进入画布…</div><div class="small" id="maskTip">已登录，正在自动打开空间「Muse无限画布」，不用自己找。</div><div id="maskLog"></div></div>
-<webview id="wv" partition="persist:muse-canvas" allowpopups src="https://muse.ai"></webview>
+<div id="mask"><div class="spin"></div><div class="big">正在进入画布…</div><div class="small">正在打开原空间「Muse无限画布」，不用自己找。登录页会露出让你登录，只登录一次。</div><div id="maskLog"></div></div>
+<button id="retry" class="hidden">重试进画布</button>
+<webview id="wv" partition="persist:muse-canvas" allowpopups src="https://muse.ai/s/libtvshi-wu-xian-hua-bu"></webview>
 <script>
-const wv=document.getElementById('wv'),tip=document.getElementById('tip');
-const mask=document.getElementById('mask'),maskTip=document.getElementById('maskTip'),maskLog=document.getElementById('maskLog');
-let autoTimer=null,autoDeadline=0,autoDone=false,maskLines=[];
-function setMask(on,txt,log){
-  mask.classList.toggle('hidden',!on);if(txt)maskTip.textContent=txt;
-  if(log&&maskLines[maskLines.length-1]!==log){maskLines.push(log);if(maskLines.length>8)maskLines.shift();
+const wv=document.getElementById('wv');
+const mask=document.getElementById('mask'),maskLog=document.getElementById('maskLog'),retry=document.getElementById('retry');
+let autoTimer=null,autoDeadline=0,autoStartedAt=0,autoDone=false,homeFallbackTried=false,maskLines=[];
+function setMask(on,log){
+  mask.classList.toggle('hidden',!on);
+  if(log&&maskLines[maskLines.length-1]!==log){maskLines.push(log);if(maskLines.length>5)maskLines.shift();
     maskLog.textContent=maskLines.join('\n');}
 }
-document.getElementById('btnAuto').onclick=()=>{autoDone=false;startAuto(true);};
-document.getElementById('btnBack').onclick=()=>{if(wv.canGoBack())wv.goBack()};
-document.getElementById('btnFwd').onclick=()=>{if(wv.canGoForward())wv.goForward()};
-document.getElementById('btnReload').onclick=()=>{autoDone=false;wv.reload();startAuto(true);};
+function showStuck(){stopAuto();setMask(false);retry.classList.remove('hidden');}
+retry.onclick=()=>startAuto(true,true);
+window.__retryEnter=()=>startAuto(true,true);
 const PROBE = `(function(){
   try{
     var txt=(document.body&&document.body.innerText)||'';
     var url=location.href;
-    var st=window.__mc=window.__mc||{entryAt:0,spaceAt:0,entryClicks:0,closedMenu:false,stuck:false};
-    if(st.stuck)return JSON.stringify({state:'stuck',step:st.stuck});
+    var st=window.__mc2=window.__mc2||{entryAt:0,spaceAt:0,entryClicks:0,stuck:false};
+    if(st.stuck)return JSON.stringify({state:'stuck',step:st.stuck,loggedIn:true,url:url});
     function visible(el){if(!el)return false;var r=el.getBoundingClientRect();var cs=getComputedStyle(el);
       return r.width>0&&r.height>0&&cs.visibility!=='hidden'&&cs.display!=='none'&&cs.opacity!=='0'&&r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth;}
     function realClick(el){
@@ -62,33 +51,13 @@ const PROBE = `(function(){
       var role=n.getAttribute&&n.getAttribute('role');
       if(tag==='a'||tag==='button'||role==='button'||role==='link'||role==='option'||role==='menuitem'||n.onclick||(n.className&&/cursor-pointer/.test(String(n.className))))return n;
       n=n.parentElement;}return el;}
-    var strong=['返回主页','新建画布','一键整理','待发布中心','短剧工作室','生成配置','添加下游节点'];
-    for(var si=0;si<strong.length;si++)if(txt.indexOf(strong[si])>=0)return JSON.stringify({state:'in-canvas',step:'已进入画布（特征：'+strong[si]+'）'});
-    var weak=['待确认','已确认','资产库','节点','画布','额度','连线'],wc=0;
-    for(var wi=0;wi<weak.length;wi++)if(txt.indexOf(weak[wi])>=0)wc++;
-    if(wc>=3&&txt.indexOf('Muse无限画布')>=0)return JSON.stringify({state:'in-canvas',step:'已进入画布（弱特征'+wc+'个）'});
-    // 左侧栏图标列按 y 排序
-    var rail=[],all=document.querySelectorAll('a,button,[role="button"],[role="link"],[tabindex]');
-    for(var i=0;i<all.length;i++){var r=all[i].getBoundingClientRect();
-      if(r.left<100&&r.width>=20&&r.width<=80&&r.height>=20&&r.height<=80&&visible(all[i]))
-        rail.push({el:all[i],y:r.top+r.height/2,x:r.left,
-          lab:((all[i].getAttribute&&((all[i].getAttribute('aria-label')||'')+' '+(all[i].getAttribute('title')||'')))||'').trim()});}
-    rail.sort(function(a,b){return a.y-b.y||a.x-b.x;});
-    var dedup=[];for(var d=0;d<rail.length;d++){if(!dedup.length||Math.abs(rail[d].y-dedup[dedup.length-1].y)>16)dedup.push(rail[d]);}
-    var loggedIn=dedup.length>=6;
-    if(!loggedIn&&(/login|signin|sign-in/i.test(url)||document.querySelector('input[type="password"]')))
-      return JSON.stringify({state:'login',step:'等待登录 Muse 账号'});
-    if(!loggedIn)return JSON.stringify({state:'waiting',step:'页面加载中，左侧栏图标 '+dedup.length+' 个'});
+    var strong=['三端下载','新建画布','我的画布','一键整理','待发布中心','短剧工作室','生成配置','添加下游节点','精选技能'];
+    for(var si=0;si<strong.length;si++)if(txt.indexOf(strong[si])>=0)
+      return JSON.stringify({state:'in-canvas',step:'已进入原空间',loggedIn:true,url:url});
+    if(/login|signin|sign-in/i.test(url)||document.querySelector('input[type="password"]'))
+      return JSON.stringify({state:'login',step:'等待登录 Muse 账号',loggedIn:false,url:url});
     var now=Date.now();
-    // 先关已开菜单（键盘快捷键/下载应用/设置等底部菜单）：Esc + 点空白，只做一次
-    if(!st.closedMenu&&(txt.indexOf('键盘快捷键')>=0||txt.indexOf('下载应用')>=0)){
-      st.closedMenu=true;
-      try{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',code:'Escape',bubbles:true}));}catch(e){}
-      try{document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,clientX:innerWidth/2,clientY:120}));}catch(e){}
-      try{document.body.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:innerWidth/2,clientY:120}));}catch(e){}
-      return JSON.stringify({state:'waiting',step:'关掉已打开的菜单…'});
-    }
-    // 找空间名（面板已开时）
+    // 空间面板已开：找空间名（只认新名，排除公开版）
     if(now-st.spaceAt>2500){
       var els=document.querySelectorAll('a,button,[role="button"],[role="link"],[role="option"],[role="menuitem"],li,div,span,p,h1,h2,h3');
       var best=null,bestScore=1e18;
@@ -96,53 +65,92 @@ const PROBE = `(function(){
         if(t.indexOf('Muse无限画布')<0||t.indexOf('公开版')>=0)continue;
         if(!visible(e))continue;
         var rr=e.getBoundingClientRect();
-        if(rr.width<40||rr.height<14||rr.left<100)continue;
-        var score=t.length+(rr.width>700?200:0);
+        if(rr.width<40||rr.height<14)continue;
+        var score=t.length+(rr.width>innerWidth*0.95?200:0);
         if(score<bestScore){best=e;bestScore=score;}}
       if(best&&bestScore<800){
         st.spaceAt=now;realClick(clickable(best));
-        return JSON.stringify({state:'clicked-space',step:'空间面板已开，找到空间名已点击，等待进入…'});
+        return JSON.stringify({state:'clicked-space',step:'找到「Muse无限画布」已点击，等待进入…',loggedIn:true,url:url});
       }
-    }else return JSON.stringify({state:'waiting',step:'已点空间，等待画布打开…'});
-    // 只点四宫格：第6个图标且 y 在窗口高 40%-65%
+    }else return JSON.stringify({state:'waiting',step:'已点空间，等待画布打开…',loggedIn:true,url:url});
+    // 登录态判断（放宽：任意可见按钮/链接够多、有输入框、或正文有内容）
+    var all=document.querySelectorAll('a,button,[role="button"],[role="link"],[tabindex]');
+    var navLike=0,bottom=[],rail=[],visibleCount=0;
+    for(var i=0;i<all.length;i++){var el=all[i];if(!visible(el))continue;
+      visibleCount++;
+      var r=el.getBoundingClientRect();
+      if(r.width<20||r.width>110||r.height<20||r.height>100)continue;
+      var lab=((el.getAttribute&&((el.getAttribute('aria-label')||'')+' '+(el.getAttribute('title')||'')))||'').trim();
+      var item={el:el,x:r.left+r.width/2,y:r.top+r.height/2,lab:lab,w:r.width,h:r.height};
+      if(r.top>innerHeight*0.80){bottom.push(item);navLike++;}
+      else if(r.left<110){rail.push(item);navLike++;}
+    }
+    var hasInput=!!document.querySelector('textarea,[contenteditable="true"]');
+    var loggedIn=navLike>=3||hasInput||visibleCount>=6||txt.trim().length>120;
+    if(!loggedIn)return JSON.stringify({state:'waiting',step:'页面加载中…',loggedIn:false,url:url});
     if(st.entryClicks>=3){
-      if(now-st.entryAt<4000)return JSON.stringify({state:'waiting',step:'已点四宫格，等待空间面板出现…'});
-      st.stuck='点了四宫格3次但空间面板没出现/没找到空间名，已停下不乱点，请手动点四宫格再点「Muse无限画布」';
-      return JSON.stringify({state:'stuck',step:st.stuck});
+      if(now-st.entryAt<4000)return JSON.stringify({state:'waiting',step:'已点空间入口，等待空间面板出现…',loggedIn:true,url:url});
+      st.stuck='点了空间入口3次没找到「Muse无限画布」，已停下不乱点，请手动点空间入口';
+      return JSON.stringify({state:'stuck',step:st.stuck,loggedIn:true,url:url});
     }
-    var grid=dedup[5];
-    if(!grid||grid.y<innerHeight*0.40||grid.y>innerHeight*0.65){
-      st.stuck='左侧栏第6个图标不在预期位置（共'+dedup.length+'个），已停下不乱点，请手动点四宫格';
-      return JSON.stringify({state:'stuck',step:st.stuck});
+    function dedupSort(arr,key){arr.sort(function(a,b){return a[key]-b[key];});
+      var out=[];for(var d=0;d<arr.length;d++){if(!out.length||Math.abs(arr[d][key]-out[out.length-1][key])>18)out.push(arr[d]);}return out;}
+    var cand=null,how='';
+    var pool=bottom.concat(rail);
+    for(var k=0;k<pool.length;k++){
+      if(/空间|spaces?/i.test(pool[k].lab)){cand=pool[k];how='空间入口';break;}
     }
-    st.entryClicks++;st.entryAt=now;realClick(grid.el);
-    return JSON.stringify({state:'clicked-entry',step:'点击四宫格空间入口（第6个图标，y='+Math.round(grid.y/innerHeight*100)+'%）'});
-  }catch(err){return JSON.stringify({state:'error',step:'探测异常：'+(err&&err.message||err)});}
-})()`;
+    if(!cand){
+      var b=dedupSort(bottom.slice(),'x');
+      for(var m=0;m<b.length;m++){
+        var svg=b[m].el.querySelector&&b[m].el.querySelector('svg');
+        var rects=svg?svg.querySelectorAll('rect').length:0;
+        if(rects>=4){cand=b[m];how='底部四宫格空间入口';break;}
+      }
+      if(!cand&&b.length>=4){cand=b[b.length-2];how='底部空间入口';}
+    }
+    if(!cand){
+      var rl=dedupSort(rail.slice(),'y');
+      if(rl.length>=6&&rl[5].y>innerHeight*0.30&&rl[5].y<innerHeight*0.75){cand=rl[5];how='左侧栏空间入口';}
+    }
+    if(!cand){
+      if(now-st.entryAt<4000&&st.entryClicks>0)
+        return JSON.stringify({state:'waiting',step:'等待空间面板出现…',loggedIn:true,url:url});
+      return JSON.stringify({state:'waiting',step:'等待空间入口出现…',loggedIn:true,url:url});
+    }
+    st.entryClicks++;st.entryAt=now;realClick(cand.el);
+    return JSON.stringify({state:'clicked-entry',step:'点击'+how+'（第'+st.entryClicks+'次）',loggedIn:true,url:url});
+  }catch(err){return JSON.stringify({state:'waiting',step:'探测异常，等待页面…',loggedIn:false,url:location.href});}
+})()
+`;
 function stopAuto(){if(autoTimer){clearInterval(autoTimer);autoTimer=null;}}
-function startAuto(force){
+function startAuto(force,reload){
   if(autoTimer&&!force)return;
-  stopAuto();autoDeadline=Date.now()+60000;maskLines=[];maskLog.textContent='';
-  tip.innerHTML='正在自动进入画布…';setMask(true,'正在自动打开空间「Muse无限画布」，不用自己找。','开始自动进入（60秒内未进将露出手动操作）');
-  try{wv.executeJavaScript('window.__mc=null;true');}catch(e){}
+  stopAuto();autoDone=false;homeFallbackTried=false;
+  autoStartedAt=Date.now();autoDeadline=autoStartedAt+50000;maskLines=[];maskLog.textContent='';
+  retry.classList.add('hidden');
+  setMask(true,'开始自动进入原空间…');
+  try{wv.executeJavaScript('window.__mc2=null;true');}catch(e){}
+  if(reload)wv.loadURL('https://muse.ai/s/libtvshi-wu-xian-hua-bu');
   const tick=async()=>{
     if(autoDone){stopAuto();return;}
-    if(Date.now()>autoDeadline){stopAuto();setMask(false);
-      tip.innerHTML='自动进入超时：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse无限画布」</b>；或点上方「自动进画布」重试。';
-      return;}
+    if(Date.now()>autoDeadline){showStuck();return;}
     let res={state:'waiting',step:''};
     try{const raw=await wv.executeJavaScript(PROBE);res=(typeof raw==='string')?JSON.parse(raw):raw;}
     catch(e){res={state:'waiting',step:'页面未就绪，等待加载…'};}
-    const left=Math.max(0,Math.round((autoDeadline-Date.now())/1000));
-    if(res.state==='in-canvas'){autoDone=true;stopAuto();setMask(false);
-      tip.innerHTML='已进入<b>原画布空间</b>：跟空间里一模一样，原节点、真生成。';}
-    else if(res.state==='login'){setMask(false);tip.innerHTML='请先<b>登录你的 Muse 账号</b>（只登录一次，保持登录），登录成功后自动进入画布，不用自己找。';}
-    else if(res.state==='stuck'){stopAuto();setMask(false);tip.innerHTML='自动进入已停下（不乱点）：请手动点左侧栏<b>四宫格空间入口</b>，再点空间 <b>「Muse无限画布」</b>；或点上方「自动进画布」重试。';}
-    else{setMask(true,'正在自动打开空间「Muse无限画布」，不用自己找。（剩余'+left+'秒）',res.step);}
+    const elapsed=Date.now()-autoStartedAt;
+    if(res.state==='in-canvas'){autoDone=true;stopAuto();setMask(false);retry.classList.add('hidden');}
+    else if(res.state==='login'){autoDeadline=Date.now()+50000;setMask(false);}
+    else if(res.state==='stuck'){showStuck();}
+    else if(!homeFallbackTried&&elapsed>18000&&res.state==='waiting'){
+      homeFallbackTried=true;autoStartedAt=Date.now();autoDeadline=autoStartedAt+50000;
+      try{wv.executeJavaScript('window.__mc2=null;true');}catch(e){}
+      setMask(true,'深链没直达，改走主页空间入口…');
+      wv.loadURL('https://muse.ai');
+    }
+    else setMask(true,res.step);
   };
   tick();autoTimer=setInterval(tick,1400);
 }
-wv.addEventListener('did-navigate',()=>{if(!autoDone&&!autoTimer)startAuto();});
-wv.addEventListener('did-navigate-in-page',()=>{if(!autoDone&&!autoTimer)startAuto();});
-wv.addEventListener('dom-ready',()=>{if(!autoDone)startAuto(true);});
+wv.addEventListener('dom-ready',()=>{if(!autoDone&&!autoTimer)startAuto(true,false);});
 </script></body></html>

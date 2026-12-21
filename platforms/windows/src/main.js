@@ -19,9 +19,9 @@ function createWindow() {
   });
   const menu = Menu.buildFromTemplate([
     { label: '画布', submenu: [
-      { label: '自动进画布', click: () => win.webContents.executeJavaScript("document.getElementById('btnAuto').click()") },
+      { label: '自动进画布', click: () => win.webContents.executeJavaScript("window.__retryEnter&&window.__retryEnter()") },
       { type: 'separator' },
-      { label: '刷新', accelerator: 'CmdOrCtrl+R', click: () => win.webContents.executeJavaScript("document.getElementById('wv').reload()") },
+      { label: '刷新', accelerator: 'CmdOrCtrl+R', click: () => win.webContents.executeJavaScript("window.__retryEnter&&window.__retryEnter()") },
       { label: '后退', accelerator: 'Alt+Left', click: () => win.webContents.executeJavaScript("var w=document.getElementById('wv');if(w.canGoBack())w.goBack()") },
       { label: '前进', accelerator: 'Alt+Right', click: () => win.webContents.executeJavaScript("var w=document.getElementById('wv');if(w.canGoForward())w.goForward()") },
       { type: 'separator' },

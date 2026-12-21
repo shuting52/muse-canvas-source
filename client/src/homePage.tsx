@@ -2246,7 +2246,7 @@ export function HomePage({
               <div>
                 <h2 className="text-lg font-extrabold">三端下载</h2>
                 <p className="mt-1 text-[13px] leading-relaxed text-[#7a6a55]">
-                  三端统一：安卓与 Windows 打开默认登录 Muse 直进原空间，与当前空间画布一模一样；安卓原生仅作备用。安装包在 GitHub Releases。
+                  三端统一：安卓与 Windows 打开即全屏原空间，无壳子无 Tab，就是当前空间界面。安装包在 GitHub Releases。
                 </p>
               </div>
               <button
@@ -2260,34 +2260,34 @@ export function HomePage({
             </div>
             <div className="mt-4 space-y-2.5">
               <a
-                href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.4/muse-canvas.apk"
+                href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk"
                 target="_blank"
                 rel="noreferrer"
-                aria-label="下载安卓 v0.5.4 安装包（GitHub Releases）"
+                aria-label="下载安卓 v0.5.5 安装包（GitHub Releases）"
                 className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#e86a17] text-white">
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.5.4</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">默认登录 Muse 直进原空间 · 与空间一模一样</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.5.5</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">全屏直进原空间 · 无壳子，就是原空间界面</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
               <a
-                href="https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.4/MuseCanvasWindows.exe"
+                href="https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe"
                 target="_blank"
                 rel="noreferrer"
-                aria-label="下载 Windows v0.8.4 安装包（GitHub Releases）"
+                aria-label="下载 Windows v0.8.5 安装包（GitHub Releases）"
                 className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#2b2118] text-white">
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.8.4</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">默认登录 Muse 直进原空间 · 与空间一模一样</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.8.5</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">全屏直进原空间 · 无壳子，就是原空间界面</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
@@ -2303,7 +2303,7 @@ export function HomePage({
               </div>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-[#8a7a63]">
-              三端与空间一致，安装包直链指向 GitHub Releases 最新版；安卓原生创作台在 App 底部「备用」。
+              三端与空间一致，安装包直链指向 GitHub Releases 最新版。
             </p>
           </div>
         </div>
