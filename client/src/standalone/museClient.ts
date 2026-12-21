@@ -30,6 +30,9 @@ export const MUSE_ACTION_ENDPOINT = `${MUSE_SPACE_URL}/actions`;
 // "loggedIn: true" from anonymous cookies — start clean.
 const AUTH_CACHE_KEY = "muse-canvas-muse-auth-v2";
 const CHANGE_EVENT = "muse-auth-changed";
+// Web-only fallback: a Bearer token pasted in the plain browser build is kept
+// in localStorage and only ever sent as Authorization to muse.ai.
+const WEB_TOKEN_KEY = "muse-canvas-muse-bearer-token";
 
 export type MuseProfile = {
   name?: string;
@@ -299,6 +302,16 @@ async function bridgeFetch(
   }
 }
 
+function webBearerToken(): string {
+  const storage = safeStorage();
+  if (!storage) return "";
+  try {
+    return (storage.getItem(WEB_TOKEN_KEY) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
 // Plain browser fetch (used only when the page itself is on muse.ai).
 async function webFetch(
   url: string,
@@ -306,10 +319,24 @@ async function webFetch(
 ): Promise<BaseFetchResult> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), init.timeoutMs ?? 30000);
+  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (
+      (host === "muse.ai" || host.endsWith(".muse.ai")) &&
+      !headers.Authorization &&
+      !headers.authorization
+    ) {
+      const token = webBearerToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    /* relative URL */
+  }
   try {
     const res = await fetch(url, {
       method: init.method ?? "GET",
-      headers: init.headers,
+      headers,
       body: init.body,
       credentials: "include",
       signal: ctrl.signal,
@@ -507,6 +534,286 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
   return refreshInFlight;
 }
 
+// ---------- 「粘贴 Cookie / Token 绑定」 ----------
+
+export type MuseCredentialImportResult = {
+  ok: boolean;
+  kind: string;
+  count: number;
+  error?: string;
+};
+
+export type MuseImportResult = MuseCredentialImportResult & {
+  /** Result of the immediate server verification (only present when ok). */
+  status?: MuseAuthStatus;
+};
+
+function parseImportResult(raw: unknown): MuseCredentialImportResult {
+  try {
+    const obj =
+      typeof raw === "string"
+        ? (JSON.parse(raw) as Record<string, unknown>)
+        : (raw as Record<string, unknown>);
+    if (!obj || typeof obj !== "object") {
+      return { ok: false, kind: "invalid", count: 0, error: "原生桥接返回异常" };
+    }
+    return {
+      ok: Boolean(obj.ok),
+      kind: typeof obj.kind === "string" ? obj.kind : "unknown",
+      count: typeof obj.count === "number" ? obj.count : 0,
+      error: typeof obj.error === "string" ? obj.error : undefined,
+    };
+  } catch {
+    return { ok: false, kind: "invalid", count: 0, error: "原生桥接返回异常" };
+  }
+}
+
+function extractProfileFromBody(raw: string): MuseProfile {
+  const out: MuseProfile = {};
+  const parsed = parseJsonSafe(raw);
+  if (!parsed || typeof parsed !== "object") return out;
+  const walk = (obj: unknown, depth: number): void => {
+    if (!obj || typeof obj !== "object" || depth > 4) return;
+    const o = obj as Record<string, unknown>;
+    if (!out.name) {
+      for (const k of ["name", "display_name", "displayName", "full_name", "username"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim() && v.length <= 80) {
+          out.name = v.trim();
+          break;
+        }
+      }
+    }
+    if (!out.email) {
+      for (const k of ["email", "email_address"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.includes("@") && v.length < 120) {
+          out.email = v.trim();
+          break;
+        }
+      }
+    }
+    if (!out.avatarUrl) {
+      for (const k of ["avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.startsWith("http")) {
+          out.avatarUrl = v;
+          break;
+        }
+      }
+    }
+    for (const k of ["user", "profile", "data", "account"]) walk(o[k], depth + 1);
+  };
+  walk(parsed, 0);
+  return out;
+}
+
+// True only when the JSON body describes a real signed-in Muse user (same
+// strict check as Kotlin / Electron): `{user:null}` and errors are false.
+export function hasVerifiedMuseUser(raw: string): boolean {
+  if (!raw) return false;
+  try {
+    const root = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!root || typeof root !== "object") return false;
+    const hasId = (o: Record<string, unknown>): boolean => {
+      for (const k of ["id", "user_id", "userId", "uid", "email", "username", "handle"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim() && v.trim() !== "null") return true;
+        if (typeof v === "number" && v > 0) return true;
+      }
+      if (o.authenticated === true || o.loggedIn === true) return true;
+      for (const k of ["name", "display_name", "displayName"]) {
+        const v = o[k];
+        if (typeof v === "string" && v.trim() && v.trim() !== "null") return true;
+      }
+      return false;
+    };
+    for (const k of ["user", "profile", "account", "data", "me", "viewer", "currentUser"]) {
+      const nested = root[k];
+      if (
+        nested &&
+        typeof nested === "object" &&
+        !Array.isArray(nested) &&
+        hasId(nested as Record<string, unknown>)
+      ) {
+        return true;
+      }
+    }
+    for (const k of ["id", "user_id", "userId", "uid", "email", "username", "handle"]) {
+      const v = root[k];
+      if (typeof v === "string" && v.trim() && v.trim() !== "null") return true;
+      if (typeof v === "number" && v > 0) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly verify the current credentials against Muse's own endpoints —
+ * POST `/s/.../actions` (listCanvases) first, then GET `/api/me` — and update
+ * the cached auth status honestly. Used right after 「粘贴 Cookie / Token 绑定」.
+ */
+export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
+  const prev = getCachedMuseAuth();
+  const bridge = hasNativeMuseBridge();
+  const source: MuseAuthSource = bridge ?? "web";
+  let next: MuseAuthStatus;
+
+  if (isInsideMuseSpace()) {
+    next = {
+      loggedIn: true,
+      spaceAccess: true,
+      spaceChecked: true,
+      profile: prev.profile,
+      source: "muse-space",
+      checkedAt: Date.now(),
+      note: "运行在 Muse 空间内，直接使用当前 Muse 登录态",
+    };
+  } else {
+    const native = bridge ? await readNativeAuth(bridge) : null;
+    const baseProfile = native?.profile ?? prev.profile;
+    const probe = await probeMuseSpace();
+    const parsed = parseJsonSafe(probe.body);
+    const parsedObj =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    if (probe.ok && parsedObj !== null && Object.keys(parsedObj).length > 0) {
+      let profile = baseProfile;
+      if (!profile.name && !profile.email) {
+        const me = await bridgeOrWebFetch(`${MUSE_ORIGIN}/api/me`, {
+          method: "GET",
+          headers: { accept: "application/json" },
+          timeoutMs: 15000,
+        });
+        if (me.status === 200) {
+          const p = extractProfileFromBody(me.body);
+          if (p.name || p.email || p.avatarUrl) profile = p;
+        }
+      }
+      next = {
+        loggedIn: true,
+        spaceAccess: true,
+        spaceChecked: true,
+        profile,
+        source,
+        checkedAt: Date.now(),
+      };
+    } else {
+      const me = await bridgeOrWebFetch(`${MUSE_ORIGIN}/api/me`, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        timeoutMs: 15000,
+      });
+      if (me.status === 200 && hasVerifiedMuseUser(me.body)) {
+        const p = extractProfileFromBody(me.body);
+        next = {
+          loggedIn: true,
+          spaceAccess: false,
+          spaceChecked: true,
+          profile: p.name || p.email || p.avatarUrl ? p : baseProfile,
+          source,
+          checkedAt: Date.now(),
+          note: "已登录 Muse.ai，但当前账号无法访问空间「Muse无限画布」",
+        };
+      } else if (probe.status === 401 || me.status === 401) {
+        next = {
+          loggedIn: false,
+          spaceAccess: false,
+          spaceChecked: true,
+          profile: {},
+          source,
+          checkedAt: Date.now(),
+          note: "Muse.ai 凭证无效或已过期（HTTP 401）",
+        };
+      } else if (probe.status > 0 || me.status > 0) {
+        const code = probe.status > 0 ? probe.status : me.status;
+        next = {
+          loggedIn: false,
+          spaceAccess: false,
+          spaceChecked: true,
+          profile: {},
+          source,
+          checkedAt: Date.now(),
+          note: `Muse 服务器未认可当前凭证（HTTP ${code}），请确认粘贴的是 muse.ai 的登录 Cookie / Token`,
+        };
+      } else {
+        next = {
+          loggedIn: false,
+          spaceAccess: false,
+          spaceChecked: false,
+          profile: {},
+          source,
+          checkedAt: Date.now(),
+          note: `连不上 muse.ai：${probe.error ?? me.error ?? "网络异常"}`,
+        };
+      }
+    }
+  }
+
+  writeCache(next);
+  if (bridge) persistNativeAuth(bridge, next);
+  lastEmittedKey = "";
+  emit(next);
+  return next;
+}
+
+/**
+ * 「粘贴 Cookie / Token 绑定」: sends the pasted raw text to the native
+ * bridge (Android / Windows Electron) which auto-detects Cookie-Editor JSON /
+ * Cookie header / Bearer token, applies it, then immediately verifies it
+ * against Muse's /actions + /api/me endpoints. On the plain web build only a
+ * Bearer token can be stored (cookies of another origin are not writable).
+ */
+export async function importMuseCredentials(raw: string): Promise<MuseImportResult> {
+  const text = (raw ?? "").trim();
+  if (!text) {
+    return { ok: false, kind: "empty", count: 0, error: "请先粘贴 Cookie、Cookie-Editor JSON 或 Bearer Token" };
+  }
+  const bridge = hasNativeMuseBridge();
+  if (bridge) {
+    try {
+      const fn =
+        bridge === "android"
+          ? window.MuseAndroid?.importMuseCredentials
+          : window.MuseDesktop?.importMuseCredentials;
+      if (typeof fn === "function") {
+        const rawRes = await fn(text);
+        const res = parseImportResult(rawRes);
+        if (!res.ok) return res;
+        const status = await verifyAndRefreshMuseAuth();
+        return { ...res, status };
+      }
+    } catch (e) {
+      return { ok: false, kind: "error", count: 0, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  // Plain web build: cookies cannot be written for muse.ai from another
+  // origin — only a Bearer token can be stored and tried (CORS permitting).
+  let token = "";
+  if (/^bearer\s+/i.test(text)) token = text.replace(/^bearer\s+/i, "").trim();
+  else if (!/[;=\n]/.test(text) && !text.startsWith("[") && !text.startsWith("{")) token = text.trim();
+  if (!token) {
+    return {
+      ok: false,
+      kind: "unsupported",
+      count: 0,
+      error: "网页版浏览器无法直接写入 muse.ai Cookie，请在安卓 / Windows App 内粘贴，或改用 Bearer Token / 自定义后端地址",
+    };
+  }
+  try {
+    const storage = safeStorage();
+    if (!storage) return { ok: false, kind: "bearer-token", count: 0, error: "浏览器本地存储不可用，无法保存 Token" };
+    storage.setItem(WEB_TOKEN_KEY, token);
+  } catch {
+    return { ok: false, kind: "bearer-token", count: 0, error: "浏览器本地存储不可用，无法保存 Token" };
+  }
+  const status = await verifyAndRefreshMuseAuth();
+  return { ok: true, kind: "bearer-token", count: 1, status };
+}
+
 export function openMuseLogin(): void {
   const bridge = hasNativeMuseBridge();
   try {
@@ -544,6 +851,11 @@ export function logoutMuse(): void {
   try {
     if (bridge === "android") window.MuseAndroid?.logoutMuse?.();
     else if (bridge === "desktop") window.MuseDesktop?.logoutMuse?.();
+  } catch {
+    /* ignore */
+  }
+  try {
+    safeStorage()?.removeItem(WEB_TOKEN_KEY);
   } catch {
     /* ignore */
   }

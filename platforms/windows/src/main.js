@@ -56,13 +56,15 @@ async function computeMuseAuthStatus() {
   }
   const saved = readMuseAuth();
   const authCookie = looksLikeAuthCookie(cookies);
+  const bearer = String(saved.bearerToken || "").trim();
+  const hasCredential = cookies.length > 0 || bearer.length > 0;
   // STRICT: only the verified flag written by museLoginSuccess() counts.
   // Anonymous visitor cookies must never be reported as a login.
-  const loggedIn = Boolean(saved.loggedIn) && cookies.length > 0;
+  const loggedIn = Boolean(saved.loggedIn) && hasCredential;
   return {
     loggedIn,
-    hasSessionCookies: cookies.length > 0,
-    authCookie: authCookie && loggedIn,
+    hasSessionCookies: hasCredential,
+    authCookie: (authCookie || bearer.length > 0) && loggedIn,
     spaceAccess: Boolean(saved.spaceAccess) && loggedIn,
     profile: saved.profile && typeof saved.profile === "object" ? saved.profile : {},
     updatedAt: saved.updatedAt || 0,
@@ -94,6 +96,10 @@ async function museFetchJson(url, optionsJson) {
     const headers = { ...(opts.headers || {}) };
     if (!headers["Origin"]) headers["Origin"] = "https://muse.ai";
     if (!headers["Referer"]) headers["Referer"] = "https://muse.ai/";
+    const bearer = String(readMuseAuth().bearerToken || "").trim();
+    if (bearer && !headers.Authorization && !headers.authorization) {
+      headers.Authorization = `Bearer ${bearer}`;
+    }
     const ses = session.fromPartition(MUSE_PARTITION);
     const ctrl = new AbortController();
     const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 60000, 5000), 180000);
@@ -221,6 +227,7 @@ async function museLoginSuccess(profile, spaceAccess) {
     if (profile && profile[k]) merged[k] = profile[k];
   }
   writeMuseAuth({
+    ...prev,
     loggedIn: true,
     spaceAccess: Boolean(spaceAccess),
     profile: merged,
@@ -318,10 +325,125 @@ ipcMain.handle("muse-logout", async () => {
   } catch {
     /* best effort */
   }
-  writeMuseAuth({ loggedIn: false, spaceAccess: false, profile: {}, updatedAt: Date.now() });
+  writeMuseAuth({ loggedIn: false, spaceAccess: false, profile: {}, bearerToken: "", updatedAt: Date.now() });
   notifyMuseAuthChanged(await computeMuseAuthStatus());
 });
 ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
+
+// 「粘贴 Cookie / Token 绑定」 — auto-detect Cookie-Editor JSON / raw Cookie
+// header / Bearer token, write into the persisted Electron session, and return
+// { ok, kind, count, error? }. JS verifies against /actions + /api/me after.
+function saveDesktopToken(token) {
+  const prev = readMuseAuth();
+  writeMuseAuth({ ...prev, bearerToken: token });
+  return { ok: true, kind: "bearer-token", count: 1 };
+}
+
+async function importMuseCredentials(raw) {
+  const text = String(raw || "").trim();
+  if (!text) {
+    return { ok: false, kind: "empty", count: 0, error: "请先粘贴 Cookie、Cookie-Editor JSON 或 Bearer Token" };
+  }
+  const ses = session.fromPartition(MUSE_PARTITION);
+  if (text.startsWith("[") || text.startsWith("{")) {
+    let arr = null;
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) arr = parsed;
+      else if (parsed && Array.isArray(parsed.cookies)) arr = parsed.cookies;
+      else if (parsed && typeof parsed === "object" && parsed.name) arr = [parsed];
+    } catch {
+      arr = null;
+    }
+    if (arr) {
+      const pairs = arr
+        .filter((c) => c && typeof c.name === "string" && c.name.trim())
+        .map((c) => ({
+          name: c.name.trim(),
+          value: String(c.value == null ? "" : c.value),
+          domain: typeof c.domain === "string" ? c.domain.trim() : "",
+          path: typeof c.path === "string" && c.path.startsWith("/") ? c.path : "/",
+          httpOnly: Boolean(c.httpOnly),
+        }));
+      if (!pairs.length) {
+        return { ok: false, kind: "cookie-json", count: 0, error: "JSON 里没有找到有效的 Cookie（缺少 name / value）" };
+      }
+      let count = 0;
+      for (const c of pairs) {
+        try {
+          let rawDomain = (c.domain || "muse.ai").replace(/^\./, "").toLowerCase();
+          if (rawDomain !== "muse.ai" && !rawDomain.endsWith(".muse.ai")) rawDomain = "muse.ai";
+          const details = {
+            url: `https://${rawDomain}/`,
+            name: c.name,
+            value: c.value,
+            path: c.path,
+            secure: true,
+            httpOnly: c.httpOnly,
+          };
+          if (c.domain && rawDomain !== "muse.ai" && !c.name.startsWith("__Host-")) {
+            details.domain = `.${rawDomain}`;
+          }
+          await ses.cookies.set(details);
+          count += 1;
+          if (rawDomain !== "muse.ai") {
+            await ses.cookies
+              .set({ url: "https://muse.ai/", name: c.name, value: c.value, path: c.path, secure: true })
+              .catch(() => {});
+          }
+        } catch {
+          /* skip one malformed cookie, keep the rest */
+        }
+      }
+      return count > 0
+        ? { ok: true, kind: "cookie-json", count }
+        : { ok: false, kind: "cookie-json", count: 0, error: "Cookie 写入失败，请检查格式" };
+    }
+    if (text.startsWith("[")) {
+      return { ok: false, kind: "invalid", count: 0, error: "JSON Cookie 解析失败，请确认粘贴的是完整的 Cookie-Editor 导出数组" };
+    }
+  }
+  if (/^bearer\s+/i.test(text)) {
+    const token = text.replace(/^bearer\s+/i, "").trim().replace(/^["']|["']$/g, "");
+    if (!token) return { ok: false, kind: "bearer-token", count: 0, error: "Bearer 后面没有 Token" };
+    return saveDesktopToken(token);
+  }
+  const isCookieHeader = /^cookie:/i.test(text);
+  const headerText = isCookieHeader ? text.slice(7) : text;
+  if (isCookieHeader || text.includes(";") || text.includes("=")) {
+    const pairs = headerText
+      .split(";")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const i = item.indexOf("=");
+        if (i <= 0) return null;
+        return { name: item.slice(0, i).trim(), value: item.slice(i + 1).trim() };
+      })
+      .filter((p) => p && p.name);
+    if (pairs.length) {
+      let count = 0;
+      for (const p of pairs) {
+        try {
+          await ses.cookies.set({ url: "https://muse.ai/", name: p.name, value: p.value, path: "/", secure: true });
+          count += 1;
+        } catch {
+          /* skip */
+        }
+      }
+      return count > 0
+        ? { ok: true, kind: "cookie-header", count }
+        : { ok: false, kind: "cookie-header", count: 0, error: "Cookie 写入失败，请检查格式" };
+    }
+  }
+  const rawToken = text.replace(/^["']|["']$/g, "").trim();
+  if (rawToken && !/[\s=;]/.test(rawToken)) return saveDesktopToken(rawToken);
+  return { ok: false, kind: "invalid", count: 0, error: "无法识别格式：请粘贴 Cookie-Editor JSON、Cookie 字符串或 Bearer Token" };
+}
+
+ipcMain.handle("muse-import-credentials", async (_event, raw) =>
+  JSON.stringify(await importMuseCredentials(raw)),
+);
 
 function resolveWebEntry() {
   const candidates = [

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("MuseDesktop", {
   getMuseAuthStatus: () => ipcRenderer.invoke("muse-auth-status"),
   setMuseAuthStatus: (json) => ipcRenderer.send("muse-set-auth-status", json),
   openMuseLogin: () => ipcRenderer.send("muse-open-login"),
+  importMuseCredentials: (raw) => ipcRenderer.invoke("muse-import-credentials", raw),
   logoutMuse: () => ipcRenderer.invoke("muse-logout"),
   museFetch: (url, optionsJson) => ipcRenderer.invoke("muse-fetch", url, optionsJson),
   onAuthChanged: (cb) => {

@@ -25,6 +25,7 @@ import {
   openMuseLogin,
 } from "./standalone/museClient";
 import { useMuseAuth } from "./useMuseAuth";
+import { MuseCredentialImport } from "./MuseCredentialImport";
 
 export function BackendSettings({ onClose }: { onClose: () => void }) {
   const [base, setBase] = useState(() => getStoredApiBase());
@@ -177,6 +178,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                 <span className="text-[11px] text-[var(--dim)]">{muse.note}</span>
               )}
             </div>
+            <MuseCredentialImport className="mt-2.5" />
           </section>
 
           {localMode && (

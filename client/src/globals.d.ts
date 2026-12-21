@@ -15,6 +15,12 @@ interface MuseNativeBridge {
   setMuseAuthStatus?: (json: string) => void;
   /** Open the in-app Muse.ai login sheet (WebView / Electron window). */
   openMuseLogin?: () => void;
+  /**
+   * 「粘贴 Cookie / Token 绑定」: import a Cookie-Editor JSON array, a raw
+   * Cookie header or a Bearer token into the native session.
+   * returns JSON: { ok, kind, count, error? } (sync on Android, Promise on Electron)
+   */
+  importMuseCredentials?: (raw: string) => string | Promise<string>;
   /** Clear Muse.ai session cookies + saved profile. */
   logoutMuse?: () => void | Promise<void>;
   /**

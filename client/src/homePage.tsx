@@ -40,6 +40,7 @@ import { api, type ApiResponse } from "./api";
 import { BackendSettings } from "./backendSettings";
 import { useDeviceTier } from "./adaptive";
 import { useMuseAuth } from "./useMuseAuth";
+import { MuseCredentialImport } from "./MuseCredentialImport";
 import { BrandMark } from "./brand";
 import { X_FEATURED_PROMPTS, type XFeaturedPrompt } from "./xPrompts";
 import {
@@ -842,7 +843,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.2");
+  const [versionName, setVersionName] = useState("0.8.3");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const bumpView = useCallback((key: string) => {
@@ -941,7 +942,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.2");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.3");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2796,6 +2797,7 @@ export function HomePage({
             安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
           </p>
         )}
+        <MuseCredentialImport className="mt-2.5" />
       </section>
 
       {/* Settings list */}
@@ -3498,7 +3500,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.2</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.8.3</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

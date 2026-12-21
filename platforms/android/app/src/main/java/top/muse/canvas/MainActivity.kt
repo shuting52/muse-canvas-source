@@ -261,6 +261,17 @@ class MainActivity : Activity() {
                 }
             }
 
+            /**
+             * 「粘贴 Cookie / Token 绑定」: auto-detects a Cookie-Editor JSON
+             * array / raw Cookie header / Bearer token, writes it into the
+             * WebView CookieManager or SharedPreferences, and returns
+             * JSON { ok, kind, count, error? }. The caller must STILL verify
+             * via the space /actions + /api/me probe before marking loggedIn.
+             */
+            @android.webkit.JavascriptInterface
+            fun importMuseCredentials(raw: String): String =
+                MuseCredentials.importCredentials(this@MainActivity, raw).toJson()
+
             @android.webkit.JavascriptInterface
             fun logoutMuse() {
                 try {
@@ -283,6 +294,7 @@ class MainActivity : Activity() {
                     .remove(PREF_MUSE_SPACE_ACCESS)
                     .remove(PREF_MUSE_PROFILE)
                     .remove(PREF_MUSE_CHECKED_AT)
+                    .remove(MuseCredentials.PREF_MUSE_BEARER_TOKEN)
                     .apply()
                 runOnUiThread {
                     webView.evaluateJavascript("window.__museAuthChanged && window.__museAuthChanged()", null)
@@ -325,6 +337,17 @@ class MainActivity : Activity() {
                     if (headers == null || !headers.has("Referer")) conn.setRequestProperty("Referer", "https://muse.ai/")
                     CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
                         conn.setRequestProperty("Cookie", it)
+                    }
+                    // A pasted Bearer token (「粘贴凭证」) is attached in addition
+                    // to the CookieManager cookies unless the caller already
+                    // supplied an Authorization header.
+                    val bearerToken = try {
+                        getSharedPreferences(PREFS, MODE_PRIVATE)
+                            .getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")
+                            ?.trim().orEmpty()
+                    } catch (_: Exception) { "" }
+                    if (bearerToken.isNotEmpty() && (headers == null || !headers.has("Authorization"))) {
+                        conn.setRequestProperty("Authorization", "Bearer $bearerToken")
                     }
                     val bodyValue = if (parsed.isNull("body")) null else parsed.optString("body", "")
                     if (method != "GET" && method != "HEAD" && bodyValue != null) {
@@ -412,20 +435,24 @@ class MainActivity : Activity() {
         return try {
             val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
             val cookie = try { CookieManager.getInstance().getCookie("https://muse.ai") ?: "" } catch (_: Exception) { "" }
+            val bearer = try {
+                prefs.getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")?.trim().orEmpty()
+            } catch (_: Exception) { "" }
+            val hasCredential = cookie.isNotEmpty() || bearer.isNotEmpty()
             val names = cookie.split(";").map { it.trim().substringBefore("=") }.filter { it.isNotEmpty() }
-            val authCookieHint = names.any { looksLikeAuthCookieName(it) }
+            val authCookieHint = names.any { looksLikeAuthCookieName(it) } || bearer.isNotEmpty()
             val savedLoggedIn = prefs.getBoolean(PREF_MUSE_LOGGED_IN, false)
             val savedSpace = prefs.getBoolean(PREF_MUSE_SPACE_ACCESS, false)
             val profile = try { JSONObject(prefs.getString(PREF_MUSE_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
-            // STRICT: PREF_MUSE_LOGGED_IN is only written by MuseAuthActivity
-            // after a verified Muse identity (HTTP 2xx space action or a real
-            // user object from /api/me). Anonymous visitor cookies must NEVER
-            // count as "logged in" — the old cookie-name heuristic caused the
-            // false "已登录 Muse.ai · 暂无空间权限" state before anyone signed in.
-            val loggedIn = savedLoggedIn && cookie.isNotEmpty()
+            // STRICT: PREF_MUSE_LOGGED_IN is only written after a verified
+            // Muse identity (HTTP 2xx space action or a real user object from
+            // /api/me). Anonymous visitor cookies must NEVER count as "logged
+            // in" — the old cookie-name heuristic caused the false "已登录
+            // Muse.ai · 暂无空间权限" state before anyone signed in.
+            val loggedIn = savedLoggedIn && hasCredential
             JSONObject()
                 .put("loggedIn", loggedIn)
-                .put("hasSessionCookies", cookie.isNotEmpty())
+                .put("hasSessionCookies", hasCredential)
                 .put("authCookie", authCookieHint && loggedIn)
                 .put("spaceAccess", savedSpace && loggedIn)
                 .put("profile", profile)

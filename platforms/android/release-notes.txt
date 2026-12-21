@@ -1,12 +1,8 @@
-v0.8.2 修复 Muse.ai 验证码 / 更新检测 + Liquid Glass Menu 与极光背景
+v0.8.3 屏蔽 WebView 请求头 + 一键粘贴 Cookie / Token 绑定
 
-- 修复 Muse.ai 安全码 / OTP「我们无法完成该请求，请重试」：登录页 WebView 的 User-Agent 去掉 Android WebView 的 "; wv" 标记，按标准 Chrome Mobile 展示；补全 Cookie（含第三方 Cookie）、DOM Storage、Database、弹窗与混合内容兼容设置
-- 登录页不再后台定时轮询 /api/me 与 /actions：只在验证码结束并落到非登录页面（/、/s/…、/dashboard）时自动检测，或由用户点顶栏「我已登录」手动确认
-- 登录页顶栏新增「我已登录」「刷新」「系统浏览器登录」工具栏，作为干净的备用登录方式
-- 修复应用内更新检测「旧版本拉取后还是定位旧版本」：移除已停在 v0.5.5 的旧仓库 muse-canvas-android 回退，只检查 muse-canvas-source 与自定义 update_url；请求 version.json 增加时间戳防缓存（?t=…）、useCaches=false 与 Cache-Control: no-cache
-- 发布 v0.8.2 GitHub Release（含 muse-canvas.apk 与 version.json），releases/latest/download/version.json 现在会返回最新版本
-- 新增 Liquid Glass Menu（GlassMenu / GlassMenuTrigger / GlassMenuPopup / GlassMenuItem / GlassMenuHeading / GlassMenuSeparator / GlassMenuActions）：磨砂半透明弹层、发光镜面边框、从触发按钮弹性缩放展开、图标 + 副标题 + 当前项胶囊 + 危险操作样式，支持方向键与 Esc
-- 首页右上角「···」、画布左下角「+」、画布右下角「···」全部切换为 Liquid Glass Menu
-- 背景由纯黑 #0b0c10 升级为明亮深蓝极光背景（#0d1424 基底 + 青色 #0891b2/25、靛蓝 #4f46e5/25、紫色 #9333ea/20 柔和径向渐变 + 清晰点阵），首页与画布统一，让 Liquid Glass 的模糊、镜面高光与半透明胶囊真正可见
-- Liquid Glass Tab Bar 对齐 moerat.dev/liquid-glass/tab-bar：支持 --lg-tab-width / --lg-tab-icon-size / --lg-tab-selected-color，滑动半透明镜片胶囊 + 更亮的镜面边框
-- 版本号 0.8.2（versionCode 15）
+- 修复 Muse.ai 屏蔽安卓 WebView 登录：接入 AndroidX WebKit（androidx.webkit:webkit:1.12.1），登录 WebView 调用 WebSettingsCompat.setRequestedWithHeaderOriginAllowList(emptySet())，不再向 muse.ai 发送 `X-Requested-With: top.muse.canvas`；保持标准 Chrome Mobile UA（去掉 ; wv / Version/4.0）、第三方 Cookie，登录/验证码页不轮询
+- 登录页工具栏新增「清除缓存重试」（清除 WebView 缓存、Cookie、Web Storage 后重新加载 https://muse.ai/）与「粘贴凭证」（原生 AlertDialog，多行输入框 +「从剪贴板粘贴」+「验证并绑定」，不用离开登录页）
+- 新增可靠的「粘贴 Cookie / Token 绑定」直接导入：自动识别 Cookie-Editor JSON 数组（含 {"cookies":[…]} 与单个 Cookie 对象）、原始 Cookie 请求头（Cookie: a=1; b=2 或 a=1; b=2）与 Bearer / 原始 Token；Cookie 写入共享 CookieManager 并 flush，Token 保存到 PREF_MUSE_BEARER_TOKEN，museFetch 时自动附加 Authorization: Bearer 头（与 Cookie 并存），退出登录时一并清除
+- 首页「我的」Muse 账号卡与「后端设置」在「登录 Muse.ai」按钮下方新增可折叠的「粘贴 Cookie / Token 绑定」面板（粘贴 / 从剪贴板粘贴 / 验证并绑定）；Windows 桌面版（Electron 主进程 + preload）同步支持
+- 严格诚实验证：导入后立即 probe POST /s/libtvshi-wu-xian-hua-bu/actions 与 GET /api/me（verifyAndRefreshMuseAuth），只有服务器返回 2xx JSON 或真实用户对象才标记 loggedIn / spaceAccess；验证失败明确提示 HTTP 状态与原因，绝不靠 Cookie 名字猜测登录态
+- 版本号 0.8.3（versionCode 16）

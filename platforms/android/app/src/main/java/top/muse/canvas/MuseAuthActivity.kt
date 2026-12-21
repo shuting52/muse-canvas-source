@@ -8,18 +8,26 @@
 // do we inject a JS probe (document.cookie, localStorage hints, GET /api/me
 // and a real POST to the space actions endpoint) and do one native
 // CookieManager check. No timers or background polling run while the user is
-// on login / OTP pages; the toolbar 「我已登录」「刷新」「系统浏览器登录」
-// buttons provide manual fallbacks. Once authenticated (HTTP 2xx from the
-// space actions endpoint or a verified /api/me user), the profile is saved and
+// on login / OTP pages; the toolbar 「我已登录」「粘贴凭证」「清除缓存重试」
+// 「刷新」「系统浏览器登录」 buttons provide manual fallbacks. AndroidX WebKit's
+// REQUESTED_WITH_HEADER_ALLOW_LIST (empty set) suppresses `X-Requested-With`
+// so Muse.ai no longer sees an embedded-WebView request header. 「粘贴凭证」
+// accepts a Cookie-Editor JSON export / raw Cookie header / Bearer token and
+// verifies it against Muse before closing. Once authenticated (HTTP 2xx from
+// the space actions endpoint or a verified /api/me user), the profile is saved and
 // the sheet closes itself so the main WebView can continue with
 // `window.MuseAndroid` museFetch routing (cookies included, zero CORS).
 package top.muse.canvas
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.ViewGroup
@@ -28,12 +36,17 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewFeature
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
@@ -127,9 +140,17 @@ class MuseAuthActivity : Activity() {
                 }
             }
         actions.addView(chip("我已登录", "#7FF0FF") { manualCheck() })
+        actions.addView(chip("粘贴凭证", "#FDE68A") { showPasteCredentialsDialog() })
+        actions.addView(chip("清除缓存重试", "#A7F3D0") { clearCacheAndRetry() })
         actions.addView(chip("刷新", "#DCE7FA") { reloadCurrent() })
         actions.addView(chip("系统浏览器登录", "#C4B5FD") { openInSystemBrowser() })
-        column.addView(actions, LinearLayout.LayoutParams(
+        // Five chips do not fit on narrow phones: keep them on one swipeable row.
+        val actionScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.parseColor("#131B2E"))
+            addView(actions)
+        }
+        column.addView(actionScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         root = FrameLayout(this).apply {
@@ -251,6 +272,16 @@ class MuseAuthActivity : Activity() {
                 .replace(" wv", "")
                 .replace("Version/4.0 ", "")
         }
+        // Muse.ai rejects Android WebViews that send `X-Requested-With:
+        // top.muse.canvas`. With AndroidX WebKit we can pass an empty origin
+        // allow-list so WebView stops sending that header to any site.
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                WebSettingsCompat.setRequestedWithHeaderOriginAllowList(view.settings, emptySet())
+            }
+        } catch (_: Exception) {
+            // Older WebView without the allow-list feature: keep going.
+        }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(view, true)
         try {
@@ -297,6 +328,130 @@ class MuseAuthActivity : Activity() {
         } catch (_: Exception) {
             Toast.makeText(this, "刷新失败，请重试", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun clearCacheAndRetry() {
+        if (finished.get()) return
+        try {
+            val cm = CookieManager.getInstance()
+            val cookie = cm.getCookie("https://muse.ai") ?: ""
+            cookie.split(";").forEach { piece ->
+                val name = piece.trim().substringBefore("=").trim()
+                if (name.isNotEmpty()) {
+                    cm.setCookie("https://muse.ai", "$name=; Max-Age=0; Path=/")
+                    cm.setCookie("https://muse.ai", "$name=; Max-Age=0; Path=/; Domain=.muse.ai")
+                    cm.setCookie("https://www.muse.ai", "$name=; Max-Age=0; Path=/")
+                }
+            }
+            cm.removeAllCookies(null)
+            cm.flush()
+        } catch (_: Exception) {
+            // cookie cleanup is best-effort
+        }
+        try {
+            WebStorage.getInstance().deleteAllData()
+        } catch (_: Exception) {
+            // storage cleanup is best-effort
+        }
+        try {
+            val w = currentWebView()
+            w.clearCache(true)
+            w.clearHistory()
+            w.loadUrl(MUSE_ORIGIN)
+        } catch (_: Exception) {
+            Toast.makeText(this, "清除缓存失败，请重试", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(this, "已清除 WebView 缓存与 Cookie，正在重新加载 Muse.ai…", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun readClipboardText(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val clip = cm?.primaryClip ?: return null
+            if (clip.itemCount <= 0) return null
+            clip.getItemAt(0).coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // Native「粘贴凭证」dialog: lets the user paste a Cookie-Editor JSON export,
+    // a raw Cookie header or a Bearer token without leaving the login sheet.
+    // Credentials are applied via MuseCredentials and immediately verified
+    // against Muse's /actions + /api/me — nothing is marked logged in blindly.
+    private fun showPasteCredentialsDialog() {
+        if (finished.get()) return
+        val density = resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val input = EditText(this).apply {
+            hint = "粘贴 Cookie-Editor 导出的 JSON 数组、Cookie 字符串（a=1; b=2）或 Bearer Token"
+            textSize = 13f
+            setTextColor(Color.parseColor("#EEF4FF"))
+            setHintTextColor(Color.parseColor("#7A89A6"))
+            setBackgroundColor(Color.parseColor("#0D1424"))
+            setPadding(pad, pad, pad, pad)
+            minLines = 5
+            maxLines = 10
+            gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setSingleLine(false)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val tips = TextView(this).apply {
+            text = "在系统浏览器登录 muse.ai 后：Cookie-Editor 导出 JSON（推荐），或开发者工具复制 Cookie 请求头 / Authorization Bearer。写入后会立即用 Muse 服务器验证，验证通过才会显示已登录。"
+            textSize = 12f
+            setTextColor(Color.parseColor("#9FB0CC"))
+            setLineSpacing(0f, 1.2f)
+        }
+        box.addView(tips)
+        box.addView(input, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("粘贴 Cookie / Token 绑定")
+            .setView(box)
+            .setPositiveButton("验证并绑定", null)
+            .setNeutralButton("从剪贴板粘贴", null)
+            .setNegativeButton("取消", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val clip = readClipboardText()
+                if (clip.isNullOrBlank()) {
+                    Toast.makeText(this, "剪贴板里没有文本", Toast.LENGTH_SHORT).show()
+                } else {
+                    input.setText(clip)
+                    input.setSelection(clip.length)
+                }
+            }
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val raw = input.text?.toString().orEmpty()
+                if (raw.isBlank()) {
+                    Toast.makeText(this, "请先粘贴凭证", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val res = MuseCredentials.importCredentials(this, raw)
+                if (!res.ok) {
+                    Toast.makeText(this, res.error ?: "无法识别凭证格式", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                input.setText("")
+                dialog.dismiss()
+                Toast.makeText(
+                    this,
+                    if (res.kind == "bearer-token") "已保存 Token，正在验证…"
+                    else "已写入 ${res.count} 条 Cookie，正在验证…",
+                    Toast.LENGTH_SHORT,
+                ).show()
+                checkCookiesAndSpace(manual = true)
+            }
+        }
+        dialog.show()
     }
 
     private fun openInSystemBrowser() {
@@ -413,7 +568,7 @@ class MuseAuthActivity : Activity() {
         }
     }
 
-    private fun probeMe(cookie: String): Pair<Int, String> {
+    private fun probeMe(cookie: String, bearer: String = ""): Pair<Int, String> {
         return try {
             val conn = URL("https://muse.ai/api/me").openConnection() as HttpURLConnection
             conn.requestMethod = "GET"
@@ -423,7 +578,8 @@ class MuseAuthActivity : Activity() {
             conn.setRequestProperty("Accept", "application/json")
             conn.setRequestProperty("Origin", "https://muse.ai")
             conn.setRequestProperty("Referer", MUSE_ORIGIN)
-            conn.setRequestProperty("Cookie", cookie)
+            if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
+            if (bearer.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $bearer")
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
@@ -445,12 +601,17 @@ class MuseAuthActivity : Activity() {
                 val cookie = try {
                     CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
                 } catch (_: Exception) { "" }
-                if (cookie.isEmpty()) {
+                val bearer = try {
+                    getSharedPreferences(MuseCredentials.PREFS, MODE_PRIVATE)
+                        .getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")
+                        ?.trim().orEmpty()
+                } catch (_: Exception) { "" }
+                if (cookie.isEmpty() && bearer.isEmpty()) {
                     if (manual) runOnUiThread {
                         if (!finished.get()) {
                             Toast.makeText(
                                 this@MuseAuthActivity,
-                                "还没有检测到 Muse.ai 登录，请先在页面里完成登录",
+                                "还没有检测到 Muse.ai 登录，请先在页面里完成登录，或点「粘贴凭证」",
                                 Toast.LENGTH_SHORT,
                             ).show()
                         }
@@ -469,7 +630,8 @@ class MuseAuthActivity : Activity() {
                     conn.setRequestProperty("Accept", "application/json")
                     conn.setRequestProperty("Origin", "https://muse.ai")
                     conn.setRequestProperty("Referer", "$MUSE_ORIGIN/")
-                    conn.setRequestProperty("Cookie", cookie)
+                    if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
+                    if (bearer.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $bearer")
                     val payload = """{"action":"listCanvases","args":{}}""".toByteArray(Charsets.UTF_8)
                     conn.doOutput = true
                     conn.setFixedLengthStreamingMode(payload.size)
@@ -487,7 +649,7 @@ class MuseAuthActivity : Activity() {
                     // Space actions didn't succeed. Only a verified /api/me
                     // user counts as "logged in but no space access" — an
                     // anonymous 403 stays NOT logged in.
-                    val me = probeMe(cookie)
+                    val me = probeMe(cookie, bearer)
                     meBody = me.second
                     verifiedUser = me.first == 200 && hasVerifiedMuseUser(meBody)
                 }
@@ -500,8 +662,8 @@ class MuseAuthActivity : Activity() {
                     } else if (manual) {
                         Toast.makeText(
                             this@MuseAuthActivity,
-                            "还没有检测到已完成的登录，请先在页面里完成验证码后重试",
-                            Toast.LENGTH_SHORT,
+                            "验证未通过：Muse 服务器没有认可当前登录态（请检查凭证是否过期，或先在页面里完成验证码）",
+                            Toast.LENGTH_LONG,
                         ).show()
                     }
                 }
