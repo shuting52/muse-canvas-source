@@ -1342,7 +1342,7 @@ export function HomePage({
     >
       <div className="mx-auto w-full max-w-[1240px] px-4 pb-16 pt-safe-offset-4 sm:px-6">
         {/* 顶栏：待发布 / 新建画布保留在手边 */}
-        <header className="flex items-center gap-2">
+        <header className="flex flex-wrap items-center gap-2">
           <span className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full bg-white/80 py-1.5 pl-2 pr-3.5 text-sm font-semibold shadow-sm ring-1 ring-black/[0.04]">
             <span className="grid h-7 w-7 place-items-center rounded-full bg-[#e86a17] text-white">
               <IconSparkles size={15} />
@@ -1358,11 +1358,20 @@ export function HomePage({
               : ""}
           </span>
           <span className="flex-1 sm:hidden" />
+          <a
+            href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.2/muse-canvas.apk"
+            target="_blank"
+            rel="noreferrer"
+            aria-label="下载安卓 v0.5.2 App（原生创作台直接进，也可登录 Muse 打开原画布）"
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-[#e86a17] px-2.5 py-2 text-xs font-bold text-white shadow-sm transition hover:brightness-110 active:scale-[0.98] sm:px-4 sm:text-sm"
+          >
+            安卓 v0.5.2
+          </a>
           <button
             type="button"
             aria-label="打开 API Key 设置中心"
             onClick={() => setApiKeysOpen(true)}
-            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-3 py-2 text-[13px] font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
           >
             API Key
           </button>

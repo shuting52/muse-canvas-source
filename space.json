@@ -1,7 +1,7 @@
 {
   "description": "An infinite canvas for AI video creation with connected text, image, video, audio and script nodes for building storyboard workflows.",
   "entry": "client/dist/index.html",
-  "name": "Muse画布大王",
+  "name": "Muse无限画布",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "libtvshi-wu-xian-hua-bu"
