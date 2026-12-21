@@ -89,6 +89,37 @@ try {
   /* no index.html output: nothing to clean */
 }
 
+// Bun emits imported-image URLs inside the JS bundle as `./<name>-<hash>.jpg`
+// while the files themselves are written under `assets/` (naming.asset).
+// Relative to index.html, `./aerial-xxxx.jpg` resolved to
+// `file:///android_asset/web/aerial-xxxx.jpg` (and `/aerial-xxxx.jpg` on
+// the web) — 404, so every skill/plaza preview showed a broken image.
+// Rewrite those references to the real `./assets/<file>` path so the
+// bundle works from `file://` (Android / Windows) and any web base path.
+const assetBases = result.outputs
+  .map((output) => path.relative(outdir, output.path).replace(/\\/g, "/"))
+  .filter((rel) => rel.startsWith("assets/"))
+  .map((rel) => path.posix.basename(rel));
+let rewrittenRefs = 0;
+for (const output of result.outputs) {
+  const rel = path.relative(outdir, output.path).replace(/\\/g, "/");
+  if (!rel.endsWith(".js") && !rel.endsWith(".css")) continue;
+  let text = await readFile(output.path, "utf8");
+  let changed = false;
+  for (const base of assetBases) {
+    const needle = `./${base}`;
+    const fixed = `./assets/${base}`;
+    if (!text.includes(needle)) continue;
+    rewrittenRefs += text.split(needle).length - 1;
+    text = text.split(needle).join(fixed);
+    changed = true;
+  }
+  if (changed) await writeFile(output.path, text, "utf8");
+}
+if (rewrittenRefs > 0) {
+  console.log(`Fixed ${rewrittenRefs} bundled asset URL(s) → ./assets/...`);
+}
+
 const files = result.outputs
   .map((output) => path.relative(outdir, output.path))
   .sort();

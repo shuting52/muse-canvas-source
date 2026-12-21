@@ -358,7 +358,7 @@ export function TimelineDock({
     <section
       aria-label="时间轴"
       style={{ height: open ? expandedHeight : SLIM_BAR_HEIGHT }}
-      className={`glass-strong absolute bottom-safe-offset-3 left-[64px] right-2 z-20 flex flex-col overflow-hidden rounded-[18px] sm:right-3 ${
+      className={`glass-strong absolute bottom-safe-offset-3 left-[64px] right-2 z-20 flex flex-col overflow-hidden rounded-[18px] max-sm:left-2 max-sm:right-2 sm:right-3 ${
         dragging ? "" : "transition-[height] duration-200 ease-out"
       }`}
     >

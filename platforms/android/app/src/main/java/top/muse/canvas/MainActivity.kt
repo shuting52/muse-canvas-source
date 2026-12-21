@@ -40,12 +40,17 @@ import org.json.JSONObject
 class MainActivity : Activity() {
 
     companion object {
-        private const val UPDATE_URL =
+        // Fallback mirrors for the in-app update manifest. The primary URL is
+        // BuildConfig.UPDATE_URL (muse-canvas-source releases/latest).
+        private const val LEGACY_UPDATE_URL =
             "https://github.com/shuting52/muse-canvas-android/releases/latest/download/version.json"
+        private const val SOURCE_UPDATE_URL =
+            "https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json"
         private const val REQ_FILE = 2003
         private const val ASSET_ENTRY = "file:///android_asset/web/index.html"
         private const val PREFS = "muse-canvas"
         private const val PREF_STANDALONE_URL = "standalone_url"
+        private const val PREF_UPDATE_URL = "update_url"
     }
 
     private val cBg = Color.parseColor("#05070D")
@@ -196,6 +201,21 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             catch (_: Exception) { toast("打不开下载链接") }
         }
+        // JS bridge: `window.MuseAndroid.checkUpdate()` lets the page trigger
+        // a manual in-app update check (also used by the home page button).
+        webView.addJavascriptInterface(object {
+            @android.webkit.JavascriptInterface
+            fun checkUpdate() {
+                runOnUiThread { checkUpdate(manual = true) }
+            }
+
+            @android.webkit.JavascriptInterface
+            fun getVersionName(): String = BuildConfig.VERSION_NAME
+
+            @android.webkit.JavascriptInterface
+            fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+        }, "MuseAndroid")
+
         root.addView(webView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
@@ -242,11 +262,36 @@ class MainActivity : Activity() {
     @Volatile private var downloadCancelled = false
     private var pendingInstall: File? = null
 
-    private fun currentVersionCode(): Long =
-        packageManager.getPackageInfo(packageName, 0).longVersionCode
+    private fun currentVersionCode(): Long = BuildConfig.VERSION_CODE.toLong()
 
-    private fun currentVersionName(): String =
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    private fun currentVersionName(): String = BuildConfig.VERSION_NAME
+
+    private fun updateUrls(): List<String> {
+        val custom = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getString(PREF_UPDATE_URL, null)?.trim().orEmpty()
+        val urls = mutableListOf<String>()
+        if (custom.startsWith("http://") || custom.startsWith("https://")) urls.add(custom)
+        urls.add(BuildConfig.UPDATE_URL)
+        urls.add(SOURCE_UPDATE_URL)
+        urls.add(LEGACY_UPDATE_URL)
+        return urls.distinct()
+    }
+
+    private fun fetchUpdateManifest(url: String): JSONObject {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = true
+        conn.connectTimeout = 15000
+        conn.readTimeout = 15000
+        conn.setRequestProperty("Accept", "application/json")
+        conn.setRequestProperty("User-Agent", "MuseCanvas/${BuildConfig.VERSION_NAME}")
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
+            ?: ""
+        conn.disconnect()
+        if (code !in 200..299) throw Exception("更新服务器返回 $code")
+        return JSONObject(text)
+    }
 
     private fun checkUpdate(manual: Boolean) {
         if (checkingUpdate || downloading) return
@@ -255,28 +300,20 @@ class MainActivity : Activity() {
         thread {
             var json: JSONObject? = null
             var err: String? = null
-            try {
-                val conn = URL(UPDATE_URL).openConnection() as HttpURLConnection
-                conn.instanceFollowRedirects = true
-                conn.connectTimeout = 15000
-                conn.readTimeout = 15000
-                conn.setRequestProperty("Accept", "application/json")
-                val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                    ?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
-                    ?: ""
-                conn.disconnect()
-                if (code in 200..299) json = JSONObject(text)
-                else err = "更新服务器返回 $code"
-            } catch (e: Exception) {
-                err = "检查更新失败：${e.message ?: e.javaClass.simpleName}"
+            for (url in updateUrls()) {
+                try {
+                    json = fetchUpdateManifest(url)
+                    break
+                } catch (e: Exception) {
+                    err = e.message ?: e.javaClass.simpleName
+                }
             }
             runOnUiThread {
                 checkingUpdate = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 val j = json
                 when {
-                    j == null -> if (manual) toast(err ?: "检查更新失败")
+                    j == null -> if (manual) toast("检查更新失败：${err ?: "网络异常"}")
                     j.optLong("versionCode") > currentVersionCode() -> showUpdateDialog(j)
                     else -> if (manual) toast("已是最新版本 v${currentVersionName()}")
                 }
@@ -286,7 +323,8 @@ class MainActivity : Activity() {
 
     private fun showUpdateDialog(j: JSONObject) {
         val name = j.optString("versionName", "?")
-        val changelog = j.optString("changelog", "").trim()
+        // Accept both `releaseNotes` (new manifest key) and `changelog` (v0.4–v0.6).
+        val changelog = j.optString("releaseNotes", "").ifBlank { j.optString("changelog", "") }.trim()
         val sizeMb = j.optLong("size") / 1024.0 / 1024.0
         val msg = buildString {
             append("当前 v${currentVersionName()} → 新版 v$name")

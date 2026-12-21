@@ -4301,7 +4301,7 @@ function GeneratorPanel({
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
+      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] max-sm:bottom-safe-offset-16 max-sm:left-2 max-sm:right-2 md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
       <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
@@ -5191,6 +5191,11 @@ export function CanvasWorkspace({
   const [imageModalId, setImageModalId] = useState<string | null>(null);
   const [startCardsOpen, setStartCardsOpen] = useState(false);
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  // LibTV-style clean mobile canvas chrome (phone tier < 640px): a
+  // bottom-left + sheet for node/quick creation and a bottom-right
+  // undo/redo/··· capsule whose ··· sheet holds zoom/fit/desks/tools.
+  const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   // Downstream/upstream add menu (node right-side + / port drag).
   const [downstreamMenu, setDownstreamMenu] = useState<{
     nodeId: string;
@@ -11755,6 +11760,7 @@ export function CanvasWorkspace({
   // top bar compacts further on narrow phones so every entry
   // stays visible without overflowing the row.
   const tier = tierForWidth(size.w);
+  const isMobileUi = tier === "phone";
   const compactTop = size.w > 0 && size.w < 400;
   const selectedEdge = edges.find((e) => e.id === selectedEdgeId) ?? null;
   const selectedEdgeMid = (() => {
@@ -12317,6 +12323,7 @@ export function CanvasWorkspace({
     <div
       className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"
       data-device-tier={tier}
+      data-mobile-ui={isMobileUi ? "true" : undefined}
       data-viewport-k={k.toFixed(3)}
     >
       <main ref={wrapRef} className="absolute inset-0">
@@ -12763,7 +12770,7 @@ export function CanvasWorkspace({
             })()}
           </div>
 
-          {(nodes.length === 0 || startCardsOpen) && (
+          {!isMobileUi && (nodes.length === 0 || startCardsOpen) && (
             <div className={`absolute inset-0 z-20 grid place-items-center overflow-y-auto py-20 pl-[68px] pr-3 sm:px-4 sm:py-16 ${nodes.length > 0 ? "bg-black/45 backdrop-blur-[2px]" : ""}`}
               onClick={(e) => {
                 // Backdrop tap closes the start cards (only when the
@@ -12908,9 +12915,9 @@ export function CanvasWorkspace({
         </div>
 
 
-        {/* ---- left rail ---- */}
+        {/* ---- left rail (desktop/tablet only; mobile uses the + sheet) ---- */}
         <nav aria-label="画布工具栏"
-          className="glass no-scrollbar absolute left-2 top-1/2 z-30 flex max-h-[calc(100dvh-10rem)] -translate-y-1/2 flex-col gap-0.5 overflow-y-auto rounded-[22px] p-1.5 sm:left-3 sm:max-h-[94dvh]">
+          className={`glass no-scrollbar absolute left-2 top-1/2 z-30 max-h-[calc(100dvh-10rem)] -translate-y-1/2 flex-col gap-0.5 overflow-y-auto rounded-[22px] p-1.5 sm:left-3 sm:max-h-[94dvh] ${isMobileUi ? "hidden" : "flex"}`}>
           {railBtn("添加文本节点", <IconText size={18} />, () => addNode("text"))}
           {railBtn("添加图片节点", <IconImage size={18} />, () => addNode("image"))}
           {railBtn("添加视频节点", <IconVideo size={18} />, () => addNode("video"))}
@@ -12940,7 +12947,7 @@ export function CanvasWorkspace({
         {/* ---- rail flyout panel ---- */}
         {railPanel && (
           <aside aria-label={railPanel === "library" ? "节点库面板" : railPanel === "assets" ? "资产库面板" : `${railPanel} 面板`}
-            className={`glass-strong glass-pop absolute left-[62px] top-1/2 z-30 max-h-[82dvh] -translate-y-1/2 overflow-y-auto rounded-[28px] p-2 sm:left-[70px] ${
+            className={`glass-strong glass-pop absolute left-[62px] top-1/2 z-40 max-h-[82dvh] -translate-y-1/2 overflow-y-auto rounded-[28px] p-2 max-sm:inset-x-2 max-sm:bottom-safe-offset-3 max-sm:left-2 max-sm:top-auto max-sm:max-h-[62dvh] max-sm:w-auto max-sm:max-w-none max-sm:translate-y-0 sm:left-[70px] ${
               railPanel === "library" || railPanel === "assets"
                 ? "w-[min(348px,calc(100vw-76px))]"
                 : "w-60 max-w-[calc(100vw-76px)]"
@@ -13428,7 +13435,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {selectedIds.length > 1 && !dragActive && (
-          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-safe-offset-20 max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -13495,7 +13502,7 @@ export function CanvasWorkspace({
         )}
 
         {/* ---- bottom-right: minimap + zoom ---- */}
-        <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-30 max-md:bottom-safe-offset-46" : "bottom-safe-offset-16 max-md:bottom-safe-offset-32"} ${selectedNode ? "hidden sm:flex" : "flex"}`}>
+        <div className={`absolute right-3 z-20 flex-col items-end gap-2 max-md:right-2 ${timelineOpen ? "bottom-safe-offset-30 max-md:bottom-safe-offset-46" : "bottom-safe-offset-16 max-md:bottom-safe-offset-32"} ${isMobileUi ? "hidden" : selectedNode ? "hidden sm:flex" : "flex"}`}>
           <div className="hidden sm:block">
           <Minimap
             nodes={nodes}
@@ -13548,6 +13555,437 @@ export function CanvasWorkspace({
             </button>
           </div>
         </div>
+
+        {/* ---- mobile canvas UI (LibTV-style clean layout, phone tier <640px) ---- */}
+        {isMobileUi && !agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && (
+          <>
+            {/* Top bar: close/back · project title dropdown · compact Menu/List/Agent pill */}
+            <div className="pointer-events-none absolute inset-x-3 top-safe-offset-3 z-30 flex items-center gap-2">
+              <button
+                type="button"
+                aria-label="返回主页"
+                title="保存当前画布并返回主页"
+                onClick={() => {
+                  setMobilePlusOpen(false);
+                  setMobileMoreOpen(false);
+                  setProjectMenu(false);
+                  void handleBackHome();
+                }}
+                className="glass pointer-events-auto grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--text)] active:scale-95"
+              >
+                <IconX size={20} />
+              </button>
+              <button
+                type="button"
+                aria-label="项目菜单"
+                aria-expanded={projectMenu}
+                onClick={() => {
+                  setProjectMenu((cur) => !cur);
+                  setMobilePlusOpen(false);
+                  setMobileMoreOpen(false);
+                  setRailPanel(null);
+                  setMoreMenuOpen(false);
+                  setQuickToolsOpen(false);
+                }}
+                className="glass pointer-events-auto flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-full px-4 py-2 text-left active:scale-[0.99]"
+              >
+                <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{title}</span>
+                <span className="shrink-0 text-[var(--dim)]">
+                  {projectMenu ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
+                </span>
+              </button>
+              <div className="glass pointer-events-auto flex min-h-11 shrink-0 items-center rounded-full p-1">
+                <button
+                  type="button"
+                  aria-label="节点列表"
+                  title="节点列表"
+                  onClick={() => {
+                    setMobilePlusOpen(false);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    setRailPanel((cur) => (cur === "library" ? null : "library"));
+                  }}
+                  className="grid h-9 w-9 place-items-center rounded-full text-[var(--text)] active:bg-white/10"
+                >
+                  <IconListManage size={18} />
+                </button>
+                <span className="mx-0.5 h-5 w-px bg-white/12" />
+                <button
+                  type="button"
+                  aria-label="打开 Agent 创作面板"
+                  title="和 Agent 一起创作"
+                  onClick={() => {
+                    setMobilePlusOpen(false);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    openAgent({ focus: true });
+                  }}
+                  className="relative grid h-9 w-9 place-items-center rounded-full text-cyan-200 active:bg-white/10"
+                >
+                  <IconBot size={18} />
+                  {agentActive && (
+                    <span className="status-blink absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-cyan-300" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Project title dropdown (mobile bottom-sheet style) */}
+            {projectMenu && (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭项目菜单"
+                  onClick={() => setProjectMenu(false)}
+                  className="fixed inset-0 z-30 cursor-default bg-transparent"
+                />
+                <div
+                  className="glass-strong glass-pop fixed inset-x-2 top-safe-offset-16 z-40 max-h-[72dvh] overflow-y-auto rounded-[28px] p-2"
+                  role="menu"
+                  aria-label="项目菜单"
+                >
+                  <label className="block px-2.5 pb-1 pt-1.5">
+                    <span className="mb-1 block text-[11px] text-[var(--dim)]">项目名</span>
+                    <input
+                      aria-label="项目名"
+                      value={title}
+                      {...FIELDS.saveCanvas.title}
+                      onChange={(e) => {
+                        markDirty();
+                        setTitle(e.target.value);
+                      }}
+                      className="w-full rounded-xl border border-white/10 bg-black/40 px-3 py-2 text-sm outline-none focus:border-cyan-300/40"
+                    />
+                  </label>
+                  <div className="relative px-2.5 pb-1 pt-1">
+                    <span className="pointer-events-none absolute left-5 top-1/2 -translate-y-1/2 text-[var(--dim)]">
+                      <IconSearch size={14} />
+                    </span>
+                    <input
+                      aria-label="搜索节点"
+                      value={searchQuery}
+                      placeholder="搜索节点，定位高亮…"
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      className="w-full rounded-full border border-white/10 bg-black/40 py-2 pl-8 pr-3 text-sm outline-none placeholder:text-[var(--dim)] focus:border-cyan-300/40"
+                    />
+                  </div>
+                  {searchQuery.trim() &&
+                    (searchResults.length === 0 ? (
+                      <p className="px-4 py-2 text-sm text-[var(--dim)]">没有匹配的节点</p>
+                    ) : (
+                      searchResults.map((node) => (
+                        <button
+                          key={node.id}
+                          type="button"
+                          aria-label={`定位节点：${node.title}`}
+                          onClick={() => {
+                            locateNode(node);
+                            setProjectMenu(false);
+                          }}
+                          className="flex min-h-12 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-[15px] hover:bg-white/5"
+                        >
+                          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: TYPE_META[node.type].color }} />
+                          <span className="min-w-0 flex-1 truncate">{node.title}</span>
+                          <span className="text-xs text-[var(--dim)]">{TYPE_META[node.type].label}</span>
+                        </button>
+                      ))
+                    ))}
+                  <div className="my-1.5 h-px bg-white/5" />
+                  <MenuItem icon={<IconArrowLeft size={15} />} label="返回主页" hint="保存并回主页"
+                    onClick={() => { setProjectMenu(false); void handleBackHome(); }} />
+                  <MenuItem icon={<IconFit size={15} />} label="适应全部节点" hint="看全貌"
+                    onClick={() => { fitAll(nodes); setProjectMenu(false); }} />
+                  <MenuItem icon={<IconExpand size={15} />} label="自动适配当前屏幕" hint={`${TIER_LABEL[tier]}尺寸`}
+                    onClick={() => { frameAdaptive(nodes); setProjectMenu(false); showToast(`已按${TIER_LABEL[tier]}尺寸适配画布`); }} />
+                  <MenuItem icon={<IconLayout size={15} />} label="一键整理画布" hint="自动编组+锁定"
+                    onClick={() => { autoLayout(); setProjectMenu(false); }} />
+                  <MenuItem icon={<IconPlus size={15} />} label="添加节点与快捷工具" hint="从素材/模板开始"
+                    onClick={() => { setProjectMenu(false); setMobilePlusOpen(true); }} />
+                  <MenuItem icon={<IconBot size={15} />} label="打开 Agent 创作面板" hint="技能/自动生成"
+                    onClick={() => { setProjectMenu(false); openAgent({ focus: true }); }} />
+                  <MenuItem icon={<IconClapper size={15} />} label="打开短剧工作室" hint="大纲/三视图/分镜图/拼集"
+                    onClick={() => { setProjectMenu(false); openStudio(); }} />
+                  <MenuItem icon={<IconDownload size={15} />} label="导出 JSON"
+                    onClick={() => { exportJson(); setProjectMenu(false); }} />
+                  <MenuItem icon={<IconUpload size={15} />} label="导入 JSON"
+                    onClick={() => { setProjectMenu(false); fileInputRef.current?.click(); }} />
+                  <MenuItem icon={<IconEraser size={15} />} label="清空画布" danger
+                    onClick={() => { setConfirmClear(true); setProjectMenu(false); }} />
+                  <div className="my-1.5 h-px bg-white/5" />
+                  <button type="button" aria-label="保存状态"
+                    onClick={() => { if (saveState === "error") void doSave(); }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs text-[var(--dim)] hover:bg-white/5">
+                    <span className="h-2 w-2 rounded-full" style={{ background: saveDot }} />
+                    {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Empty-canvas hint: unobstructed, never blocks gestures */}
+            {nodes.length === 0 && !mobilePlusOpen && !mobileMoreOpen && !projectMenu && (
+              <div className="pointer-events-none absolute inset-x-6 top-1/2 z-10 -translate-y-1/2 text-center">
+                <p className="text-[15px] font-medium text-[#c9c9d1]">画布是空的</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
+                  点左下角 + 添加节点或选模板 · 双击空白也能创建
+                </p>
+              </div>
+            )}
+
+            {/* Bottom-left + : node creation & quick tools bottom sheet */}
+            {!timelineOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="添加节点和快捷工具"
+                  title="添加节点 / 快捷工具"
+                  aria-expanded={mobilePlusOpen}
+                  onClick={() => {
+                    setMobilePlusOpen((cur) => !cur);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    setRailPanel(null);
+                  }}
+                  className="glass-circle absolute bottom-safe-offset-3 left-3 z-30 grid h-12 w-12 place-items-center rounded-full text-white"
+                >
+                  {mobilePlusOpen ? <IconX size={22} /> : <IconPlus size={24} />}
+                </button>
+
+                {/* Bottom-right capsule: undo · redo · ··· */}
+                <div className="glass absolute bottom-safe-offset-3 right-3 z-30 flex items-center gap-0.5 rounded-full p-1">
+                  <button
+                    type="button"
+                    aria-label="撤销"
+                    title="撤销"
+                    disabled={undoCount === 0}
+                    onClick={undo}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
+                  >
+                    <IconUndo size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="重做"
+                    title="重做"
+                    disabled={redoCount === 0}
+                    onClick={redo}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10 disabled:opacity-30"
+                  >
+                    <IconRedo size={18} />
+                  </button>
+                  <span className="mx-0.5 h-5 w-px bg-white/12" />
+                  <button
+                    type="button"
+                    aria-label="更多画布功能"
+                    aria-expanded={mobileMoreOpen}
+                    title="缩放/适应 · 导演台/剪辑台 · 待发布 · 更多工具"
+                    onClick={() => {
+                      setMobileMoreOpen((cur) => !cur);
+                      setMobilePlusOpen(false);
+                      setProjectMenu(false);
+                      setRailPanel(null);
+                    }}
+                    className="grid h-10 w-10 place-items-center rounded-full transition active:bg-white/10"
+                  >
+                    <IconMore size={20} />
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* ··· sheet: zoom/fit, director/editor desk, publish, more tools */}
+            {mobileMoreOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭更多画布功能"
+                  onClick={() => setMobileMoreOpen(false)}
+                  className="fixed inset-0 z-40 cursor-default bg-black/45"
+                />
+                <div
+                  role="dialog"
+                  aria-label="更多画布功能"
+                  className="glass-strong sheet-up fixed inset-x-2 bottom-safe-offset-3 z-50 max-h-[76dvh] overflow-y-auto rounded-[28px] p-3"
+                >
+                  <div className="flex items-center gap-2 px-2 pb-2">
+                    <p className="flex-1 text-sm font-semibold">画布与工具</p>
+                    <button type="button" aria-label="关闭更多画布功能" onClick={() => setMobileMoreOpen(false)}
+                      className="grid h-9 w-9 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
+                      <IconX size={16} />
+                    </button>
+                  </div>
+
+                  {/* zoom / fit row */}
+                  <div className="flex items-center justify-around rounded-2xl bg-white/5 p-1.5">
+                    <button type="button" aria-label="缩小画布" onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / 1.25)}
+                      className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 active:scale-95">
+                      <IconMinus size={18} />
+                    </button>
+                    <button type="button" aria-label="重置缩放为 100%" onClick={() => zoomAt(size.w / 2, size.h / 2, 1 / k)}
+                      className="min-h-11 rounded-full px-4 font-mono text-sm text-[var(--dim)] hover:bg-white/10">
+                      {Math.round(k * 100)}%
+                    </button>
+                    <button type="button" aria-label="放大画布" onClick={() => zoomAt(size.w / 2, size.h / 2, 1.25)}
+                      className="grid h-11 w-11 place-items-center rounded-full hover:bg-white/10 active:scale-95">
+                      <IconPlus size={18} />
+                    </button>
+                    <span className="h-6 w-px bg-white/10" />
+                    <button type="button" aria-label="适应全部节点" onClick={() => { fitAll(nodes); setMobileMoreOpen(false); }}
+                      className="flex h-11 items-center gap-1.5 rounded-full px-3 text-xs font-medium hover:bg-white/10 active:scale-95">
+                      <IconFit size={16} /> 适应全部
+                    </button>
+                    <button type="button" aria-label="一键整理画布" onClick={() => { autoLayout(); setMobileMoreOpen(false); }}
+                      className="flex h-11 items-center gap-1.5 rounded-full px-3 text-xs font-medium hover:bg-white/10 active:scale-95">
+                      <IconLayout size={16} /> 整理
+                    </button>
+                  </div>
+
+                  {/* director / editor desk switch */}
+                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">模式</p>
+                  <div className="grid grid-cols-2 gap-1 rounded-2xl bg-white/5 p-1" role="group" aria-label="导演台剪辑台切换">
+                    {([
+                      { value: "director", label: "导演台", icon: <IconClapper size={15} /> },
+                      { value: "editor", label: "剪辑台", icon: <IconCompose size={15} /> },
+                    ] as Array<{ value: DeskMode; label: string; icon: ReactNode }>).map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        aria-label={`切换到${item.label}`}
+                        aria-pressed={deskMode === item.value}
+                        onClick={() => { switchDeskMode(item.value); setMobileMoreOpen(false); }}
+                        className={`flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[13px] transition ${
+                          deskMode === item.value
+                            ? item.value === "editor"
+                              ? "bg-cyan-300 font-semibold text-[#04121d]"
+                              : "bg-rose-300 font-semibold text-[#2b0a12]"
+                            : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+                        }`}
+                      >
+                        {item.icon}
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* pending publish */}
+                  <button
+                    type="button"
+                    aria-label={`打开待发布中心（${publishQueue.filter((it) => it.status !== "published").length} 条待发）`}
+                    onClick={() => { setMobileMoreOpen(false); setPublishOpen(true); }}
+                    className="mt-2 flex min-h-12 w-full items-center gap-2.5 rounded-2xl bg-rose-400/15 px-3 py-2 text-left text-sm font-medium text-rose-100 hover:bg-rose-400/25"
+                  >
+                    <span className="text-rose-300"><IconFilm size={17} /></span>
+                    <span className="flex-1">待发布</span>
+                    <span className="rounded-full bg-rose-400 px-2 py-0.5 text-[11px] font-bold leading-none text-black">
+                      {publishQueue.filter((it) => it.status !== "published").length}
+                    </span>
+                  </button>
+
+                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">更多工具</p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([
+                      { label: "资产库", icon: <IconAsset size={17} />, action: () => setRailPanel("assets") },
+                      { label: "节点库", icon: <IconListManage size={17} />, action: () => setRailPanel("library") },
+                      { label: "生成历史", icon: <IconHistory size={17} />, action: () => setRailPanel("history") },
+                      { label: "Skill 中心", icon: <IconWand size={17} />, action: () => setSkillCenterOpen(true) },
+                      { label: "灵感库", icon: <IconBulb size={17} />, action: () => setInspirationOpen(true) },
+                      { label: "工具箱", icon: <IconBolt size={17} />, action: () => setPowerToolsKind((cur) => cur ?? "commerce") },
+                      { label: "艺术字助手", icon: <IconText size={17} />, action: () => setArtTextOpen(true) },
+                      { label: "API Key", icon: <IconSliders size={17} />, action: () => setApiKeysOpen(true) },
+                      { label: "额度", icon: <IconGauge size={17} />, action: () => { setUsageOpen(true); void fetchUsage(); } },
+                    ] as Array<{ label: string; icon: ReactNode; action: () => void }>).map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        aria-label={`打开${item.label}`}
+                        onClick={() => { setMobileMoreOpen(false); item.action(); }}
+                        className="flex min-h-14 flex-col items-center justify-center gap-1 rounded-2xl bg-white/5 px-1 py-2 text-[12px] text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+                      >
+                        <span className="text-cyan-300">{item.icon}</span>
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* + sheet: node creation + quick tools (Text/Image/Video/Audio/Script/Templates/大师…) */}
+            {mobilePlusOpen && (
+              <>
+                <button
+                  type="button"
+                  aria-label="关闭添加面板"
+                  onClick={() => setMobilePlusOpen(false)}
+                  className="fixed inset-0 z-40 cursor-default bg-black/45"
+                />
+                <div
+                  role="dialog"
+                  aria-label="添加节点和快捷工具"
+                  className="glass-strong sheet-up fixed inset-x-2 bottom-safe-offset-3 z-50 max-h-[76dvh] overflow-y-auto rounded-[28px] p-3"
+                >
+                  <div className="flex items-center gap-2 px-2 pb-2">
+                    <p className="flex-1 text-sm font-semibold">添加节点</p>
+                    <button type="button" aria-label="关闭添加面板" onClick={() => setMobilePlusOpen(false)}
+                      className="grid h-9 w-9 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-white">
+                      <IconX size={16} />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(["text", "image", "video", "audio", "script", "compose", "config", "sequence"] as NodeType[]).map((type) => {
+                      const meta = TYPE_META[type];
+                      const Icon = meta.icon;
+                      return (
+                        <button
+                          key={type}
+                          type="button"
+                          aria-label={`添加${meta.label}节点`}
+                          onClick={() => { setMobilePlusOpen(false); addNode(type); }}
+                          className="flex min-h-16 flex-col items-center justify-center gap-1.5 rounded-2xl bg-white/5 px-1 py-2 text-[12px] text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+                        >
+                          <span style={{ color: meta.color }}><Icon size={19} /></span>
+                          {meta.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">快捷工具</p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      { label: "从素材开始", desc: "上传本地素材", icon: <IconFolder size={18} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
+                      { label: "从模板开始", desc: "挑模板自由编辑", icon: <IconTemplate size={18} />, color: "#a78bfa", action: () => setTemplatePickerOpen(true) },
+                      { label: "从角色开始", desc: "设计角色形象", icon: <IconCharacter size={18} />, color: "#fb7185", action: startFromCharacter },
+                      { label: "从灵感开始", desc: "流程卡一键套用", icon: <IconBulb size={18} />, color: "#22d3ee", action: () => setInspirationOpen(true) },
+                      { label: "电商大师", desc: "套图9张·主图视频", icon: <IconCart size={18} />, color: "#fcd34d", action: () => setEcommerceMasterOpen(true) },
+                      { label: "短剧大师", desc: "剧本/出海·28风格", icon: <IconClapper size={18} />, color: "#fda4af", action: () => setDramaMasterOpen(true) },
+                      { label: "从短剧开始", desc: "大纲→三视图→成片", icon: <IconFilm size={18} />, color: "#fb7185", action: openStudio },
+                      { label: "计划表建节点", desc: "按计划批量建节点", icon: <IconScript size={18} />, color: "#34d399", action: () => setPlanOpen(true) },
+                      { label: "Skill 中心", desc: "218 技能一键跑", icon: <IconWand size={18} />, color: "#c4b5fd", action: () => setSkillCenterOpen(true) },
+                      { label: "上传文件", desc: "图片/视频/音频", icon: <IconUpload size={18} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
+                    ] as Array<{ label: string; desc: string; icon: ReactNode; color: string; action: () => void }>).map((card) => (
+                      <button
+                        key={card.label}
+                        type="button"
+                        aria-label={card.label}
+                        onClick={() => { setMobilePlusOpen(false); card.action(); }}
+                        className="flex min-h-14 items-center gap-2.5 rounded-2xl bg-white/5 px-2.5 py-2 text-left transition hover:bg-white/10 active:scale-[0.99]"
+                      >
+                        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white/5" style={{ color: card.color }}>
+                          {card.icon}
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-semibold leading-tight">{card.label}</span>
+                          <span className="mt-0.5 block truncate text-[11px] leading-tight text-[var(--dim)]">{card.desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
 
         {/* ---- generator panel (生成配置 node carries its own card controls) ----
             Hidden for the whole node/connect drag and while the
@@ -13653,7 +14091,7 @@ export function CanvasWorkspace({
 
         {/* ---- 剪辑台时间轴 dock: canvas + timeline on one screen,
             always present, foldable; expanded on the editing desk ---- */}
-        {!dragActive && (
+        {!dragActive && (!isMobileUi || timelineOpen) && (
           <TimelineDock
             mode={deskMode}
             open={timelineOpen}
@@ -13871,7 +14309,7 @@ export function CanvasWorkspace({
           </div>
         )}
 
-        <div className="pointer-events-none absolute inset-x-2 top-safe-offset-3 z-30 flex items-start gap-1 sm:inset-x-3 sm:gap-2">
+        <div className={`pointer-events-none absolute inset-x-2 top-safe-offset-3 z-30 items-start gap-1 sm:inset-x-3 sm:gap-2 ${isMobileUi ? "hidden" : "flex"}`}>
         {/* ---- top-left: back home + project name/menu ---- */}
         <div className="pointer-events-none flex min-w-0 flex-1 items-start gap-1 sm:gap-2">
           <button

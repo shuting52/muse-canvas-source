@@ -1,6 +1,6 @@
-# Muse无限画布 · 安卓版 v0.6.0（原项目独立版）
+# Muse无限画布 · 安卓版 v0.7.0（原项目独立版）
 
-**下载 APK**：https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk
+**下载 APK**：https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk
 
 ![安卓预览图](docs/preview-android.jpg)
 
@@ -41,7 +41,7 @@ GitHub Actions「Build Android APK」已加入前面两步：先 `bun install &&
   `SIGNING_KEY_ALIAS` / `SIGNING_KEY_PASSWORD`），工作流构建时解码使用；
   Secret 缺失时构建直接失败，不会产出 debug 签名包。
 - App 启动自动检查
-  `https://github.com/shuting52/muse-canvas-android/releases/latest/download/version.json`，
+  `https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json`（旧 `muse-canvas-android` 地址作为兜底），
   发现新版弹窗显示更新内容，应用内下载（进度条）→ 校验大小与 SHA-256 →
   直接调系统安装器替换安装，不跳浏览器。
 
@@ -56,5 +56,6 @@ GitHub Actions「Build Android APK」已加入前面两步：先 `bun install &&
 
 ## 版本记录
 
+- **v0.7.0（2026-12-22）**：手机画布极简改版（仿 LibTV：顶栏只留关闭/项目名/菜单+Agent，左下 `+` 底部面板，右下撤销/重做/`···` 胶囊）；修复预览图路径 `./assets/...`；应用内更新改读 `muse-canvas-source` Releases 并支持 `window.MuseAndroid.checkUpdate()`；统一签名 v1+v2+v3 支持 Gradle 属性/环境变量 keystore。
 - **v0.6.0（2026-12-22）**：原项目独立版：WebView 直接加载打包的 `client/` 独立构建，删掉 `muse.ai` 套壳与 `PROBE` 自动进入脚本；新增「后端」设置与可选 `standalone_url`。
 - v0.5.5–v0.5.0：旧版套壳 / 原生备用版本（已被 v0.6.0 取代）。

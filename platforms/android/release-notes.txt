@@ -1,6 +1,6 @@
-v0.6.0 原项目独立版：直接运行原画布客户端，去掉套壳与模拟点击。
+v0.7.0 手机画布极简改版 + 预览图修复 + 应用内更新地址切到源码仓库
 
-- 打开即进入打包在 APK 里的原项目完整画布（创作台 / Skill 中心 218 技能 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 设置），不再跳 muse.ai，也不再注入 PROBE 脚本自动点空间入口
-- 后端 / 流量池地址可在首页「后端」里配置（默认 ./actions 兼容 Muse 空间；独立版填自己的 action 网关或流量池地址）
-- WebView 本地离线加载打包资源，支持自定义 standalone_url（可选）
-- 应用内更新、统一签名不变：直接替换安装 v0.5.5，不用卸载
+- 手机画布改版（仿 LibTV 极简布局）：去掉左侧常驻工具栏和中间大卡片；顶栏只留关闭/项目名/菜单+Agent；左下角 + 打开节点与快捷工具底部面板；右下角胶囊只留撤销/重做/···（缩放、适应、导演台/剪辑台、待发布、更多工具都收进去），画布不再被多条工具栏挡住
+- 修复所有预览图（Skill 中心、精选技能、作品广场封面）在 APK 内/静态部署下裂图：打包脚本把 ./xxx.jpg 重写成真实的 ./assets/xxx.jpg
+- 应用内更新：从 shuting52/muse-canvas-source Releases 读取 version.json（旧仓库地址作兜底），支持 releaseNotes/版本号比对、应用内进度条下载、SHA-256 校验、直接调系统安装器；网页可用 window.MuseAndroid.checkUpdate() 手动检查
+- 统一签名 v1+v2+v3：build.gradle.kts 读取 SIGNING_KEYSTORE_PATH / SIGNING_STORE_PASSWORD / SIGNING_KEY_ALIAS / SIGNING_KEY_PASSWORD（Gradle 属性或环境变量），无 keystore 时回退 debug 签名；CI 配好 secrets 后产出可直接覆盖安装的正式签名包

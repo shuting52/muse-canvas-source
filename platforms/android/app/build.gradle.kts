@@ -3,6 +3,23 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Release signing material can come from either Gradle properties
+// (-PSIGNING_KEYSTORE_PATH=... / gradle.properties / ~/.gradle/gradle.properties)
+// or environment variables (GitHub Actions Secrets). SIGNING_STORE_FILE is
+// kept as a legacy alias for SIGNING_KEYSTORE_PATH.
+val signingValue: (String) -> String? = { name ->
+    (project.findProperty(name) as String?)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+}
+
+val releaseStorePath: String? =
+    signingValue("SIGNING_KEYSTORE_PATH") ?: signingValue("SIGNING_STORE_FILE")
+val releaseStorePassword: String? = signingValue("SIGNING_STORE_PASSWORD")
+val releaseKeyAlias: String? = signingValue("SIGNING_KEY_ALIAS")
+val releaseKeyPassword: String? = signingValue("SIGNING_KEY_PASSWORD")
+val hasReleaseKeystore: Boolean =
+    !releaseStorePath.isNullOrEmpty() && !releaseStorePassword.isNullOrEmpty()
+
 android {
     namespace = "top.muse.canvas"
     compileSdk = 34
@@ -11,22 +28,39 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "0.6.0"
+        versionCode = 12
+        versionName = "0.7.0"
+        buildConfigField(
+            "String",
+            "UPDATE_URL",
+            "\"https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json\"",
+        )
     }
 
-    // Unified release signing: fixed keystore supplied via environment
-    // (GitHub Actions Secrets). Same certificate for every release so new
-    // versions install over old ones. v1 + v2 + v3 signing all enabled.
+    buildFeatures {
+        // MainActivity reads BuildConfig.VERSION_CODE / VERSION_NAME and the
+        // default in-app update manifest URL.
+        buildConfig = true
+    }
+
+    // Unified release signing: one fixed keystore so every release installs
+    // over the previous one. v1 + v2 + v3 signing are all enabled. Without
+    // release keystore properties/secrets the release build falls back to
+    // the debug signing config, so `gradle assembleDebug` and local
+    // `gradle assembleRelease` still work; CI with secrets produces the
+    // properly signed v1+v2+v3 APK.
     signingConfigs {
         create("release") {
-            val storePath = System.getenv("SIGNING_STORE_FILE")
-            if (!storePath.isNullOrEmpty()) {
-                storeFile = file(storePath)
-                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "musecanvas"
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-                storeType = "PKCS12"
+            if (hasReleaseKeystore) {
+                storeFile = file(releaseStorePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias ?: "musecanvas"
+                keyPassword = releaseKeyPassword ?: releaseStorePassword
+                storeType = when {
+                    releaseStorePath.endsWith(".jks", ignoreCase = true) -> "JKS"
+                    releaseStorePath.endsWith(".keystore", ignoreCase = true) -> "JKS"
+                    else -> "PKCS12"
+                }
             }
             enableV1Signing = true
             enableV2Signing = true
@@ -40,7 +74,11 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
     compileOptions {

@@ -1448,6 +1448,7 @@ export function HomePage({
             alt={example.coverAlt}
             loading="lazy"
             decoding="async"
+            onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
             className="absolute inset-0 h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
           />
           <span className="absolute inset-0 grid place-items-center">
@@ -1988,7 +1989,8 @@ export function HomePage({
                     alt={item.coverAlt}
                     loading="lazy"
                     decoding="async"
-                    className="h-[104px] w-[88px] shrink-0 rounded-2xl object-cover"
+                    onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
+                    className="h-[104px] w-[88px] shrink-0 rounded-2xl bg-[#efe7d8] object-cover"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <h3 className="truncate text-[15px] font-bold text-[#2b2118]">
@@ -2394,6 +2396,7 @@ export function HomePage({
                   <img
                     src={detail.example.cover}
                     alt={detail.example.coverAlt}
+                    onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
                     className="h-full w-full object-cover"
                   />
                   <button
@@ -2562,7 +2565,7 @@ export function HomePage({
             </div>
             <div className="mt-4 space-y-2.5">
               <a
-                href="https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk"
+                href="https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk"
                 target="_blank"
                 rel="noreferrer"
                 aria-label="下载安卓安装包（GitHub Releases 最新版）"
@@ -2572,10 +2575,20 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.6.0</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.7.0</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
+              {typeof window !== "undefined" && window.MuseAndroid?.checkUpdate && (
+                <button
+                  type="button"
+                  aria-label="检查应用内更新"
+                  onClick={() => window.MuseAndroid?.checkUpdate?.()}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-[#e86a17]/25 bg-orange-50 px-4 py-2.5 text-[13px] font-semibold text-[#b44d08] transition hover:bg-orange-100 active:scale-[0.99]"
+                >
+                  <IconDownload size={16} /> 检查应用内更新
+                </button>
+              )}
               <a
                 href="https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe"
                 target="_blank"

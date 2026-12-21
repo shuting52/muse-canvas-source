@@ -3104,7 +3104,10 @@ export function SkillCenter({
               <img
                 src={skillCover(detailName, detail.kind === "builtin" ? detail.skill.desc : detail.skill.description, detail.kind === "builtin" ? detail.skill.category : "")}
                 alt={`${detailName} 预览图`}
-                className="mb-3 h-44 w-full rounded-3xl object-cover sm:h-56"
+                loading="lazy"
+                decoding="async"
+                onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
+                className="mb-3 aspect-[16/7] h-auto max-h-56 w-full rounded-3xl bg-white/5 object-cover sm:aspect-[16/6]"
               />
               <p className="text-sm leading-relaxed text-[#dbe4f2]">
                 {detail.kind === "builtin" ? detail.skill.desc : detail.skill.description || "（没有说明）"}
@@ -3216,7 +3219,9 @@ export function SkillCenter({
                       src={skillCover(name, desc, row.kind === "builtin" ? row.skill.category : "")}
                       alt={`${name} 预览图`}
                       loading="lazy"
-                      className="mb-2.5 h-28 w-full rounded-2xl object-cover"
+                      decoding="async"
+                      onError={(e) => { e.currentTarget.style.visibility = "hidden"; }}
+                      className="mb-2.5 aspect-[16/9] h-auto w-full rounded-2xl bg-white/5 object-cover"
                     />
                     <div className="flex items-center gap-2">
                       <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">/{name}</h3>
