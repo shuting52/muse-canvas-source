@@ -1,9 +1,10 @@
 {
-  "author": "Muse大王",
+  "author": "Muse无限画布",
   "build": {
     "appId": "top.muse.canvas.windows",
     "files": [
       "src/**/*",
+      "web/**/*",
       "package.json"
     ],
     "portable": {
@@ -23,7 +24,7 @@
       ]
     }
   },
-  "description": "Muse无限画布 Windows 桌面版（登录 Muse 账号自动进原画布空间，真功能真生成）",
+  "description": "Muse无限画布 Windows 桌面版（直接运行原项目 client/ 独立构建，可配置后端/流量池地址）",
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
@@ -32,8 +33,9 @@
   "main": "src/main.js",
   "name": "muse-canvas-windows",
   "scripts": {
+    "build:web": "bun ../../client/build-standalone.mjs --outdir ./web",
     "dist": "electron-builder --win portable --x64",
     "start": "electron ."
   },
-  "version": "0.8.5"
+  "version": "0.9.0"
 }

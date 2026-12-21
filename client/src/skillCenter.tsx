@@ -5,7 +5,7 @@
 // the Agent panel and sends it) / import a custom skill by pasting
 // or uploading .md files / delete custom skills.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 

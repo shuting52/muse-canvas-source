@@ -9,7 +9,7 @@
 // panel.
 
 import { useRef, useState } from "react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import { IconCheck, IconClapper, IconUpload, IconX } from "./icons";

@@ -7,10 +7,11 @@
 // 打开次数，本地存储从 0 开始，不编造作者与播放量。
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import { fileToBase64 } from "@hatch/space-sdk/client";
+import { actionFields } from "./standalone/fields";
+import { fileToBase64 } from "./standalone/client";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { BackendSettings } from "./backendSettings";
 import { useDeviceTier } from "./adaptive";
 import {
 INSPIRATIONS,
@@ -652,6 +653,7 @@ export function HomePage({
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
+  const [backendOpen, setBackendOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -1537,6 +1539,14 @@ export function HomePage({
             className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
           >
             API Key
+          </button>
+          <button
+            type="button"
+            aria-label="打开后端 / 流量池地址设置"
+            onClick={() => setBackendOpen(true)}
+            className="flex min-h-10 shrink-0 items-center gap-2 rounded-full bg-white px-2.5 py-2 text-xs font-semibold text-[#2b2118] shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.98] sm:px-4 sm:text-sm"
+          >
+            后端
           </button>
           <button
             type="button"
@@ -2452,7 +2462,7 @@ export function HomePage({
               <div>
                 <h2 className="text-lg font-extrabold">三端下载</h2>
                 <p className="mt-1 text-[13px] leading-relaxed text-[#7a6a55]">
-                  三端统一：安卓与 Windows 打开即全屏原空间，无壳子无 Tab，就是当前空间界面。安装包在 GitHub Releases。
+                  三端统一：安卓、Windows、网页都直接运行原项目独立构建（不再套壳打开原空间 / 不再模拟点击），后端 / 流量池地址可配置。安装包在 GitHub Releases 最新版。
                 </p>
               </div>
               <button
@@ -2466,34 +2476,34 @@ export function HomePage({
             </div>
             <div className="mt-4 space-y-2.5">
               <a
-                href="https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk"
+                href="https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk"
                 target="_blank"
                 rel="noreferrer"
-                aria-label="下载安卓 v0.5.5 安装包（GitHub Releases）"
+                aria-label="下载安卓安装包（GitHub Releases 最新版）"
                 className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#e86a17] text-white">
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.5.5</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">全屏直进原空间 · 无壳子，就是原空间界面</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.6.0</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">原项目 client/ 独立构建 · 打包在 APK 内</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
               <a
-                href="https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe"
+                href="https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe"
                 target="_blank"
                 rel="noreferrer"
-                aria-label="下载 Windows v0.8.5 安装包（GitHub Releases）"
+                aria-label="下载 Windows 安装包（GitHub Releases 最新版）"
                 className="flex min-h-14 items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-sm ring-1 ring-black/[0.05] transition hover:bg-orange-50 active:scale-[0.99]"
               >
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#2b2118] text-white">
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.8.5</span>
-                  <span className="block text-[13px] leading-snug text-[#7a6a55]">全屏直进原空间 · 无壳子，就是原空间界面</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.9.0</span>
+                  <span className="block text-[13px] leading-snug text-[#7a6a55]">原项目 client/ 独立构建 · Electron 直接加载</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-[#b44d08]">下载</span>
               </a>
@@ -2515,6 +2525,7 @@ export function HomePage({
         </div>
       )}
       {apiKeysOpen && (<Suspense fallback={null}><ApiKeysPanel onClose={() => setApiKeysOpen(false)} /></Suspense>)}
+      {backendOpen && <BackendSettings onClose={() => setBackendOpen(false)} />}
     </div>
   );
 }

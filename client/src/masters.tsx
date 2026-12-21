@@ -36,8 +36,8 @@
 //   分镜图 → 镜头视频 → 配音 → 时间线 + 封面.
 
 import { useRef, useState } from "react";
-import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { bytesToBase64, fileToBase64 } from "./standalone/client";
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 

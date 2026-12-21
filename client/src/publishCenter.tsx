@@ -9,7 +9,7 @@
 // and cannot be selected until they are really wired up.
 
 import { useMemo, useState } from "react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import type { ApiResponse } from "./api";
 import type { api } from "./api";

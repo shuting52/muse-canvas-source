@@ -1,6 +1,6 @@
 # Muse无限画布（公开源码 · 安卓 / Windows / 网页三端）
 
-无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，**2026-12-20 同步空间当前最新源码**：创作台首页（打字机标语「淑婷画布」只要你有想法，我都能帮你搞定）、Skill 中心 **218 个技能**（全带预览图）、电商大师 / 短剧大师、艺术字助手（锁头图批量）、英语启蒙动画（默认 3D 萌宠森林故事）、电商工坊、工具箱、短剧工作室、Agent 全自动、待发布中心。此后画布每次更新同步本仓库。
+无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，**2026-12-20 同步空间当前最新源码**：创作台首页（打字机标语「淑婷画布」只要你有想法，我都能帮你搞定）、Skill 中心 **218 个技能**（全带预览图）、电商大师 / 短剧大师、艺术字助手（锁头图批量）、英语启蒙动画（默认 3D 萌宠森林故事）、电商工坊、工具箱、短剧工作室、Agent 全自动、待发布中心。**2026-12-22 起三端直接运行 `client/` 独立构建（原项目独立架构：不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击，后端/流量池地址可配置）**。此后画布每次更新同步本仓库。
 
 本页预览图均为 **2026-12-20 从运行中的私有画布真实截取**（桌面 1440 宽压缩至 1280，手机图为真实手机视口），存放在 [`docs/preview/`](docs/preview/)，并嵌入下方对应功能章节。
 
@@ -8,15 +8,15 @@
 
 ---
 
-## 三端入口（安卓 / Windows / 网页 · 与原画布空间一模一样）
+## 三端入口（安卓 / Windows / 网页 · 原项目独立架构）
 
-安卓双路并存：打开直进**原生创作台**（本地画布/Skill/Agent，厂商 API Key+卡密生成），另有「登录 Muse 打开原画布」入口，登录后直达原空间；Windows/网页是**登录你自己的 Muse 账号 → 自动进入原画布空间「Muse无限画布」**，原功能、原节点、真生成（用自己账号额度）。
+三端都直接运行原项目 `client/` 的完整界面（同一套 React/TypeScript 源码与 `bun run build:standalone` 构建产物）：**不再套壳打开 `muse.ai/s/libtvshi-wu-xian-hua-bu`，也没有 `PROBE` 自动点击脚本**。Windows/安卓内置独立构建，可在首页「后端」（Windows 还可在菜单「画布 → 后端 / 流量池地址…」）填自己的 action 网关或流量池地址；默认请求 `./actions`，兼容 Muse 空间零配置使用。
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk) | v0.5.5 | 打开即全屏原空间「Muse无限画布」，无顶部按钮无底部 Tab，就是原空间界面（原节点原媒体真生成）。**应用内更新**：启动自动检测、下载进度条、直链替换安装不跳浏览器；统一固定签名 v1+v2+v3，可覆盖安装不用卸载、数据保留。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe) | v0.8.5 | 便携版免安装：打开即全屏原空间「Muse无限画布」，无顶栏按钮，就是原空间界面（v0.8.2 起改名匹配新名，旧版搜旧名进不去）。未签名，SmartScreen 点「更多信息 → 仍要运行」。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
-| 🌐 网页版 | 登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间更新 | 网页版就是原空间本身，功能最全；说明 [`platforms/web/`](platforms/web/) |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk) | v0.6.0 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：创作台、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.0 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 
 三端总览、构建方法（GitHub Actions 一键构建 APK / exe）见 [`platforms/README.md`](platforms/README.md)。
 
@@ -134,17 +134,28 @@
 
 私有画布本体运行在 Muse 空间内。对外售卖/二次开发另有独立的卡密+积分后端（Cloudflare Worker + D1，`https://api.chengshuting.eu.cc`，卡密校验 `https://license.chengshuting.eu.cc`）：`GET /api/pricing` 查定价（图片 90 点/张；视频 720p 120 点/秒、1080p 180 点/秒；音频 5 点/句；文本 2 点/千字，1 点 = 1 分，暂定）；`POST /api/login` `{key, machine}` 卡密登录换 token（铂金 1 个月赠 30000 点、星耀 1 年赠 300000 点）；`GET /api/balance`（Bearer token）查余额流水；`POST /api/generate` 提交生成（扣分、失败自动退款）；`GET /api/task/:id` 轮询任务；`POST /api/admin/topup` 管理员充值。
 
-该后端生成走可插拔 provider：未配置时 `/api/generate` 返回 503「生成接口待接入」，不扣分、不假生成。接入自有生成 API 只需配置 `GENERATION_PROVIDER_BASE_URL` / `GENERATION_PROVIDER_API_KEY`（secret 注入，不进代码/聊天）/ `GENERATION_{IMAGE,VIDEO,AUDIO,TEXT}_MODEL`；协议为 `POST {base}/generate`（Bearer 鉴权）→ `{task_id}` 或 `{status:"done",result}`，`GET {base}/tasks/{id}` 轮询。明确不接 fal.ai。Windows exe 流程：先输卡密校验积分，再登录自己的 Muse 账号，自动进入完整私有画布。
+该后端生成走可插拔 provider：未配置时 `/api/generate` 返回 503「生成接口待接入」，不扣分、不假生成。接入自有生成 API 只需配置 `GENERATION_PROVIDER_BASE_URL` / `GENERATION_PROVIDER_API_KEY`（secret 注入，不进代码/聊天）/ `GENERATION_{IMAGE,VIDEO,AUDIO,TEXT}_MODEL`；协议为 `POST {base}/generate`（Bearer 鉴权）→ `{task_id}` 或 `{status:"done",result}`，`GET {base}/tasks/{id}` 轮询。明确不接 fal.ai。Windows / 安卓 / 网页三端现已直接运行原项目 `client/` 独立构建，后端 / 流量池地址可在首页「后端」（Windows 菜单「后端 / 流量池地址…」）里配置，可指向你的 action 网关或流量池后端。
 
 ## 技术栈与目录
 
-- 前端：React + TypeScript + Tailwind CSS v4，入口 `client/src/main.tsx`，画布主体 `client/src/App.tsx`，首页 `client/src/homePage.tsx`，Agent 面板 `client/src/agentPanel.tsx`，Skill 中心 `client/src/skillCenter.tsx`（技能定义+预览图映射 `skillCovers.ts`，预览图在 `client/src/assets/skills/` 与 `client/src/assets/plaza/`），电商/短剧大师 `client/src/masters.tsx`，艺术字 `client/src/artText.tsx`，工具箱/电商工坊 `client/src/powerTools.tsx`，短剧工作室 `client/src/studioPanel.tsx`，待发布 `client/src/publishCenter.tsx`，语音输入 `client/src/voiceInput.tsx`。
+- 前端：React + TypeScript + Tailwind CSS v4，入口 `client/src/main.tsx`，画布主体 `client/src/App.tsx`，首页 `client/src/homePage.tsx`，Agent 面板 `client/src/agentPanel.tsx`，Skill 中心 `client/src/skillCenter.tsx`（技能定义+预览图映射 `skillCovers.ts`，预览图在 `client/src/assets/skills/` 与 `client/src/assets/plaza/`），电商/短剧大师 `client/src/masters.tsx`，艺术字 `client/src/artText.tsx`，工具箱/电商工坊 `client/src/powerTools.tsx`，短剧工作室 `client/src/studioPanel.tsx`，待发布 `client/src/publishCenter.tsx`，语音输入 `client/src/voiceInput.tsx`，后端/流量池设置 `client/src/backendSettings.tsx`。
+- 独立客户端运行时：`client/src/standalone/backend.ts`（`POST {base}/actions` 适配器，默认 `./actions`，localStorage 可配后端/流量池地址与 Token）、`client/src/standalone/client.ts`（`createActionClient` / `spaceQueryClient` / `fileToBase64` / `bytesToBase64`）、`client/src/standalone/fields.ts`（`actionFields` 独立实现）。
 - 服务端：typed actions `server/src/actions.ts`（含全部技能指南 `SKILL_GUIDES`、生成队列、Agent 任务派发、文字验字治理），数据模型 `server/src/schema.ts`，迁移 `drizzle/*.sql`。
-- 构建配置：`space.json`、`package.json`、`client/build.mjs`、各 `tsconfig*.json`。
+- 构建配置：`space.json`、`package.json`、`client/build.mjs`（Muse 空间 SDK 构建，缺失时自动回退独立构建）、`client/build-standalone.mjs`（独立构建，`bun-plugin-tailwind`）、`types/hatch-space-sdk.d.ts`（无 SDK 时的类型声明）、`scripts/install-muse-sdk.mjs`（Muse 空间环境自动装回平台 SDK）、各 `tsconfig*.json`。
 
 ## 本地运行 / 二次开发说明（诚实版）
 
-本代码依赖 Muse 空间运行时（`@hatch/space-sdk` 为平台本地包，生成/Agent 任务/数据库/媒体存储都由运行时提供），**克隆下来不能独立生成**，适合阅读、二次开发参考与员工在各自 Muse 账号里复刻同款私有画布。售卖版走上面的卡密+积分后端 + 自有生成 API 接入路线。
+客户端已从 Muse 平台 SDK 解耦（`client/src/standalone/`），可直接独立构建并打包进 Web / Windows / Android：
+
+```bash
+bun install                       # 独立环境不需要 /opt/hatch/.../space-sdk.tgz
+bun run build:standalone          # -> client/dist/
+bun run build:standalone:windows  # -> platforms/windows/web/
+bun run build:standalone:android  # -> platforms/android/app/src/main/assets/web/
+bun run typecheck                 # client + server 类型检查
+```
+
+客户端默认把画布操作 `POST ./actions`（Muse 空间里由平台运行时直接提供，零配置兼容），也可在首页「后端」配置自己的 action 网关 / 流量池地址（localStorage `muse-canvas-api-base` / `muse-canvas-api-token`）。服务端 `server/src/actions.ts` 里的生成队列、Agent 任务、数据库与媒体存储仍由 Muse 空间运行时（`@hatch/space-sdk` 与 `ctx.db` / `ctx.agent` / `ctx.blobs` 等）提供；把 `client/dist/` 指向实现了同样 `POST /actions` 协议的后端（例如你的卡密+积分后端 / 外部账号流量池）即可独立运行界面。在 Muse 空间里构建时 `scripts/install-muse-sdk.mjs` 会自动安装平台 SDK tarball；`bun run build:client` 有 SDK 时走 SDK 构建，没有时自动回退 `client/build-standalone.mjs`。没有后端时界面能打开但生成/存储不可用，需接后端或 Muse 运行时。售卖版走上面的卡密+积分后端 + 自有生成 API 接入路线。
 
 ## 未包含的内容
 
@@ -156,4 +167,4 @@
 
 ![三端预览图](docs/preview/three-ends-grouping.jpg)
 
-网页空间、安卓 v0.5.5、Windows v0.8.5 三端统一：安卓/Windows 打开即全屏原空间，无壳子无 Tab，就是原空间界面。「科幻导演台」「Nana导演台」入口已删除。
+网页空间、安卓 v0.6.0、Windows v0.9.0 三端统一：都直接运行原项目 `client/` 独立构建，不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击；后端/流量池地址可配置（默认 `./actions` 兼容 Muse 空间）。「科幻导演台」「Nana导演台」入口已删除。

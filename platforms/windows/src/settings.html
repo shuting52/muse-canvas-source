@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>后端设置 · Muse无限画布</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        padding: 24px 26px;
+        background: radial-gradient(900px 500px at 20% 0%, rgba(168, 85, 247, 0.16), transparent),
+          radial-gradient(800px 500px at 90% 10%, rgba(56, 189, 248, 0.12), transparent), #05070d;
+        color: #f2f5fa;
+        font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+        font-size: 14px;
+      }
+      h1 { margin: 0 0 6px; font-size: 19px; }
+      .hint { margin: 0 0 18px; color: #9aa7bd; font-size: 12.5px; line-height: 1.7; }
+      label { display: block; margin: 14px 0 6px; font-size: 13px; font-weight: 600; }
+      input {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f2f5fa;
+        font-family: inherit;
+        font-size: 13px;
+        outline: none;
+      }
+      input:focus { border-color: rgba(34, 211, 238, 0.6); }
+      .row { display: flex; gap: 10px; margin-top: 20px; flex-wrap: wrap; }
+      button {
+        padding: 9px 18px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: rgba(255, 255, 255, 0.07);
+        color: #f2f5fa;
+        font-family: inherit;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      button:hover { background: rgba(255, 255, 255, 0.14); }
+      button.primary {
+        background: linear-gradient(135deg, #f472b6, #a855f7);
+        border: none;
+        color: #fff;
+        font-weight: 700;
+      }
+      #status { margin-top: 16px; font-size: 12.5px; line-height: 1.7; color: #9aa7bd; }
+      #status.ok { color: #34d399; }
+      code { color: #c4b5fd; }
+    </style>
+  </head>
+  <body>
+    <h1>后端 / 流量池地址</h1>
+    <p class="hint">
+      画布的每次操作（列画布、保存、生成、Agent 等）都会 POST 到
+      <code>{后端地址}/actions</code>。留空时使用同源默认值 <code>./actions</code>（在 Muse 空间里直接可用）；
+      独立版 / 桌面版请填写你的 action 网关或流量池后端地址，例如
+      <code>https://pool.example.com</code>（会自动拼成 <code>https://pool.example.com/actions</code>）。
+    </p>
+    <label for="apiBase">后端 / 流量池地址</label>
+    <input id="apiBase" spellcheck="false" placeholder="留空 = ./actions；例如 https://pool.example.com" />
+    <label for="apiToken">访问令牌（可选，Bearer Token）</label>
+    <input id="apiToken" spellcheck="false" placeholder="流量池 / 网关要求鉴权时填写" />
+    <div class="row">
+      <button class="primary" id="saveBtn">保存</button>
+      <button id="resetBtn">恢复默认</button>
+      <button id="closeBtn">关闭</button>
+    </div>
+    <div id="status"></div>
+    <script>
+      const BASE_KEY = "muse-canvas-api-base";
+      const TOKEN_KEY = "muse-canvas-api-token";
+      const baseInput = document.getElementById("apiBase");
+      const tokenInput = document.getElementById("apiToken");
+      const statusEl = document.getElementById("status");
+
+      function resolveEndpoint(raw) {
+        const base = (raw || "").trim();
+        if (!base) return "./actions";
+        const clean = base.replace(/\/+$/, "");
+        if (/\/actions$/i.test(clean)) return clean;
+        return clean + "/actions";
+      }
+
+      function load() {
+        baseInput.value = localStorage.getItem(BASE_KEY) || "";
+        tokenInput.value = localStorage.getItem(TOKEN_KEY) || "";
+        renderStatus();
+      }
+
+      function renderStatus(message, ok) {
+        const effective = resolveEndpoint(baseInput.value);
+        statusEl.classList.toggle("ok", Boolean(ok));
+        statusEl.innerHTML =
+          (message ? message + "<br>" : "") + "当前请求地址：<code>" + effective + "</code>";
+      }
+
+      function save() {
+        const base = baseInput.value.trim();
+        const token = tokenInput.value.trim();
+        if (base) localStorage.setItem(BASE_KEY, base);
+        else localStorage.removeItem(BASE_KEY);
+        if (token) localStorage.setItem(TOKEN_KEY, token);
+        else localStorage.removeItem(TOKEN_KEY);
+        renderStatus("已保存 ✓ 下一次请求立即生效（无需重启）", true);
+      }
+
+      baseInput.addEventListener("input", () => renderStatus());
+      document.getElementById("saveBtn").onclick = save;
+      document.getElementById("resetBtn").onclick = () => {
+        localStorage.removeItem(BASE_KEY);
+        localStorage.removeItem(TOKEN_KEY);
+        baseInput.value = "";
+        tokenInput.value = "";
+        renderStatus("已恢复默认 ./actions", true);
+      };
+      document.getElementById("closeBtn").onclick = () => window.close();
+      load();
+    </script>
+  </body>
+</html>

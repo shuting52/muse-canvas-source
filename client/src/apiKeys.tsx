@@ -4,7 +4,7 @@
 // OpenAI 兼容。Key 只存本机浏览器 localStorage，服务端不落库；
 // 测试连接与生成时随请求转发一次（浏览器直连多被 CORS 拦）。
 import { useEffect, useMemo, useState } from "react";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 

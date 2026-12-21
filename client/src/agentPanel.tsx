@@ -11,8 +11,8 @@
 // reopened from the header.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fileToBase64 } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { fileToBase64 } from "./standalone/client";
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { BUILTIN_SKILLS, loadDisabledSkills } from "./skillCenter";

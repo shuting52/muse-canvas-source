@@ -48,8 +48,8 @@
 //     locates the new nodes on the canvas — no manual close.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import { bytesToBase64, fileToBase64 } from "./standalone/client";
+import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
 import {

@@ -12,7 +12,7 @@
 // user gets a clear permission/browser hint, never a dead button.
 
 import { useEffect, useRef, useState } from "react";
-import { fileToBase64 } from "@hatch/space-sdk/client";
+import { fileToBase64 } from "./standalone/client";
 import { api } from "./api";
 import { IconMic, IconStop } from "./icons";
 

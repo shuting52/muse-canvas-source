@@ -24,8 +24,8 @@ type PointerEvent as ReactPointerEvent,
 type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import { bytesToBase64, fileToBase64 } from "@hatch/space-sdk/client";
+import { actionFields } from "./standalone/fields";
+import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { AgentPanel, type AgentAttachment, type AgentSignal } from "./agentPanel";

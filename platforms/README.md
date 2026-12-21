@@ -1,56 +1,56 @@
-# Muse无限画布 · 三端入口
+# Muse无限画布 · 三端入口（原项目独立架构）
 
-三端统一：安卓/Windows 打开即全屏原画布空间，无壳子无 Tab，就是原空间界面。
+三端现在都直接运行原项目 `client/` 的完整界面：**不再套壳打开 `muse.ai/s/libtvshi-wu-xian-hua-bu`，也没有 `PROBE` 自动点击脚本**。Web / Windows / Android 共用同一套 React + TypeScript 源码和同一套独立构建产物（`client/dist/`，由 `bun run build:standalone` 生成）。
 
-## 🤖 安卓版（APK v0.5.5 · 全屏直进原空间，无壳子）
+| 端 | 下载 / 打开 | 当前版本 | 说明 |
+|---|---|---|---|
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/latest/download/muse-canvas.apk) | v0.6.0 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，独立仓库 https://github.com/shuting52/muse-canvas-android |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.0 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🌐 网页版 | 部署 `client/dist/`（独立后端）或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面；独立部署可在首页「后端」填 action 网关/流量池地址。说明 [`web/`](web/) |
 
-- **下载**：[muse-canvas.apk](https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk)
-- **全屏原空间**：打开即全屏原画布空间，无顶部按钮、无底部 Tab、无原生备用，就是原空间界面。直达空间深链，登录一次保持登录；深链没直达自动改走主页空间入口，超时露出页面并出现「重试进画布」。
-- **生成通道**：各大厂商 API Key（OpenAI/Claude/Gemini/DeepSeek/通义/豆包/智谱/Kimi/即梦·可灵中转/自定义，Key 只存本机）+ 卡密登录查余额；没填 Key 时走卡密后端，接口待接入如实提示不扣分。
-- **安装**：点开 APK 安装；未知来源提示时允许本次安装。v0.4.0 起统一固定签名 v1+v2+v3，可直接覆盖安装不用卸载。
-- **应用内更新**：启动自动检测，弹窗显示更新内容，应用内下载进度条，满后直接安装替换，不跳浏览器；「我的」里可手动检查。
-- **源码**：[`android/`](android/)；独立仓库 https://github.com/shuting52/muse-canvas-android
+## 后端 / 流量池怎么接
 
-## 🪟 Windows 端（exe v0.8.5）
+- 画布的所有操作都走统一协议：`POST {base}/actions`，JSON 请求体 `{ "action": "...", "args": { ... } }`，返回该 action 的结果。
+- **默认 `./actions`**：在 Muse 空间里由平台运行时直接提供，零配置可用（保持对 Muse 空间的兼容）。
+- **独立部署**：首页顶栏「后端」按钮可填写后端 / 流量池地址（例如 `https://pool.example.com`，会自动请求 `https://pool.example.com/actions`）和可选 Bearer Token，存在本机 `localStorage`（`muse-canvas-api-base` / `muse-canvas-api-token`），下一次请求立即生效。
+- **Windows 端**：菜单「画布 → 后端 / 流量池地址…」（`Ctrl+,`）打开同一个配置窗口。
+- **安卓端**：使用页面内同一份 localStorage 配置；也可用 `standalone_url`（SharedPreferences `muse-canvas` 或启动 intent extra）改用自定义独立页面 URL。
 
-- **下载**：[MuseCanvasWindows.exe（便携版）](https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe)
-- **使用**：双击运行免安装，登录 Muse（只登录一次，保持登录），遮罩自动进入原空间「Muse无限画布」（v0.8.2 改名匹配新名）。未签名，SmartScreen 点「更多信息 → 仍要运行」。
-- **源码**：[`windows/`](windows/)；独立仓库 https://github.com/shuting52/muse-canvas-windows
-- **构建**：主仓库 Actions「Build Windows exe」一键构建；本地在 `platforms/windows/` 执行 `npm install && npm run dist`。
+## 构建方法
 
-## 🌐 网页版
+```bash
+# 仓库根目录
+bun install                          # 无需 /opt/hatch/.../space-sdk.tgz
 
-- 登录 [Muse](https://muse.ai) → 打开空间「Muse无限画布」，这就是原空间本身，手机与电脑同一套专业布局。
-- 本仓库根目录（`client/` + `server/`）是它的完整源码；说明见 [`web/README.md`](web/README.md)。
+bun run build:standalone             # client/dist/（网页版静态产物）
+bun run build:standalone:windows     # platforms/windows/web/（Windows 端内置）
+bun run build:standalone:android     # platforms/android/app/src/main/assets/web/（APK 内置）
 
-## 自动进入说明
+bun run typecheck                    # client + server TypeScript 检查
+```
 
-三端自动进入只点空间入口与空间名「Muse无限画布」，找不到就停下提示手动打开，绝不乱点；安卓/Windows 顶部都有「自动进画布」重试按钮。登录态保存在本机，下次打开直接进画布。
+- GitHub Actions：`.github/workflows/build-windows.yml`、`.github/workflows/build-android.yml` 会先执行 `bun install` + 对应 `build:standalone:*`，再打包 exe / APK。
+- 本地 Windows：`cd platforms/windows && npm install && npm start`（或 `npm run dist`，需先完成上面的 Windows 前端构建）。
+- 本地安卓：先 `bun run build:standalone:android`，再 `cd platforms/android && gradle assembleDebug`。
+- `client/build-standalone.mjs` 使用 Bun 自带构建 + `bun-plugin-tailwind`，不依赖平台本地包 `@hatch/space-sdk`；`client/build.mjs` 在 Muse 空间里仍优先使用 SDK 构建，SDK 不存在时自动回退到独立构建。
 
 ## 版本记录
 
 | 日期 | 端 | 版本 | 内容 |
 |---|---|---|---|
-| 2026-12-21 | 安卓 | v0.5.5 | 删壳子：全屏直进原空间，无顶部按钮无底部Tab无原生备用，修卡正在进入 |
-| 2026-12-21 | 安卓 | v0.5.4 | 三端统一：默认登录 Muse 直进原空间，原生降为备用；删科幻导演台/Nana导演台 |
-| 2026-12-21 | Windows | v0.8.5 | 删壳子：全屏直进原空间，无顶栏按钮，修卡正在进入 |
-| 2026-12-21 | Windows | v0.8.4 | 三端统一：默认登录 Muse 直进原空间；删科幻导演台/Nana导演台 |
-| 2026-12-21 | 安卓 | v0.5.3 | 一键整理自动编组锁定防误触、点节点详情；双路并存保留 |
-| 2026-12-21 | 安卓 | v0.5.2 | 双路并存：原生创作台保留 +「登录 Muse 打开原画布」登录后遮罩直达原空间，不停聊天页 |
-| 2026-12-21 | Windows | v0.8.3 | 同步空间一键整理自动编组锁定、点节点详情（进原空间） |
-| 2026-12-21 | Windows | v0.8.2 | 改名 Muse无限画布，自动进空间匹配新名（旧版搜旧名进不去） |
-| 2026-12-20 | 安卓 | v0.5.0 | 原生版：打开直接进画布不靠空间；创作台/Skill中心218/画布节点/Agent，生成走厂商APIKey+卡密后端 |
-| 2026-12-20 | 安卓 | v0.4.0 | 应用内更新（启动检测/更新内容弹窗/下载进度条/直链安装）+ 统一固定签名 v1+v2+v3 可覆盖安装 |
-| 2026-12-20 | 安卓 | v0.3.0 | 改为登录 Muse 自动进原空间（真功能真生成），去掉本地壳 |
-| 2026-12-20 | Windows | v0.8.1 | 改为登录 Muse 自动进原空间（真功能真生成），去掉卡密门与本地壳 |
-| 2026-12-20 | 网页 | — | 网页版即原空间，三端说明统一 |
+| 2026-12-22 | 安卓 | v0.6.0 | 重构为原项目独立架构：直接加载打包的 `client/` 独立构建，删除 `muse.ai` 套壳与 `PROBE` 自动点击；新增后端配置 |
+| 2026-12-22 | Windows | v0.9.0 | 重构为原项目独立架构：Electron 直接加载 `client/` 独立构建，删除 webview 套壳与 `PROBE`；新增后端设置窗口；清理旧版 `shell.html` / `index.html` / `app.js` |
+| 2026-12-22 | 网页 | — | 客户端从 `@hatch/space-sdk` 解耦，新增独立构建脚本与后端/流量池配置；三端文档统一为「Muse无限画布」 |
+| 2026-12-21 | 安卓 | v0.5.5 | 旧版：删壳子全屏直进原空间（已被 v0.6.0 取代） |
+| 2026-12-21 | Windows | v0.8.5 | 旧版：删壳子全屏直进原空间（已被 v0.9.0 取代） |
+| 2026-12-20 | 安卓 | v0.5.0 | 旧版：原生创作台 + 厂商 API Key + 卡密后端 |
+| 2026-12-20 | 安卓 | v0.4.0 | 应用内更新（启动检测 / 更新内容弹窗 / 下载进度条 / 直链安装）+ 统一固定签名 v1+v2+v3 可覆盖安装 |
+| 2026-12-20 | Windows | v0.8.1 | 旧版：登录 Muse 自动进原空间 |
 | 2026-12-18 | Windows | v0.7.2 | 旧版：卡密门 + 本地页签（已停用） |
 | 2026-12-17 | 安卓 | v0.1.0 | 旧版：本地画布形态（已停用） |
-
-
 
 ![安卓预览图](../docs/preview/preview-android.jpg)
 
 ![Windows预览图](../docs/preview/preview-windows.jpg)
 
-三端统一：安卓/Windows 打开即全屏原空间，无壳子无 Tab，就是原空间界面。
+三端统一：安卓 / Windows / 网页都直接运行原项目 `client/` 独立构建，后端 / 流量池地址可配置。
