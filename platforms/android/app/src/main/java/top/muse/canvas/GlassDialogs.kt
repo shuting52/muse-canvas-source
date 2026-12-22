@@ -1,16 +1,18 @@
-// Clean flat light-blue/white update dialogs for in-app updates (v0.9.7).
+// Hand-drawn cute sketchbook update dialogs (v0.11.3 — 手绘可爱风).
 //
 // Replaces the plain system AlertDialogs for:
 //   • 「发现新版本 vX」      (update available)
 //   • 「正在下载 vX」        (download progress)
 //   • 「需要允许安装」        (unknown-sources permission prompt)
 //
-// v0.9.7: Liquid Glass theme removed — clean flat Material-style card
+// v0.11.3: same hand-drawn cute theme as LicenseGateModal / Home Page
 //   • soft dim scrim (no window blur / no glass rim)
-//   • white rounded card (#FFFFFF) with a subtle 1dp light-blue border
-//   • deep ocean navy typography (#0A2239 / #163757), flat light-blue badge pill
-//   • flat rounded buttons: light secondary + solid sky-blue primary (#0F7AF5)
-//   • flat light-blue track progress bar with solid sky-blue fill
+//   • warm cream card (#FFFDF7) with 2.5dp #2D2A26 ink stroke, playful
+//     asymmetric rounded corners and crisp hard offset shadow (4dp 5dp 0 #2D2A26)
+//   • #2D2A26 ink typography, butter #FFE58F badge pill with ink stroke
+//   • chunky pastel buttons: #7CC4FA sky primary + #FFFFFF secondary, both
+//     with 2dp #2D2A26 ink border / ink text and press-down hard shadow
+//   • cream track progress bar with #7CC4FA fill + #2D2A26 outline
 package top.muse.canvas
 
 import android.app.Dialog
@@ -40,23 +42,94 @@ import android.widget.TextView
 import java.util.Locale
 
 internal object GlassPalette {
-    val NAVY = Color.parseColor("#0A2239")
-    val SLATE = Color.parseColor("#163757")
-    val SUBTLE = Color.parseColor("#3B6483")
-    val SECONDARY_TEXT = Color.parseColor("#163757")
-    val BADGE_BG = Color.parseColor("#E6F2FF")
-    val BADGE_TEXT = Color.parseColor("#0F7AF5")
-    val PRIMARY = Color.parseColor("#0F7AF5")
-    val PRIMARY_START = Color.parseColor("#0F7AF5")
-    val PRIMARY_END = Color.parseColor("#0F7AF5")
-    val TRACK = Color.parseColor("#E3F0FF")
-    val RIM = Color.parseColor("#D6E6F5")
-    val CARD_BG = Color.parseColor("#FFFFFF")
-    val CARD_TOP = Color.parseColor("#FFFFFF")
-    val CARD_MID = Color.parseColor("#FFFFFF")
-    val CARD_BOTTOM = Color.parseColor("#FFFFFF")
-    val INSET_BG = Color.parseColor("#F4FAFF")
-    val SECONDARY_BG = Color.parseColor("#F2F8FF")
+    val INK = Color.parseColor("#2D2A26")
+    val NAVY = INK
+    val SLATE = Color.parseColor("#4A443C")
+    val SUBTLE = Color.parseColor("#6E665C")
+    val SECONDARY_TEXT = INK
+    val BADGE_BG = Color.parseColor("#FFE58F")
+    val BADGE_TEXT = INK
+    val PRIMARY = Color.parseColor("#7CC4FA")
+    val PRIMARY_START = PRIMARY
+    val PRIMARY_END = PRIMARY
+    val TRACK = Color.parseColor("#E7E1D3")
+    val RIM = INK
+    val CARD_BG = Color.parseColor("#FFFDF7")
+    val CARD_TOP = CARD_BG
+    val CARD_MID = CARD_BG
+    val CARD_BOTTOM = CARD_BG
+    val INSET_BG = Color.parseColor("#FFF9EC")
+    val SECONDARY_BG = Color.parseColor("#FFFFFF")
+}
+
+/** v0.11.3: hand-drawn pastel pill button (#7CC4FA / #FFFFFF) with ink
+ *  border and a tactile press-down hard offset shadow. */
+internal class SketchPillDrawable(
+    private val fillColor: Int,
+    private val strokePx: Float,
+    private val shadowDxPx: Float,
+    private val shadowDyPx: Float,
+) : Drawable() {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokePx
+        color = GlassPalette.INK
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.INK }
+    private var pressed = false
+    private val card = RectF()
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val inset = strokePx / 2f
+        val shift = if (pressed) strokePx * 0.75f else 0f
+        card.set(
+            b.left + inset + shift,
+            b.top + inset + shift,
+            b.right - shadowDxPx - inset + shift,
+            b.bottom - shadowDyPx - inset + shift,
+        )
+        if (card.width() <= 0f || card.height() <= 0f) return
+        val r = card.height() / 2f
+        if (!pressed) {
+            canvas.drawRoundRect(
+                RectF(card.left + shadowDxPx, card.top + shadowDyPx, card.right + shadowDxPx, card.bottom + shadowDyPx),
+                r, r, shadowPaint,
+            )
+        }
+        fillPaint.color = fillColor
+        canvas.drawRoundRect(card, r, r, fillPaint)
+        canvas.drawRoundRect(card, r, r, strokePaint)
+    }
+
+    override fun isStateful(): Boolean = true
+
+    override fun onStateChange(state: IntArray): Boolean {
+        val nowPressed = state.contains(android.R.attr.state_pressed)
+        if (nowPressed != pressed) {
+            pressed = nowPressed
+            invalidateSelf()
+            return true
+        }
+        return false
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+        strokePaint.alpha = alpha
+        shadowPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+        strokePaint.colorFilter = colorFilter
+        shadowPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
 
 internal fun glassDp(context: Context, value: Float): Float =
@@ -64,28 +137,62 @@ internal fun glassDp(context: Context, value: Float): Float =
 
 internal fun glassDpInt(context: Context, value: Float): Int = glassDp(context, value).toInt()
 
-/** 28dp rounded flat white card with a subtle 1dp light-blue border (v0.9.7). */
+/** v0.11.3 hand-drawn cute sketchbook card: #FFFDF7 cream fill, 2.5dp
+ *  #2D2A26 ink stroke, playful asymmetric corners and crisp hard shadow. */
 internal class GlassCardDrawable(
     private val radiusPx: Float,
     private val rimStrokePx: Float,
+    private val shadowDxPx: Float = 0f,
+    private val shadowDyPx: Float = 0f,
 ) : Drawable() {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = rimStrokePx
         color = GlassPalette.RIM
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.INK }
+    private val cardPath = Path()
+    private val shadowPath = Path()
+
+    private fun buildPath(path: Path, rect: RectF) {
+        val r = radiusPx
+        val radii = floatArrayOf(
+            r * 1.12f, r * 1.04f,
+            r * 0.94f, r * 1.10f,
+            r * 1.06f, r * 0.92f,
+            r * 0.90f, r * 1.08f,
+        )
+        path.reset()
+        path.addRoundRect(rect, radii, Path.Direction.CW)
     }
 
     override fun draw(canvas: Canvas) {
         val b = bounds
         if (b.isEmpty) return
-        val rect = RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
         val inset = rimStrokePx / 2f
-        val inner = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
-
+        val card = RectF(
+            b.left + inset,
+            b.top + inset,
+            b.right - shadowDxPx - inset,
+            b.bottom - shadowDyPx - inset,
+        )
+        if (card.width() <= 0f || card.height() <= 0f) return
+        buildPath(cardPath, card)
+        val shadowRect = RectF(
+            card.left + shadowDxPx,
+            card.top + shadowDyPx,
+            card.right + shadowDxPx,
+            card.bottom + shadowDyPx,
+        )
+        buildPath(shadowPath, shadowRect)
+        fillPaint.color = GlassPalette.INK
+        canvas.drawPath(shadowPath, fillPaint)
         fillPaint.color = GlassPalette.CARD_BG
-        canvas.drawRoundRect(inner, radiusPx, radiusPx, fillPaint)
-        canvas.drawRoundRect(inner, radiusPx, radiusPx, rimPaint)
+        canvas.drawPath(cardPath, fillPaint)
+        canvas.drawPath(cardPath, rimPaint)
     }
 
     override fun getOutline(outline: Outline) {
@@ -95,18 +202,20 @@ internal class GlassCardDrawable(
     override fun setAlpha(alpha: Int) {
         fillPaint.alpha = alpha
         rimPaint.alpha = alpha
+        shadowPaint.alpha = alpha
     }
 
     override fun setColorFilter(colorFilter: ColorFilter?) {
         fillPaint.colorFilter = colorFilter
         rimPaint.colorFilter = colorFilter
+        shadowPaint.colorFilter = colorFilter
     }
 
     @Deprecated("Deprecated in Java")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
 
-/** Flat light-blue rounded progress bar (track #E3F0FF, solid fill #0F7AF5). */
+/** v0.11.3 hand-drawn progress bar: cream track #E7E1D3 + #7CC4FA fill + ink outline. */
 internal class GlassProgressBar(context: Context) : View(context) {
     var progress: Int = 0
         set(value) {
@@ -117,6 +226,12 @@ internal class GlassProgressBar(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.TRACK }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.PRIMARY }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * density
+        color = GlassPalette.INK
+        strokeJoin = Paint.Join.ROUND
+    }
     private val rect = RectF()
     private val clipPath = Path()
     private val fillRect = RectF()
@@ -125,20 +240,23 @@ internal class GlassProgressBar(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        val inset = strokePaint.strokeWidth / 2f
         val r = h / 2f
-        rect.set(0f, 0f, w, h)
+        rect.set(inset, inset, w - inset, h - inset)
         canvas.drawRoundRect(rect, r, r, trackPaint)
         val pct = progress.coerceIn(0, 100)
-        if (pct <= 0) return
-        val fillW = w * pct / 100f
-        // Clip to the pill so tiny progress values still look rounded.
-        clipPath.reset()
-        clipPath.addRoundRect(RectF(0f, 0f, maxOf(fillW, h), h), r, r, Path.Direction.CW)
-        canvas.save()
-        canvas.clipPath(clipPath)
-        fillRect.set(0f, 0f, fillW, h)
-        canvas.drawRect(fillRect, fillPaint)
-        canvas.restore()
+        if (pct > 0) {
+            val fillW = w * pct / 100f
+            // Clip to the pill so tiny progress values still look rounded.
+            clipPath.reset()
+            clipPath.addRoundRect(RectF(0f, 0f, maxOf(fillW, h), h), r, r, Path.Direction.CW)
+            canvas.save()
+            canvas.clipPath(clipPath)
+            fillRect.set(0f, 0f, fillW, h)
+            canvas.drawRect(fillRect, fillPaint)
+            canvas.restore()
+        }
+        canvas.drawRoundRect(rect, r, r, strokePaint)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -245,9 +363,14 @@ object GlassDialogs {
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val pad = glassDpInt(context, 22f)
-            setPadding(pad, pad, pad, pad)
-            background = GlassCardDrawable(glassDp(context, 24f), glassDp(context, 1f))
-            elevation = glassDp(context, 12f)
+            setPadding(pad, pad, pad + glassDpInt(context, 4f), pad + glassDpInt(context, 5f))
+            background = GlassCardDrawable(
+                glassDp(context, 24f),
+                glassDp(context, 2.5f),
+                glassDp(context, 4f),
+                glassDp(context, 5f),
+            )
+            elevation = 0f
             clipToOutline = false
         }
         card.layoutParams = LinearLayout.LayoutParams(
@@ -262,6 +385,7 @@ object GlassDialogs {
             shape = GradientDrawable.RECTANGLE
             setColor(GlassPalette.BADGE_BG)
             cornerRadius = glassDp(context, 999f)
+            setStroke(glassDpInt(context, 2f), GlassPalette.INK)
         }
         return TextView(context).apply {
             this.text = text
@@ -295,38 +419,29 @@ object GlassDialogs {
         primary: Boolean,
         onClick: () -> Unit,
     ): TextView {
-        val bg: GradientDrawable
-        if (primary) {
-            bg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(GlassPalette.PRIMARY)
-                cornerRadius = glassDp(context, 999f)
-            }
-        } else {
-            bg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(GlassPalette.SECONDARY_BG)
-                cornerRadius = glassDp(context, 999f)
-                setStroke(glassDpInt(context, 1f), GlassPalette.RIM)
-            }
-        }
+        val bg = SketchPillDrawable(
+            fillColor = if (primary) GlassPalette.PRIMARY else GlassPalette.SECONDARY_BG,
+            strokePx = glassDp(context, 2f),
+            shadowDxPx = glassDp(context, 2f),
+            shadowDyPx = glassDp(context, 2.5f),
+        )
         return TextView(context).apply {
             this.text = label
             gravity = Gravity.CENTER
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
-            setTextColor(if (primary) Color.WHITE else GlassPalette.SECONDARY_TEXT)
+            setTextColor(GlassPalette.INK)
             minHeight = glassDpInt(context, 46f)
             minimumHeight = glassDpInt(context, 46f)
             setPadding(
                 glassDpInt(context, 14f), glassDpInt(context, 11f),
-                glassDpInt(context, 14f), glassDpInt(context, 11f),
+                glassDpInt(context, 14f), glassDpInt(context, 15f),
             )
             background = bg
             includeFontPadding = false
             isClickable = true
             isFocusable = true
-            if (primary) elevation = glassDp(context, 3f)
+            elevation = 0f
             setOnClickListener { onClick() }
         }
     }
@@ -427,7 +542,7 @@ object GlassDialogs {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = glassDp(context, 16f)
                 setColor(GlassPalette.INSET_BG)
-                setStroke(glassDpInt(context, 1f), GlassPalette.RIM)
+                setStroke(glassDpInt(context, 2f), GlassPalette.RIM)
             }
             background = box
         }
@@ -597,7 +712,7 @@ object GlassDialogs {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = glassDp(context, 16f)
                 setColor(GlassPalette.INSET_BG)
-                setStroke(glassDpInt(context, 1f), GlassPalette.RIM)
+                setStroke(glassDpInt(context, 2f), GlassPalette.RIM)
             }
         }
         card.addView(

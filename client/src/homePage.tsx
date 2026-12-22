@@ -1,8 +1,9 @@
-// Home page = pure-white minimalist creation desk (v0.11.0, Notion/Linear style).
+// Home page = hand-drawn cute sketchbook creation desk (v0.11.3, 手绘可爱风).
 //
-// Clean white/off-white background (#FFFFFF / #F7F8FA), crisp 1px #E6E8EC
-// borders, #111827 ink / #6B7280 secondary, single #2563EB accent, 0 1px 2px
-// subtle shadows, and crisp white cards & menus,
+// Warm cream dot-grid paper (#FFFDF7 + radial-gradient(#E7E1D3 1px, transparent 1px)),
+// #FFFEF9 cards with 2px hand-drawn #2D2A26 ink borders, playful asymmetric
+// corners, crisp hard offset shadows (3px 3.5px 0 #2D2A26), #6E665C secondary
+// ink, pastel sky #7CC4FA / butter #FFE58F CTAs & chips, and crisp cream cards & menus,
 // compact top bar (brand + Muse.ai connection pill + ··· GlassMenu), a
 // prominent「+ 新建画布创作」hero card with a quick prompt input that expands
 // to the full composer, a horizontal rail of recent projects, a 热门模型
@@ -836,12 +837,12 @@ function TypewriterSlogan() {
           <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
         </span>
         <span className="absolute left-0 top-0">
-          <span className="bg-gradient-to-r from-[#0F7AF5] via-[#2B6FE8] to-[#5B6CF0] bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-[#2D7FB8] via-[#1F5F87] to-[#2D2A26] bg-clip-text text-transparent">
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
           {showCursor && (
-            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#0F7AF5] align-[-0.14em]" />
+            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#2D2A26] align-[-0.14em]" />
           )}
         </span>
       </span>
@@ -939,7 +940,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.11.2");
+  const [versionName, setVersionName] = useState("0.11.3");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1080,7 +1081,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.11.2");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.11.3");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3286,7 +3287,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-minimal relative h-dvh overflow-hidden text-[#111827]"
+      className="home-minimal relative h-dvh overflow-hidden text-[#2D2A26]"
       data-device-tier={tier}
     >
       <div
@@ -3429,10 +3430,10 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Clean flat DOM bottom tab bar (v0.9.7): white capsule, sky-blue
-          active pill (#E6F2FF / #0F7AF5), subtle border, zero backdrop-filter,
-          zero liquid-glass rim / spring gimmicks. Docks away while scrolling
-          down and comes back on scroll-up / tap. */}
+      {/* Hand-drawn cute sketchbook bottom tab bar (v0.11.3): warm-cream
+          (#FFFDF7) floating pill bar, 2.5px #2D2A26 ink border, 3px 4px 0 hard
+          shadow, butter #FFE58F active sticker tab, zero backdrop-filter.
+          Docks away while scrolling down and comes back on scroll-up / tap. */}
       <div
         className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
@@ -3995,7 +3996,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.11.2</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.11.3</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

@@ -138,7 +138,7 @@ function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boo
     : pct != null
       ? `已用 ${pct}%（剩 ${remaining}%）`
       : q?.planValue || "额度已读取";
-  const barColor = pct == null ? "#38bdf8" : pct < 70 ? "#38bdf8" : pct < 90 ? "#f59e0b" : "#ef4444";
+  const barColor = pct == null ? "#7CC4FA" : pct < 70 ? "#7CC4FA" : pct < 90 ? "#FFE58F" : "#FFD9CF";
   const reset = formatMuseResetLabel(q?.resetsAt ?? null);
   const exhausted = isMuseQuotaExhausted(q);
   const topupText = q?.topupLabel

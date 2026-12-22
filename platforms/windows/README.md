@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.11.2（原项目独立版）
+# Muse无限画布 Windows 版 v0.11.3（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.11.3（2026-12-22）**：同步安卓 v0.11.3：手绘可爱风（Sketchbook）全界面主题（暖奶油画纸 #FFFDF7 + 点阵纸纹、#FFFEF9 卡片 + 2px #2D2A26 手绘描边 + 不对称圆角 + 硬投影、粉彩天蓝 #7CC4FA / 奶油黄 #FFE58F 按钮与激活贴纸、1.8px #2D2A26 胶囊 #D9F0FF / #FFF0B3、浮空暖奶油底部导航、深色画布编辑区保持不动）；锁入真实 Ed25519 公钥严格验签（LICENSE_ED25519_PUBLIC_KEY_B64 = MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic=；携带 token 的响应必须通过 Ed25519 签名 + exp > now + mh === machineHash 校验，被篡改立即拒绝）；新增 LICENSE_REQUIRE_ED25519_TOKEN = false 兼容开关（旧服务器无 token 不误锁，加固 Worker 上线后翻 true）；保留 v0.11.2 全部安全加固与功能；版本号 0.11.3，Windows UA 更新为 MuseCanvasWindows/0.11.3。
 
 - **v0.11.2（2026-12-22）**：同步安卓 v0.11.2：客户端安全加固——APK 签名固定防重签（严格证书 SHA-256 校验，被篡改重签拒绝卡密激活/校验并提示）、AndroidKeyStore AES-256-GCM 加密原生授权存储（自动迁移并删除旧 localStorage 明文记录）、连续 /activate 失败指数退避冷却 3s→10s→30s→60s→300s 与手绘按钮倒计时「请等待 Xs 后重试」、Ed25519 服务端令牌验签接口就绪（公钥暂留空、与现网服务器兼容）、R8 混淆与资源压缩（保留 @JavascriptInterface 桥接）；手绘弹窗 / **** 脱敏 / 纯白首页 / 音画同步 / 后台保活不变；版本号 0.11.2。
 

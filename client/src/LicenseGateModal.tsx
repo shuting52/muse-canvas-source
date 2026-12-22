@@ -4,8 +4,8 @@
 //   - LicenseGateModal: blocking first-launch / invalid-license modal asking
 //     for 卡密 (warm cream sketchbook card, hand-drawn charcoal ink, cute
 //     mascot, masked password input with eye toggle, device code always ****).
-//   - LicenseStatusCard: compact 授权状态 row for the 设置 (me) tab (v0.11.0
-//     pure-white minimalist style kept; 卡密 and 设备码 both shown as ****).
+//   - LicenseStatusCard: compact 授权状态 row for the 设置 (me) tab (v0.11.3
+//     hand-drawn cute sketchbook card; 卡密 and 设备码 both shown as ****).
 //   - KeepAliveStatusCard: compact Android battery-whitelist row for 设置.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -486,25 +486,37 @@ export function LicenseStatusCard() {
 
   return (
     <section
-      className="mt-4 rounded-[24px] border bg-white p-4"
-      style={{ borderColor: "#E6E8EC", boxShadow: "0 1px 2px rgba(0,0,0,0.04)" }}
+      className="mt-4 rounded-[24px] p-4"
+      style={{
+        background: "#FFFEF9",
+        border: "2px solid #2D2A26",
+        borderRadius: "20px 24px 18px 22px / 22px 18px 24px 20px",
+        boxShadow: "3px 3.5px 0 #2D2A26",
+        color: "#2D2A26",
+      }}
       aria-label="授权状态"
     >
       <div className="flex items-center gap-2.5">
         <span
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[13px] font-bold"
-          style={{ background: licensed ? "#2563EB" : "#9CA3AF", color: "#ffffff" }}
+          className="grid h-8 w-8 shrink-0 place-items-center text-[13px] font-bold"
+          style={{
+            background: licensed ? "#7CC4FA" : "#FFE58F",
+            color: "#2D2A26",
+            border: "2px solid #2D2A26",
+            borderRadius: "10px 12px 10px 11px / 11px 10px 12px 10px",
+            boxShadow: "1.5px 2px 0 #2D2A26",
+          }}
           aria-hidden="true"
         >
           钥
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
+          <span className="block text-sm font-semibold" style={{ color: "#2D2A26" }}>
             授权状态
           </span>
           <span
             className="block truncate text-xs"
-            style={{ color: licensed ? "#374151" : "#B45309" }}
+            style={{ color: licensed ? "#4A443C" : "#8A5A00" }}
             aria-label={`授权状态：${licensed ? "已授权" : "未授权"}，${label}`}
           >
             {licensed ? "已授权" : "未授权"} · {label}
@@ -513,23 +525,25 @@ export function LicenseStatusCard() {
         <span
           className="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold"
           style={{
-            background: licensed ? "#EFF6FF" : "#FEF3C7",
-            color: licensed ? "#2563EB" : "#92400E",
+            background: licensed ? "#D1FADF" : "#FFF0B3",
+            color: licensed ? "#067647" : "#8A5A00",
+            border: "1.8px solid #2D2A26",
+            boxShadow: "1.5px 2px 0 #2D2A26",
           }}
         >
           {licensed ? "已授权" : "需激活"}
         </span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "#6B7280" }}>
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "#6E665C" }}>
         <span>
           卡密：
-          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#111827" }}>
+          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#2D2A26" }}>
             {maskSecret(lic?.key ?? "")}
           </span>
         </span>
         <span>
           绑定设备码：
-          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#111827" }}>
+          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#2D2A26" }}>
             {maskSecret(deviceCode)}
           </span>
         </span>
@@ -539,8 +553,13 @@ export function LicenseStatusCard() {
           aria-label="重新验证卡密"
           disabled={busy || snap.verifying}
           onClick={() => void reverify()}
-          className="min-h-8 rounded-lg border px-2.5 py-1 text-[12px] font-medium disabled:opacity-50"
-          style={{ borderColor: "#E6E8EC", color: "#2563EB", background: "#FFFFFF" }}
+          className="min-h-8 rounded-full px-3 py-1 text-[12px] font-bold disabled:opacity-50"
+          style={{
+            border: "2px solid #2D2A26",
+            color: "#2D2A26",
+            background: "#7CC4FA",
+            boxShadow: "2px 2.5px 0 #2D2A26",
+          }}
         >
           {busy || snap.verifying ? "验证中…" : "重新验证"}
         </button>
@@ -548,8 +567,13 @@ export function LicenseStatusCard() {
           type="button"
           aria-label="更换卡密"
           onClick={() => manager?.openGate("请输入新的卡密激活本机")}
-          className="min-h-8 rounded-lg border px-2.5 py-1 text-[12px] font-medium"
-          style={{ borderColor: "#E6E8EC", color: "#111827", background: "#FFFFFF" }}
+          className="min-h-8 rounded-full px-3 py-1 text-[12px] font-bold"
+          style={{
+            border: "2px solid #2D2A26",
+            color: "#2D2A26",
+            background: "#FFFFFF",
+            boxShadow: "2px 2.5px 0 #2D2A26",
+          }}
         >
           更换卡密
         </button>
@@ -589,23 +613,35 @@ export function KeepAliveStatusCard() {
 
   return (
     <section
-      className="mt-4 rounded-[24px] border bg-white p-4"
-      style={{ borderColor: "#E6E8EC", boxShadow: "0 1px 2px rgba(0,0,0,0.04)" }}
+      className="mt-4 rounded-[24px] p-4"
+      style={{
+        background: "#FFFEF9",
+        border: "2px solid #2D2A26",
+        borderRadius: "20px 24px 18px 22px / 22px 18px 24px 20px",
+        boxShadow: "3px 3.5px 0 #2D2A26",
+        color: "#2D2A26",
+      }}
       aria-label="后台保活"
     >
       <div className="flex items-center gap-2.5">
         <span
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[13px] font-bold"
-          style={{ background: ignoring ? "#2563EB" : "#9CA3AF", color: "#ffffff" }}
+          className="grid h-8 w-8 shrink-0 place-items-center text-[13px] font-bold"
+          style={{
+            background: ignoring ? "#D1FADF" : "#FFE58F",
+            color: "#2D2A26",
+            border: "2px solid #2D2A26",
+            borderRadius: "10px 12px 10px 11px / 11px 10px 12px 10px",
+            boxShadow: "1.5px 2px 0 #2D2A26",
+          }}
           aria-hidden="true"
         >
           活
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
+          <span className="block text-sm font-semibold" style={{ color: "#2D2A26" }}>
             后台保活
           </span>
-          <span className="block text-xs leading-relaxed" style={{ color: "#6B7280" }}>
+          <span className="block text-xs leading-relaxed" style={{ color: "#6E665C" }}>
             {!supported
               ? "全自动 / 生成时自动启用前台保活；后台白名单在安卓 App 内设置"
               : ignoring
@@ -625,14 +661,19 @@ export function KeepAliveStatusCard() {
               }
               window.setTimeout(refresh, 1200);
             }}
-            className="min-h-9 shrink-0 rounded-lg px-3 text-[12px] font-semibold"
-            style={{ background: ignoring ? "#9CA3AF" : "#2563EB", color: "#ffffff" }}
+            className="min-h-9 shrink-0 rounded-full px-3 text-[12px] font-bold"
+            style={{
+              background: ignoring ? "#D1FADF" : "#7CC4FA",
+              color: "#2D2A26",
+              border: "2px solid #2D2A26",
+              boxShadow: "2px 2.5px 0 #2D2A26",
+            }}
           >
             {ignoring ? "已开启" : "开启后台白名单"}
           </button>
         )}
       </div>
-      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#6B7280" }}>
+      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#6E665C" }}>
         创作进行中会自动显示一条低优先级常驻通知并保持唤醒；部分厂商（vivo / OPPO / 小米等）还需在系统设置里允许「自启动 / 后台高耗电」。
       </p>
     </section>

@@ -1,4 +1,9 @@
-// v0.11.2 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
+// v0.11.3 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
+// v0.11.3: embeds the owner's real Ed25519 SPKI public key; any response that
+// carries a `token` field must pass strict Ed25519 signature + exp + mh checks.
+// Legacy responses WITHOUT `token` stay compatible while
+// LICENSE_REQUIRE_ED25519_TOKEN = false (flip to true after the hardened
+// Worker is live to lock out unsigned legacy responses).
 // v0.11.1: card keys and device codes are always masked as **** in UI text.
 //
 // PROTOCOL (inspected read-only from shuting52/kami-admin-build admin.py and
@@ -57,14 +62,27 @@ export const LICENSE_MASK = "****";
 export const LICENSE_BACKOFF_SECONDS = [3, 10, 30, 60, 300] as const;
 
 /**
- * v0.11.2: Ed25519 public key (SPKI Base64) of the hardened license Worker.
- * Intentionally EMPTY until the owner deploys the hardened Worker and gives
- * us her real public key — never fabricate a key. While empty the client runs
- * in compatibility mode (live v0.11.1 server does not return `token` yet).
- * When non-empty AND a response carries `token`, signature + exp + mh are
- * strictly verified before unlocking.
+ * v0.11.3: the owner's REAL Ed25519 public key (SPKI DER, Base64) of the
+ * hardened license Worker. Public key only — safe to bundle in the client.
+ * Every server response that contains a `token` field is verified strictly
+ * against this key (signature + exp + mh); any mismatch/tamper rejects.
  */
-export const LICENSE_ED25519_PUBLIC_KEY_B64 = "";
+export const LICENSE_ED25519_PUBLIC_KEY_B64 =
+  "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic=";
+
+/**
+ * v0.11.3: explicit rollout flag for the Ed25519 session token.
+ *
+ * - `false` (current): a successful server answer WITHOUT a `token` field is
+ *   still accepted so paying users are NOT locked out while the legacy server
+ *   is live and the hardened Cloudflare Worker has not been deployed yet.
+ * - `true`: every successful answer MUST carry a valid signed `token`; legacy
+ *   unsigned responses are rejected (use only once the new Worker is live).
+ *
+ * Responses that DO carry a `token` field are always strictly verified,
+ * regardless of this flag.
+ */
+export const LICENSE_REQUIRE_ED25519_TOKEN = false;
 
 export const LICENSE_TAMPERED_REASON = "检测到安装包被篡改，请从官方渠道重新安装";
 export const LICENSE_TOKEN_INVALID_REASON = "授权令牌校验失败，请重新验证";
@@ -1067,6 +1085,8 @@ export type LicenseManagerOptions = {
   onChange?: (snap: LicenseSnapshot) => void;
   /** v0.11.2: false blocks license unlock (APK signature pin mismatch). */
   integrityOk?: boolean;
+  /** v0.11.3: optional override of LICENSE_REQUIRE_ED25519_TOKEN (tests/rollout). */
+  requireEd25519Token?: boolean;
 };
 
 export class LicenseManager {
@@ -1082,6 +1102,7 @@ export class LicenseManager {
   private verifying = false;
   private lastError = "";
   private integrityOk: boolean;
+  private requireEd25519Token: boolean;
   private cooldownMemory: LicenseCooldownState = emptyCooldownState();
   private listeners = new Set<(snap: LicenseSnapshot) => void>();
 
@@ -1096,6 +1117,7 @@ export class LicenseManager {
     this.machineId = opts.machineId;
     this.machineLabel = opts.machineLabel;
     this.integrityOk = opts.integrityOk !== false;
+    this.requireEd25519Token = opts.requireEd25519Token ?? LICENSE_REQUIRE_ED25519_TOKEN;
     if (opts.onChange) this.listeners.add(opts.onChange);
     this.hydrateFromStorage();
   }
@@ -1318,17 +1340,22 @@ export class LicenseManager {
         this.failWith(key, "bound-other", LICENSE_REASON.boundOther);
         return false;
       }
-      // v0.11.2: when the hardened Ed25519 public key is configured AND the
-      // server returned a session token, verify signature + exp + machine
-      // hash strictly before unlocking. Empty key = live-server compat mode.
-      const serverToken = typeof json.token === "string" ? json.token.trim() : "";
-      if (LICENSE_ED25519_PUBLIC_KEY_B64 && serverToken) {
+      // v0.11.3: if the response carries a `token` field, it MUST pass strict
+      // Ed25519 verification (signature + exp > now + mh === machineHash).
+      // A present-but-empty/malformed/tampered token is rejected immediately —
+      // there is no fallback to unlocking without a valid token.
+      // Responses WITHOUT `token` stay compatible while the rollout flag is
+      // false; with LICENSE_REQUIRE_ED25519_TOKEN = true they are locked out.
+      const hasTokenField = json.token !== undefined && json.token !== null;
+      if (hasTokenField || this.requireEd25519Token) {
+        const serverToken = typeof json.token === "string" ? json.token.trim() : "";
         const machineHash = await computeLicenseMachineHash(this.machineId);
-        const verified = await verifyServerToken(
-          serverToken,
-          LICENSE_ED25519_PUBLIC_KEY_B64,
-          { machineHash, nowMs: now },
-        );
+        const verified: VerifyServerTokenResult = serverToken
+          ? await verifyServerToken(serverToken, LICENSE_ED25519_PUBLIC_KEY_B64, {
+              machineHash,
+              nowMs: now,
+            })
+          : { valid: false, error: "令牌格式错误" };
         if (!verified.valid) {
           this.failWith(
             key,

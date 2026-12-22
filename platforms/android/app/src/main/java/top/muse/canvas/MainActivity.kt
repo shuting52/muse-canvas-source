@@ -68,8 +68,8 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    // v0.11.0: pure-white minimalist launch surface (no blue flash on cold start).
-    private val cBg = Color.parseColor("#FFFFFF")
+    // v0.11.3: warm-cream hand-drawn sketchbook launch surface (#FFFDF7, no flash).
+    private val cBg = Color.parseColor("#FFFDF7")
     // v0.11.0: true while KeepAliveService is active — lifecycle hooks must
     // NEVER pause WebView timers / JS execution in that state.
     @Volatile private var keepAliveActive = false
@@ -102,9 +102,9 @@ class MainActivity : Activity() {
         return ASSET_ENTRY
     }
 
-    // v0.11.0: pure-white launch surface (#FFFFFF) + dark system-bar icons so
-    // the minimalist Home Page has no blue/dark flash and the clock/battery
-    // glyphs stay legible against white. API 30+ uses WindowInsetsController, API 26–29
+    // v0.11.3: warm-cream launch surface (#FFFDF7) + dark system-bar icons so
+    // the hand-drawn sketchbook Home Page has no blue/dark flash and the clock/battery
+    // glyphs stay legible against cream. API 30+ uses WindowInsetsController, API 26–29
     // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
     //
     // v0.9.2 hotfix: NEVER call this before setContentView()! On v0.9.1 this
@@ -222,9 +222,9 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:#ffffff;color:#111827;font-family:sans-serif;padding:24px;text-align:center}
-                        h1{font-size:20px;margin:0 0 10px}p{color:#6b7280;font-size:14px;line-height:1.8;margin:0}
-                        code{color:#2563eb}</style></head><body><div>
+                        background:#FFFDF7;color:#2D2A26;font-family:sans-serif;padding:24px;text-align:center}
+                        h1{font-size:20px;margin:0 0 10px}p{color:#6E665C;font-size:14px;line-height:1.8;margin:0}
+                        code{color:#1F5F87}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
                         <p>APK 里缺少 <code>assets/web/index.html</code>。<br>
                         请在源码仓库根目录运行 <code>bun run build:standalone:android</code> 后重新构建 APK。</p>

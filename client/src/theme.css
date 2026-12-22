@@ -1,9 +1,10 @@
-/* Clean flat theme (v0.9.7 — Liquid Glass theme removed).
-   The canvas workspace keeps its dark blue-black surface; floating layers
-   are plain flat surfaces with a subtle 1px border and a soft shadow (no
-   backdrop-filter, no specular rims, no rainbow dispersion edges, no spring
-   pill physics). The Home Page keeps the airy light-blue gradient
-   (#EBF7FF → #CFE9FF → #B0DAFF) with crisp white cards and deep-navy text. */
+/* Hand-drawn cute sketchbook theme (v0.11.3 — 手绘可爱风).
+   The infinite canvas workspace keeps its dark blue-black surface untouched
+   so canvas pan/zoom and animated flow edges stay fast. The Home Page is a
+   warm-cream (#FFFDF7) dot-grid sketchbook with #FFFEF9 cards, hand-drawn
+   2px #2D2A26 ink borders, asymmetric playful corners, crisp hard offset
+   shadows (3px 3.5px 0 #2D2A26), pastel sky (#7CC4FA) / butter (#FFE58F)
+   CTAs and chips. Zero backdrop-filter, zero blur, zero spring physics. */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -45,10 +46,11 @@ html,
 body {
   height: 100%;
   margin: 0;
-  /* v0.11.0: the app opens on a pure-white minimalist Home Page, so the
-     document floor is #FFFFFF to avoid any blue/dark launch or overscroll
-     flash. The canvas workspace paints its own dark --bg surface on top. */
-  background-color: #ffffff;
+  /* v0.11.3: the app opens on a warm-cream hand-drawn sketchbook Home Page,
+     so the document floor is #FFFDF7 to avoid any blue/dark launch or
+     overscroll flash. The canvas workspace paints its own dark --bg surface
+     on top. */
+  background-color: #fffdf7;
   background-image: none;
   color: var(--text);
   font-family:
@@ -295,41 +297,43 @@ button {
 }
 
 /* Portalled ··· menu uses data-appearance="light" (outside .home-minimal). */
+/* Portalled ··· menu outside .home-minimal: same hand-drawn cute theme. */
 .lg-menu-popup[data-appearance="light"] {
-  color: #0a2239;
-  background: #ffffff;
-  border: 1px solid rgba(15, 41, 72, 0.08);
-  box-shadow: 0 12px 32px rgba(15, 76, 129, 0.16);
+  color: #2d2a26;
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  box-shadow: 3px 4px 0 #2d2a26;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item {
-  color: #163b5c;
+  color: #2d2a26;
+  border-radius: 12px 15px 13px 14px / 14px 13px 15px 12px;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:hover,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:focus-visible {
-  background: rgba(15, 106, 214, 0.08);
+  background: #fff0b3;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-current,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-checked {
-  background: #e6f2ff;
-  color: #0f7af5;
+  background: #d9f0ff;
+  color: #2d2a26;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-icon {
-  color: #0f7af5;
+  color: #2d2a26;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-subtitle,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-detail,
 .lg-menu-popup[data-appearance="light"] .lg-menu-heading {
-  color: #486b8c;
+  color: #6e665c;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive .lg-menu-item-icon {
-  color: #be123c;
+  color: #b42318;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-separator {
-  background: rgba(15, 41, 72, 0.08);
+  background: rgba(45, 42, 38, 0.25);
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-actions {
-  background: #f4f9ff;
+  background: #fff9ec;
 }
 
 /* ---------- Flat segmented control / tab bar (client/src/liquidGlass.tsx) ----------
@@ -693,22 +697,29 @@ button {
   }
 }
 
-/* ---------- Pure-white minimalist Home Page (v0.11.0, Notion/Linear style) ---------- */
-/* Palette: #FFFFFF / #F7F8FA surface · #E6E8EC 1px border · #111827 ink ·
-   #6B7280 secondary ink · #2563EB accent · 0 1px 2px rgba(0,0,0,0.04) shadow.
-   The infinite canvas editor keeps its dark theme untouched. */
+/* ---------- Hand-drawn cute sketchbook Home Page (v0.11.3) ---------- */
+/* Palette: #FFFDF7 warm cream dot-grid paper · #FFFEF9 / #FFFFFF cards ·
+   #2D2A26 charcoal ink hand-drawn 2px border · 3px 3.5px 0 #2D2A26 hard
+   offset shadow · #6E665C secondary ink · #7CC4FA pastel sky primary CTA ·
+   #FFE58F pastel butter highlight · #D9F0FF / #FFF0B3 active chips ·
+   #FFD9CF / #B42318 danger · #D1FADF / #067647 success.
+   Crisp high contrast, zero blur / zero backdrop-filter. The infinite canvas
+   editor keeps its dark theme untouched so pan/zoom and animated flow edges
+   stay fast. */
 
 .home-minimal {
   position: relative;
   color-scheme: light;
-  color: #111827;
-  background-color: #ffffff;
-  background-image: none;
+  color: #2d2a26;
+  background-color: #fffdf7;
+  background-image: radial-gradient(#e7e1d3 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
 .home-minimal .home-ambient-grid {
-  background-image: linear-gradient(180deg, #f7f8fa 0%, #ffffff 260px);
-  background-size: 100% 100%;
+  background-color: #fffdf7;
+  background-image: radial-gradient(#e7e1d3 1px, transparent 1px);
+  background-size: 22px 22px;
   opacity: 1;
 }
 
@@ -750,157 +761,192 @@ button {
   backdrop-filter: none !important;
 }
 
-/* Clean white cards: crisp 1px #E6E8EC border + 0 1px 2px crisp shadow. */
+/* Hand-drawn sketchbook cards: #FFFEF9 fill, 2px #2D2A26 ink border,
+   playful asymmetric corners, crisp 3px 3.5px 0 hard offset shadow. */
 .home-minimal .lg-card,
 .home-minimal .glass {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 18px 22px 20px 16px / 20px 16px 22px 18px;
+  box-shadow: 3px 3.5px 0 #2d2a26;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
+}
+
+.home-minimal article {
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 18px 22px 20px 16px / 20px 16px 22px 18px;
+  box-shadow: 3px 3.5px 0 #2d2a26;
 }
 
 .home-minimal .glass-strong {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 8px 24px rgba(17, 24, 39, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
-  color: #111827;
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
+  box-shadow: 4px 5px 0 #2d2a26;
+  color: #2d2a26;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 
-.home-minimal .glass-active {
-  background: #2563eb;
-  border-color: #2563eb;
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.24);
+.home-minimal .glass-soft {
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+  color: #2d2a26;
 }
 
-/* Segmented/category track: crisp white capsule + accent pill. */
+.home-minimal .glass-active {
+  background: #fff0b3;
+  border-color: #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+  color: #2d2a26;
+}
+
+/* Segmented/category track: cream hand-drawn capsule + pastel active chip. */
 .home-minimal .lg-glass {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  color: #6b7280;
+  background: #fffef9;
+  border: 1.8px solid #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+  color: #6e665c;
 }
 .home-minimal .lg-item {
-  color: #6b7280;
+  color: #6e665c;
 }
 .home-minimal .lg-item.lg-active,
 .home-minimal .lg-segmented .lg-segment-item.lg-active {
-  background: #eff6ff;
-  color: #2563eb;
+  background: #d9f0ff;
+  border: 1.8px solid #2d2a26;
+  color: #2d2a26;
+  box-shadow: 1.5px 2px 0 #2d2a26;
 }
 
 .home-minimal .lg-chip-scroll .lg-glass {
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: #fffef9;
+  border: 1.8px solid #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
 }
 
-/* Bottom tab bar: clean minimalist white bar with hairline border. */
+/* Bottom tab bar: floating warm-cream sketchbook pill bar, butter active tab. */
 .home-minimal .app-tabbar {
-  color: #111827;
+  color: #2d2a26;
 }
 .home-minimal .lg-tabbar {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 16px rgba(17, 24, 39, 0.05);
+  background: #fffdf7;
+  border: 2.5px solid #2d2a26;
+  border-radius: 26px 30px 27px 29px / 29px 26px 30px 27px;
+  box-shadow: 3px 4px 0 #2d2a26;
 }
 .home-minimal .lg-tabbar .lg-tab-item {
-  color: #6b7280;
+  color: #6e665c;
+  border: 2px solid transparent;
+  border-radius: 999px;
 }
 .home-minimal .lg-tabbar .lg-tab-item.lg-active {
-  background: #eff6ff;
-  color: #2563eb;
+  background: #ffe58f;
+  color: #2d2a26;
+  border-color: #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+}
+.home-minimal .lg-tabbar .lg-tab-item:active {
+  background: #dceeff;
 }
 
-/* ---------- Typography: #111827 ink -> #6B7280 secondary ---------- */
+/* ---------- Typography: #2D2A26 ink -> #6E665C secondary ---------- */
 .home-minimal [class~="text-white"] {
-  color: #111827;
+  color: #2d2a26;
 }
 .home-minimal [class~="text-white/85"],
 .home-minimal [class~="text-white/80"],
 .home-minimal [class~="text-white/75"],
 .home-minimal [class~="text-white/70"],
 .home-minimal [class~="text-white/65"] {
-  color: #374151;
+  color: #4a443c;
 }
 .home-minimal [class~="text-white/60"],
 .home-minimal [class~="text-white/55"],
 .home-minimal [class~="text-white/50"],
 .home-minimal [class~="text-white/45"] {
-  color: #6b7280;
+  color: #6e665c;
 }
 .home-minimal [class~="text-white/40"],
 .home-minimal [class~="text-white/35"],
 .home-minimal [class~="text-white/30"],
 .home-minimal [class~="text-white/25"] {
-  color: #9ca3af;
+  color: #968d80;
 }
 .home-minimal [class~="placeholder:text-white/35"]::placeholder,
 .home-minimal [class~="placeholder:text-white/30"]::placeholder {
-  color: #9ca3af;
+  color: #a59b8d;
   opacity: 1;
 }
 .home-minimal [class~="hover:text-white"]:hover,
 .home-minimal [class~="hover:text-white/75"]:hover {
-  color: #111827;
+  color: #2d2a26;
 }
 .home-minimal [class~="text-cyan-200"],
 .home-minimal [class~="text-cyan-200/80"],
 .home-minimal [class~="text-cyan-200/90"] {
-  color: #2563eb;
+  color: #1f5f87;
 }
 .home-minimal [class~="text-cyan-100"] {
-  color: #1d4ed8;
+  color: #184e70;
 }
 .home-minimal [class~="text-cyan-300"],
 .home-minimal [class~="text-cyan-300/80"],
 .home-minimal [class~="text-cyan-300/70"] {
-  color: #2563eb;
+  color: #1f5f87;
 }
 .home-minimal [class~="text-emerald-100"],
 .home-minimal [class~="text-emerald-200"],
 .home-minimal [class~="text-emerald-300"] {
-  color: #047857;
+  color: #067647;
 }
 .home-minimal [class~="text-rose-100"],
 .home-minimal [class~="text-rose-200"],
 .home-minimal [class~="text-rose-300"] {
-  color: #be123c;
+  color: #b42318;
 }
 .home-minimal [class~="text-amber-200"],
 .home-minimal [class~="text-amber-200/90"] {
-  color: #b45309;
+  color: #8a5a00;
 }
 .home-minimal [class~="text-sky-200"] {
-  color: #0369a1;
+  color: #1f5f87;
 }
 .home-minimal [class~="text-violet-200"] {
-  color: #6d28d9;
+  color: #6b3fa0;
 }
 .home-minimal [class~="text-[var(--dim)]"],
 .home-minimal [class~="text-[#8b8f9a]"],
 .home-minimal [class~="text-[#a7abb8]"] {
-  color: #6b7280;
+  color: #6e665c;
 }
 .home-minimal [class~="text-[var(--text)]"] {
-  color: #111827;
+  color: #2d2a26;
 }
 .home-minimal [class~="text-[#e8f4ff]"],
 .home-minimal [class~="text-[#dbe6fa]"] {
-  color: #374151;
+  color: #2d2a26;
 }
 .home-minimal [class~="text-[#c4b5fd]"] {
-  color: #6d28d9;
+  color: #6b3fa0;
 }
 .home-minimal [class~="text-[#6d7180]"] {
-  color: #6b7280;
+  color: #6e665c;
 }
 .home-minimal [class~="text-[#c9cdd6]"],
 .home-minimal [class~="text-[#d5d9e3]"],
 .home-minimal [class~="text-[#d8d8de]"],
 .home-minimal [class~="text-[#d8dbe3]"] {
-  color: #4b5563;
+  color: #4a443c;
+}
+.home-minimal [class~="text-[#0a2239]"] {
+  color: #2d2a26;
+}
+.home-minimal [class~="text-black"] {
+  color: #2d2a26;
 }
 
 /* ---------- Light surfaces, inputs, borders, scrims ---------- */
@@ -912,33 +958,33 @@ button {
 .home-minimal [class~="bg-white/5"],
 .home-minimal [class~="bg-white/[0.02]"],
 .home-minimal [class~="bg-white/[0.03]"] {
-  background-color: #f7f8fa;
+  background-color: #fff9ec;
 }
 .home-minimal [class~="bg-white/8"],
 .home-minimal [class~="bg-white/6"] {
-  background-color: #f3f4f6;
+  background-color: #fff5de;
 }
 .home-minimal [class~="bg-white/10"] {
-  background-color: rgba(17, 24, 39, 0.06);
+  background-color: rgba(45, 42, 38, 0.08);
 }
 .home-minimal [class~="bg-white/15"] {
-  background-color: rgba(17, 24, 39, 0.08);
+  background-color: rgba(45, 42, 38, 0.12);
 }
 .home-minimal [class~="bg-white/25"] {
-  background-color: rgba(17, 24, 39, 0.12);
+  background-color: rgba(45, 42, 38, 0.18);
 }
 .home-minimal [class~="bg-black/20"],
 .home-minimal [class~="bg-black/25"],
 .home-minimal [class~="bg-black/30"],
 .home-minimal [class~="bg-black/35"],
 .home-minimal [class~="bg-black/40"] {
-  background-color: #ffffff;
+  background-color: #fffef9;
 }
 .home-minimal .fixed[class~="bg-black/60"] {
-  background-color: rgba(17, 24, 39, 0.36);
+  background-color: rgba(45, 42, 38, 0.36);
 }
 .home-minimal [class~="bg-black/70"] {
-  background-color: rgba(17, 24, 39, 0.36);
+  background-color: rgba(45, 42, 38, 0.36);
 }
 .home-minimal [class~="border-white/10"],
 .home-minimal [class~="border-white/15"],
@@ -947,20 +993,27 @@ button {
 .home-minimal [class~="border-white/[0.08]"],
 .home-minimal [class~="border-white/[0.12]"],
 .home-minimal [class~="border-white/20"] {
-  border-color: #e6e8ec;
+  border-color: #2d2a26;
 }
+.home-minimal [class~="border-cyan-300/15"],
 .home-minimal [class~="border-cyan-300/20"],
-.home-minimal [class~="border-cyan-300/25"] {
-  border-color: #bfdbfe;
+.home-minimal [class~="border-cyan-300/25"],
+.home-minimal [class~="border-cyan-300/30"],
+.home-minimal [class~="border-emerald-300/30"],
+.home-minimal [class~="border-emerald-300/25"],
+.home-minimal [class~="border-amber-300/30"],
+.home-minimal [class~="border-rose-300/30"],
+.home-minimal [class~="border-rose-400/20"] {
+  border-color: #2d2a26;
 }
 .home-minimal [class~="border-cyan-300/50"] {
-  border-color: #2563eb;
+  border-color: #2d2a26;
 }
 .home-minimal [class~="focus-within:border-cyan-300/50"]:focus-within,
 .home-minimal [class~="focus:border-cyan-300/50"]:focus,
 .home-minimal [class~="focus:border-cyan-300"]:focus,
 .home-minimal [class~="focus:border-cyan-300/40"]:focus {
-  border-color: #2563eb;
+  border-color: #2d2a26;
 }
 .home-minimal [class~="hover:bg-white/10"]:hover,
 .home-minimal [class~="hover:bg-white/[0.04]"]:hover,
@@ -969,64 +1022,126 @@ button {
 .home-minimal [class~="hover:bg-white/5"]:hover,
 .home-minimal [class~="hover:bg-white/12"]:hover,
 .home-minimal [class~="hover:bg-white/20"]:hover {
-  background-color: #f3f4f6;
+  background-color: #fff0b3;
 }
-.home-minimal [class~="bg-cyan-300"] {
-  background: #2563eb;
-  color: #ffffff;
+.home-minimal [class~="bg-cyan-300"],
+.home-minimal [class~="bg-cyan-400"] {
+  background: #7cc4fa;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  border-radius: 999px;
+  box-shadow: 2px 2.5px 0 #2d2a26;
 }
 .home-minimal [class~="bg-rose-500"] {
-  background-color: #dc2626;
+  background-color: #ffd9cf;
+  color: #b42318;
+}
+.home-minimal [class~="bg-rose-400"] {
+  background-color: #ffd9cf;
+  color: #b42318;
+}
+.home-minimal [class~="bg-emerald-400"] {
+  background-color: #d1fadf;
+  color: #067647;
 }
 .home-minimal [class~="from-[#33A8FF]"] {
   background-image: none !important;
-  background-color: #2563eb !important;
+  background-color: #7cc4fa !important;
+  color: #2d2a26 !important;
+  border: 2px solid #2d2a26;
+  border-radius: 999px;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+}
+.home-minimal [class~="bg-gradient-to-r"][class~="from-[#33A8FF]"]:active,
+.home-minimal [class~="bg-cyan-300"]:active,
+.home-minimal [class~="from-[#33A8FF]"]:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: none;
 }
 .home-minimal [class~="bg-cyan-300/15"],
 .home-minimal [class~="bg-cyan-400/15"],
 .home-minimal [class~="bg-cyan-300/10"],
+.home-minimal [class~="bg-cyan-400/10"],
+.home-minimal [class~="bg-cyan-300/[0.05]"],
 .home-minimal [class~="bg-violet-300/15"],
 .home-minimal [class~="bg-sky-300/15"],
 .home-minimal [class~="bg-emerald-300/15"],
-.home-minimal [class~="bg-rose-400/15"] {
-  background-color: #eff6ff;
+.home-minimal [class~="bg-emerald-400/15"],
+.home-minimal [class~="bg-emerald-400/10"],
+.home-minimal [class~="bg-amber-300/10"],
+.home-minimal [class~="bg-rose-400/15"],
+.home-minimal [class~="bg-rose-400/10"],
+.home-minimal [class~="bg-rose-500/15"],
+.home-minimal [class~="bg-rose-500/10"] {
+  background-color: #fff0b3;
+}
+.home-minimal [class~="bg-sky-300/15"],
+.home-minimal [class~="bg-violet-300/15"] {
+  background-color: #d9f0ff;
 }
 
-/* Dialog panels: crisp white flat card. */
+/* Chips (status pills / category pills): hand-drawn rounded chips. */
+.home-minimal [class~="rounded-full"][class~="border"] {
+  border-width: 1.8px;
+  border-color: #2d2a26;
+}
+
+/* Tactile hand-drawn press feedback for buttons & pills on Home. */
+.home-minimal button,
+.home-minimal [role="button"],
+.home-minimal [role="tab"],
+.home-minimal [role="radio"] {
+  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease;
+}
+.home-minimal button:active:not(:disabled),
+.home-minimal [role="button"]:active:not(:disabled),
+.home-minimal [role="tab"]:active:not(:disabled),
+.home-minimal [role="radio"]:active:not(:disabled) {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: none !important;
+}
+
+/* Dialog panels: warm cream hand-drawn sketchbook cards. */
 .home-minimal [class~="bg-[#111318]"],
 .home-minimal [class~="bg-[#1f1f26]"] {
-  background: #ffffff;
-  border-color: #e6e8ec;
-  color: #111827;
-  box-shadow: 0 16px 40px rgba(17, 24, 39, 0.12), 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
+  color: #2d2a26;
+  box-shadow: 4px 5px 0 #2d2a26;
 }
 .home-minimal .shadow-2xl {
-  box-shadow: 0 16px 40px rgba(17, 24, 39, 0.12);
+  box-shadow: 4px 5px 0 #2d2a26;
 }
 .home-minimal .shadow-lg {
-  box-shadow: 0 4px 12px rgba(17, 24, 39, 0.08);
+  box-shadow: 2px 2.5px 0 #2d2a26;
 }
 
 /* Hero card + account/settings sections */
 .home-minimal section[aria-label="新建画布创作"] {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
+  box-shadow: 3.5px 4px 0 #2d2a26;
 }
 .home-minimal section[aria-label="新建画布创作"] > button {
-  background: #f7f8fa;
-  border: 1px dashed #e6e8ec;
-  box-shadow: none;
+  background: #fff9ec;
+  border: 2px dashed #2d2a26;
+  border-radius: 16px 20px 18px 14px / 18px 14px 20px 16px;
+  box-shadow: 2px 2.5px 0 rgba(45, 42, 38, 0.25);
 }
 .home-minimal section[aria-label="Muse.ai 账号"] {
-  background: #ffffff;
-  border: 1px solid #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
+  box-shadow: 3px 3.5px 0 #2d2a26;
+  background-image: none !important;
 }
 .home-minimal section[aria-label="连接与设置"] {
-  background-color: #ffffff;
-  border-color: #e6e8ec;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  background-color: #fffef9;
+  border: 2px solid #2d2a26;
+  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
+  box-shadow: 3px 3.5px 0 #2d2a26;
 }
 
 /* ---------- Restore media overlays and colored pills ----------
@@ -1052,41 +1167,41 @@ button {
   background-color: rgba(255, 255, 255, 0.18);
 }
 .home-minimal .home-media .glass {
-  background: rgba(17, 24, 39, 0.58);
+  background: rgba(45, 42, 38, 0.62);
   border-color: rgba(255, 255, 255, 0.28);
   box-shadow: none;
   color: #ffffff;
 }
 
-/* Selected model card and primary/solid colored buttons keep white ink. */
+/* Selected model card and primary/solid colored buttons: ink stays crisp. */
 .home-minimal .glass-active [class~="text-white"],
 .home-minimal .glass-active [class~="text-cyan-200"] {
-  color: #ffffff;
+  color: #2d2a26;
 }
 .home-minimal .glass-active [class~="text-white/45"] {
-  color: rgba(255, 255, 255, 0.84);
+  color: #6e665c;
 }
 .home-minimal .glass-active [class~="bg-black/40"] {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.55);
 }
 .home-minimal [class~="from-[#33A8FF]"][class~="text-white"],
 .home-minimal [class~="bg-gradient-to-r"][class~="text-white"],
 .home-minimal [class~="bg-gradient-to-br"][class~="text-white"],
 .home-minimal [class~="bg-rose-500"][class~="text-white"],
 .home-minimal [class~="bg-rose-400"][class~="text-white"] {
-  color: #ffffff;
+  color: #2d2a26;
 }
 .home-minimal [class~="bg-cyan-300"][class~="text-black"] {
-  color: #ffffff;
+  color: #2d2a26;
 }
 
 .home-minimal input,
 .home-minimal textarea {
-  caret-color: #2563eb;
+  caret-color: #2d2a26;
 }
 
 .home-minimal input::placeholder,
 .home-minimal textarea::placeholder {
-  color: #9ca3af;
+  color: #a59b8d;
   opacity: 1;
 }
