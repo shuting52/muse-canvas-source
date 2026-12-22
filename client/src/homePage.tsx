@@ -8,6 +8,8 @@
 // cards (full-bleed cover + dark bottom gradient, crisp text never clipped)
 // including @Allin1828's X Muse Video2 prompt card.
 //
+// v0.8.8: Muse space slug/URL is configurable (auto-detected when the
+// configured slug answers 403/404), duplicate status text fixed.
 // v0.8.7: X prompt cards keep only cover/play/title; preview video plays
 // unmuted with a tap-to-unmute fallback if autoplay with sound is blocked.
 // (GlassTabBar / GlassTab, GlassSegmented / GlassSegmentedItem, GlassMenu
@@ -40,8 +42,9 @@ import {
 } from "./standalone/backend";
 import { ActionError } from "./standalone/errors";
 import {
+  getMuseSpaceSlug,
+  getMuseSpaceUrl,
   hasNativeMuseBridge,
-  MUSE_SPACE_URL,
   openMuseLogin,
   logoutMuse,
 } from "./standalone/museClient";
@@ -904,7 +907,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.7");
+  const [versionName, setVersionName] = useState("0.8.8");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   // The tab-bar dock collapses/reveals from the scroll container: hide while
@@ -1020,7 +1023,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.7");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.8");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2873,9 +2876,9 @@ export function HomePage({
             </p>
             <p className="mt-0.5 text-xs leading-relaxed text-white/50">
               {muse.loggedIn && muse.spaceAccess
-                ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}；生成、Agent、画布全部直连 Muse 空间「Muse无限画布」。`
+                ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}；生成、Agent、画布全部直连 Muse 空间「${muse.spaceSlug || getMuseSpaceSlug()}」。`
                 : muse.loggedIn
-                  ? muse.note ?? "当前账号访问不了空间「Muse无限画布」，请用空间所有者账号登录。"
+                  ? muse.note ?? `当前账号访问不了空间「${muse.spaceSlug || getMuseSpaceSlug()}」，请在「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接。`
                   : "登录 Muse.ai 后自动识别，直接在 App 内调用 Muse 生成，不用再配后端。"}
             </p>
           </div>
@@ -2918,7 +2921,7 @@ export function HomePage({
           )}
           {muse.loggedIn && muse.spaceAccess && (
             <a
-              href={MUSE_SPACE_URL}
+              href={getMuseSpaceUrl(muse.spaceSlug || getMuseSpaceSlug())}
               target="_blank"
               rel="noreferrer"
               className="text-xs text-cyan-200/80 underline underline-offset-2"
@@ -2952,7 +2955,7 @@ export function HomePage({
               {getConfiguredBackendBase()
                 ? resolveActionEndpoint()
                 : muse.loggedIn && muse.spaceAccess
-                  ? "自动：Muse 空间 · Muse无限画布"
+                  ? `自动：Muse 空间 · ${muse.spaceSlug || getMuseSpaceSlug()}`
                   : "未配置 · 默认 ./actions"}
             </span>
           </span>

@@ -3,28 +3,191 @@
 // The standalone app (Android APK / Windows / Web) can run without any custom
 // backend: the user signs in to https://muse.ai inside the in-app login sheet
 // (Android WebView / Electron login window) and the app detects the session
-// automatically. Once logged in with access to the private space
-// 「Muse无限画布」(slug `libtvshi-wu-xian-hua-bu`), every typed action
-// (`listCanvases`, `createCanvas`, `enqueueGeneration`, `sendAgentMessage`, …)
-// is POSTed to that space's own runtime endpoint
-// `https://muse.ai/s/libtvshi-wu-xian-hua-bu/actions` with the user's Muse
-// session cookies — so AI generation runs directly on Muse, with no CORS
-// problem (the native bridge performs the request with HttpURLConnection and
-// the WebView CookieManager; Electron does the same in the main process).
+// automatically. Once logged in with access to the user's Muse space (the
+// default fallback is slug `libtvshi-wu-xian-hua-bu`, but users can configure
+// their own slug / space URL), every typed action (`listCanvases`,
+// `createCanvas`, `enqueueGeneration`, `sendAgentMessage`, …) is POSTed to
+// that space's own runtime endpoint `https://muse.ai/s/<slug>/actions` with
+// the user's Muse session cookies — so AI generation runs directly on Muse,
+// with no CORS problem (the native bridge performs the request with
+// HttpURLConnection and the WebView CookieManager; Electron does the same in
+// the main process).
 //
 // Detection:
 //   1. Android/Electron bridge `getMuseAuthStatus()` reports whether session
 //      cookies exist (native CookieManager / Electron session cookies).
-//   2. A real action probe (`listCanvases`) against the space endpoints proves
-//      the session works: HTTP 2xx → loggedIn + spaceAccess; 403 → logged in
-//      but this account cannot access the space; 401 → session expired.
+//   2. A real action probe (`listCanvases`) against the configured space
+//      endpoint proves the session works: HTTP 2xx → loggedIn + spaceAccess;
+//      401 → session expired. When the configured slug answers 403 / 404 the
+//      client attempts a read-only discovery (GET /api/spaces, /s, /, /api/me)
+//      and probes candidate slugs until one answers HTTP 2xx, saving the first
+//      accessible slug automatically. If none works, the state stays
+//      `loggedIn: true, spaceAccess: false` with guidance to enter their own
+//      space link/slug in the settings.
 // The result is cached in localStorage so `invokeAction` can route
 // synchronously on the next request.
 
 export const MUSE_ORIGIN = "https://muse.ai";
-export const MUSE_SPACE_SLUG = "libtvshi-wu-xian-hua-bu";
-export const MUSE_SPACE_URL = `${MUSE_ORIGIN}/s/${MUSE_SPACE_SLUG}`;
-export const MUSE_ACTION_ENDPOINT = `${MUSE_SPACE_URL}/actions`;
+/** Fallback space slug only — users can configure their own space. */
+export const DEFAULT_MUSE_SPACE_SLUG = "libtvshi-wu-xian-hua-bu";
+/** localStorage key holding the user's configured Muse space slug. */
+export const MUSE_SPACE_SLUG_STORAGE_KEY = "muse-canvas-muse-space-slug";
+export const MUSE_SPACE_SLUG_CHANGE_EVENT = "muse-space-slug-changed";
+
+// ---------- Configurable Muse space slug / URL ----------
+// Accepts a bare slug (`my-canvas`), a space URL
+// (`https://muse.ai/s/my-canvas`) or an actions URL
+// (`https://muse.ai/s/my-canvas/actions`) and normalizes it to the slug.
+const SPACE_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const spaceSlugListeners = new Set<() => void>();
+
+function notifySpaceSlugChanged(): void {
+  for (const fn of spaceSlugListeners) {
+    try {
+      fn();
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+  try {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent(MUSE_SPACE_SLUG_CHANGE_EVENT));
+    }
+  } catch {
+    /* CustomEvent unavailable */
+  }
+}
+
+export function subscribeMuseSpaceSlug(fn: () => void): () => void {
+  spaceSlugListeners.add(fn);
+  return () => spaceSlugListeners.delete(fn);
+}
+
+/** Normalize a Muse space slug / URL into the bare slug ("" when invalid). */
+export function parseMuseSpaceSlug(input: string | null | undefined): string {
+  let raw = typeof input === "string" ? input.trim() : "";
+  if (!raw) return "";
+  raw = raw.replace(/^[<"'\s]+|[>"'\s]+$/g, "");
+  const pathMatch = raw.match(/(?:^|\/)s\/([^/?#\s]+)/i);
+  const captured = pathMatch?.[1];
+  if (captured) {
+    try {
+      raw = decodeURIComponent(captured);
+    } catch {
+      raw = captured;
+    }
+  } else if (/^https?:\/\//i.test(raw)) {
+    try {
+      const url = new URL(raw);
+      const q = url.searchParams.get("space") ?? url.searchParams.get("slug");
+      if (!q) return "";
+      raw = q.trim();
+    } catch {
+      return "";
+    }
+  }
+  raw = raw.replace(/^\/+|\/+$/g, "");
+  if (!raw || !SPACE_SLUG_PATTERN.test(raw)) return "";
+  return raw;
+}
+
+function getStoredMuseSpaceSlug(): string {
+  const storage = safeStorage();
+  if (!storage) return "";
+  try {
+    return parseMuseSpaceSlug(storage.getItem(MUSE_SPACE_SLUG_STORAGE_KEY));
+  } catch {
+    return "";
+  }
+}
+
+function writeStoredMuseSpaceSlug(slug: string): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(MUSE_SPACE_SLUG_STORAGE_KEY, slug);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+function syncMuseSpaceSlugToNative(slug: string): void {
+  const bridge = hasNativeMuseBridge();
+  if (!bridge) return;
+  try {
+    if (bridge === "android") window.MuseAndroid?.setMuseSpaceSlug?.(slug);
+    else window.MuseDesktop?.setMuseSpaceSlug?.(slug);
+  } catch {
+    /* optional bridge method */
+  }
+}
+
+/**
+ * Current Muse space slug. Reads localStorage first, then the native
+ * preference (Android SharedPreferences / Electron userData) and finally
+ * falls back to DEFAULT_MUSE_SPACE_SLUG.
+ */
+export function getMuseSpaceSlug(): string {
+  const stored = getStoredMuseSpaceSlug();
+  if (stored) return stored;
+  const bridge = hasNativeMuseBridge();
+  if (bridge) {
+    try {
+      const raw =
+        bridge === "android"
+          ? window.MuseAndroid?.getMuseSpaceSlug?.()
+          : window.MuseDesktop?.getMuseSpaceSlug?.();
+      const slug = parseMuseSpaceSlug(typeof raw === "string" ? raw : "");
+      if (slug) {
+        writeStoredMuseSpaceSlug(slug);
+        return slug;
+      }
+    } catch {
+      /* fall back to default */
+    }
+  }
+  return DEFAULT_MUSE_SPACE_SLUG;
+}
+
+/**
+ * Save the user's Muse space slug (localStorage + native preferences).
+ * Accepts a bare slug or a full `https://muse.ai/s/<slug>` / actions URL.
+ * Empty input restores the default slug. Throws on an invalid non-empty input.
+ */
+export function setMuseSpaceSlug(input: string): string {
+  const raw = (input ?? "").trim();
+  const slug = raw ? parseMuseSpaceSlug(raw) : DEFAULT_MUSE_SPACE_SLUG;
+  if (!slug) {
+    throw new Error(
+      `无法识别 Muse 空间地址「${raw}」：请填写空间 slug（如 my-canvas）或完整链接 https://muse.ai/s/my-canvas`,
+    );
+  }
+  writeStoredMuseSpaceSlug(slug);
+  syncMuseSpaceSlugToNative(slug);
+  notifySpaceSlugChanged();
+  return slug;
+}
+
+export function getMuseSpaceUrl(slug?: string): string {
+  const resolved = parseMuseSpaceSlug(slug) || getMuseSpaceSlug();
+  return `${MUSE_ORIGIN}/s/${resolved}`;
+}
+
+export function getMuseSpaceActionsUrl(slug?: string): string {
+  return `${getMuseSpaceUrl(slug)}/actions`;
+}
+
+// Adopt a slug captured by the native login sheet (e.g. the user navigated to
+// their own /s/<slug> inside MuseAuthActivity / the Electron login window).
+function adoptNativeSpaceSlug(native: { spaceSlug?: string } | null): void {
+  if (!native?.spaceSlug) return;
+  const slug = parseMuseSpaceSlug(native.spaceSlug);
+  if (!slug) return;
+  if (getStoredMuseSpaceSlug() !== slug) {
+    writeStoredMuseSpaceSlug(slug);
+    notifySpaceSlugChanged();
+  }
+}
 
 // v2 (v0.8.1): v1 caches could contain the old false-positive
 // "loggedIn: true" from anonymous cookies — start clean.
@@ -48,6 +211,8 @@ export type MuseAuthStatus = {
   spaceAccess: boolean;
   /** Whether the space probe actually reached muse.ai (false = unknown/offline). */
   spaceChecked: boolean;
+  /** The Muse space slug this status refers to. */
+  spaceSlug?: string;
   profile: MuseProfile;
   source: MuseAuthSource;
   checkedAt: number;
@@ -108,6 +273,8 @@ export function getCachedMuseAuth(): MuseAuthStatus {
       loggedIn: Boolean(parsed.loggedIn),
       spaceAccess: Boolean(parsed.spaceAccess),
       spaceChecked: Boolean(parsed.spaceChecked),
+      spaceSlug:
+        typeof parsed.spaceSlug === "string" ? parseMuseSpaceSlug(parsed.spaceSlug) || undefined : undefined,
       profile:
         parsed.profile && typeof parsed.profile === "object"
           ? {
@@ -215,6 +382,7 @@ type NativeAuthInfo = {
   hasSessionCookies: boolean;
   authCookie: boolean;
   spaceAccess: boolean;
+  spaceSlug?: string;
   profile: MuseProfile;
   updatedAt: number;
 };
@@ -225,11 +393,13 @@ function parseNativeAuth(raw: string | null | undefined): NativeAuthInfo | null 
     const p = JSON.parse(raw) as Record<string, unknown>;
     const prof = (p.profile ?? {}) as Record<string, unknown>;
     const pick = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+    const rawSlug = pick(p.spaceSlug);
     return {
       loggedIn: Boolean(p.loggedIn),
       hasSessionCookies: Boolean(p.hasSessionCookies),
       authCookie: Boolean(p.authCookie),
       spaceAccess: Boolean(p.spaceAccess),
+      spaceSlug: rawSlug ? parseMuseSpaceSlug(rawSlug) || undefined : undefined,
       profile: {
         name: pick(prof.name) ?? pick(p.profileName),
         email: pick(prof.email) ?? pick(p.profileEmail),
@@ -259,6 +429,7 @@ function persistNativeAuth(bridge: "android" | "desktop", status: MuseAuthStatus
     const payload = JSON.stringify({
       loggedIn: status.loggedIn,
       spaceAccess: status.spaceAccess,
+      spaceSlug: status.spaceSlug ?? getMuseSpaceSlug(),
       profile: status.profile,
       updatedAt: status.checkedAt,
     });
@@ -364,10 +535,10 @@ function bridgeOrWebFetch(
   return webFetch(url, init);
 }
 
-// Probe the space's actions endpoint with a cheap read-only action. This is the
-// real proof that the Muse session is valid for the canvas space.
-async function probeMuseSpace(): Promise<BaseFetchResult> {
-  return bridgeOrWebFetch(MUSE_ACTION_ENDPOINT, {
+// Probe a space's actions endpoint with a cheap read-only action. This is the
+// real proof that the Muse session is valid for the configured canvas space.
+async function probeMuseSpace(slug?: string): Promise<BaseFetchResult> {
+  return bridgeOrWebFetch(getMuseSpaceActionsUrl(slug), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -386,15 +557,222 @@ function parseJsonSafe(text: string): unknown {
   }
 }
 
+// True when a probe answered HTTP 2xx with a non-empty JSON object.
+function isSpaceProbeOk(res: BaseFetchResult): boolean {
+  if (!res.ok) return false;
+  const parsed = parseJsonSafe(res.body);
+  return (
+    parsed !== null &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    Object.keys(parsed as Record<string, unknown>).length > 0
+  );
+}
+
+// Static / system routes on muse.ai — never treated as a space slug.
+const RESERVED_SPACE_SEGMENTS = new Set([
+  "s", "api", "actions", "login", "signin", "sign-in", "signup", "sign-up",
+  "register", "auth", "otp", "verify", "verification", "security", "challenge",
+  "2fa", "mfa", "password", "reset", "callback", "code", "dashboard", "home",
+  "settings", "account", "profile", "me", "new", "create", "explore", "discover",
+  "search", "templates", "template", "assets", "static", "public", "share", "invite",
+  "pricing", "about", "terms", "privacy", "help", "support", "blog", "docs", "app",
+  "embed", "members", "billing", "upgrade", "download", "downloads", "faq",
+  "contact", "legal", "status", "notifications",
+]);
+
+function looksLikeDiscoverableSlug(slug: string): boolean {
+  if (!slug || !SPACE_SLUG_PATTERN.test(slug)) return false;
+  if (slug.length < 2) return false;
+  if (RESERVED_SPACE_SEGMENTS.has(slug.toLowerCase())) return false;
+  if (/^\d+$/.test(slug)) return false;
+  return true;
+}
+
+function collectSlugCandidatesFromText(text: string, out: Set<string>): void {
+  if (!text) return;
+  const pathRe = /\/s\/([A-Za-z0-9][A-Za-z0-9._-]{0,79})/g;
+  let match: RegExpExecArray | null;
+  while ((match = pathRe.exec(text)) !== null) {
+    const slug = parseMuseSpaceSlug(`/s/${match[1]}`);
+    if (slug && looksLikeDiscoverableSlug(slug)) out.add(slug);
+  }
+  const fieldRe = /"(?:slug|space[_-]?slug|spaceSlug|space[_-]?handle|handle)"\s*:\s*"([^"]{1,80})"/gi;
+  while ((match = fieldRe.exec(text)) !== null) {
+    const slug = parseMuseSpaceSlug(match[1]);
+    if (slug && looksLikeDiscoverableSlug(slug)) out.add(slug);
+  }
+}
+
+function collectSlugCandidatesFromJson(value: unknown, out: Set<string>, depth = 0): void {
+  if (depth > 7 || value == null) return;
+  if (typeof value === "string") {
+    collectSlugCandidatesFromText(value, out);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectSlugCandidatesFromJson(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      const lower = key.toLowerCase();
+      if (
+        typeof val === "string" &&
+        ["slug", "spaceslug", "space_slug", "handle", "subdomain"].includes(lower)
+      ) {
+        const slug = parseMuseSpaceSlug(val);
+        if (slug && looksLikeDiscoverableSlug(slug)) out.add(slug);
+      }
+      collectSlugCandidatesFromJson(val, out, depth + 1);
+    }
+  }
+}
+
+const MUSE_DISCOVERY_URLS = [
+  `${MUSE_ORIGIN}/api/spaces`,
+  `${MUSE_ORIGIN}/s`,
+  `${MUSE_ORIGIN}/`,
+  `${MUSE_ORIGIN}/api/me`,
+];
+
+/**
+ * Ask Muse for the spaces the signed-in account can see (read-only GETs with
+ * the user's own session) and collect candidate slugs from JSON / HTML.
+ */
+async function collectAccessibleMuseSpaceCandidates(): Promise<string[]> {
+  const found = new Set<string>();
+  for (const url of MUSE_DISCOVERY_URLS) {
+    const res = await bridgeOrWebFetch(url, {
+      method: "GET",
+      headers: { accept: "application/json, text/html;q=0.9, */*;q=0.8" },
+      timeoutMs: 12000,
+    });
+    if (res.status < 200 || res.status >= 300 || !res.body) continue;
+    const parsed = parseJsonSafe(res.body);
+    if (parsed && typeof parsed === "object") collectSlugCandidatesFromJson(parsed, found);
+    else collectSlugCandidatesFromText(res.body, found);
+    if (found.size >= 12) break;
+  }
+  return [...found];
+}
+
+/**
+ * Auto-detect the logged-in user's accessible space: probe each discovered
+ * candidate with a cheap `listCanvases` action until one answers HTTP 2xx
+ * JSON. Caps probes at 8 so we never hammer muse.ai.
+ */
+async function discoverAccessibleMuseSpace(): Promise<{ slug: string; probe: BaseFetchResult } | null> {
+  let candidates: string[] = [];
+  try {
+    candidates = await collectAccessibleMuseSpaceCandidates();
+  } catch {
+    candidates = [];
+  }
+  const configured = getMuseSpaceSlug();
+  const ordered = candidates.filter((s) => s !== configured).slice(0, 8);
+  for (const slug of ordered) {
+    const probe = await probeMuseSpace(slug);
+    if (isSpaceProbeOk(probe)) return { slug, probe };
+    if (probe.status === 401) break;
+  }
+  return null;
+}
+
+type SpaceProbeOutcome = { slug: string; probe: BaseFetchResult; discovered: boolean };
+
+async function probeConfiguredSpaceWithDiscovery(skipDiscovery = false): Promise<SpaceProbeOutcome> {
+  const configured = getMuseSpaceSlug();
+  const probe = await probeMuseSpace(configured);
+  if (isSpaceProbeOk(probe)) return { slug: configured, probe, discovered: false };
+  if (!skipDiscovery && (probe.status === 403 || probe.status === 404)) {
+    const found = await discoverAccessibleMuseSpace();
+    if (found) {
+      writeStoredMuseSpaceSlug(found.slug);
+      syncMuseSpaceSlugToNative(found.slug);
+      notifySpaceSlugChanged();
+      return { slug: found.slug, probe: found.probe, discovered: true };
+    }
+  }
+  return { slug: configured, probe, discovered: false };
+}
+
+export type MuseSpaceTestTone = "ok" | "warn" | "err";
+
+export type MuseSpaceTestResult = {
+  slug: string;
+  ok: boolean;
+  status: number;
+  access: boolean;
+  tone: MuseSpaceTestTone;
+  message: string;
+};
+
+/**
+ * 「保存并检测」: normalize + save the given slug (localStorage + native
+ * prefs), then probe that exact space once. Auto-discovery is skipped here so
+ * the user sees the real result for the address they typed (green 2xx / amber
+ * 403 / red 404/error). The cached auth status is refreshed afterwards.
+ */
+export async function saveAndTestMuseSpaceSlug(input: string): Promise<MuseSpaceTestResult> {
+  const raw = (input ?? "").trim();
+  const parsed = raw ? parseMuseSpaceSlug(raw) : DEFAULT_MUSE_SPACE_SLUG;
+  if (!parsed) {
+    return {
+      slug: "",
+      ok: false,
+      status: 0,
+      access: false,
+      tone: "err",
+      message: `无法识别「${raw}」：请填写空间 slug（如 my-canvas）或完整链接 https://muse.ai/s/my-canvas`,
+    };
+  }
+  const slug = setMuseSpaceSlug(parsed);
+  const probe = await probeMuseSpace(slug);
+  let tone: MuseSpaceTestTone;
+  let ok = false;
+  let message: string;
+  if (isSpaceProbeOk(probe)) {
+    ok = true;
+    tone = "ok";
+    message = `保存成功，已连接 Muse 空间「${slug}」（HTTP ${probe.status}）`;
+  } else if (probe.status === 401) {
+    tone = "err";
+    message = `已保存空间地址「${slug}」，但 Muse.ai 登录已失效（HTTP 401），请先重新登录 Muse.ai 再检测。`;
+  } else if (probe.status === 403) {
+    tone = "warn";
+    message = `已保存空间地址「${slug}」，但当前账号无权访问该空间（HTTP 403）。请确认这是你自己的 Muse 空间链接，或改用有权限的账号登录。`;
+  } else if (probe.status === 404) {
+    tone = "err";
+    message = `找不到 Muse 空间「${slug}」（HTTP 404）。请检查链接是否填对（例如 https://muse.ai/s/你的空间）。`;
+  } else if (probe.status === 0) {
+    tone = "err";
+    message = `连不上 muse.ai：${probe.error ?? "网络异常"}`;
+  } else {
+    tone = "err";
+    message = `Muse 空间「${slug}」返回 HTTP ${probe.status}，暂时无法检测。`;
+  }
+  try {
+    await refreshMuseAuth({ skipDiscovery: true });
+  } catch {
+    /* cache refresh is best-effort */
+  }
+  return { slug, ok, status: probe.status, access: ok, tone, message };
+}
+
 let refreshInFlight: Promise<MuseAuthStatus> | null = null;
 
 /**
  * Re-check the Muse.ai login state and save it to the cache.
  * Safe to call on every home mount / after login / after focus.
+ * `skipDiscovery` is used right after 「保存并检测」 so the user sees the real
+ * result for the slug they typed instead of an automatic switch.
  */
-export function refreshMuseAuth(): Promise<MuseAuthStatus> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = (async () => {
+export function refreshMuseAuth(opts?: { skipDiscovery?: boolean }): Promise<MuseAuthStatus> {
+  if (refreshInFlight && !opts?.skipDiscovery) return refreshInFlight;
+  const skipDiscovery = Boolean(opts?.skipDiscovery);
+  let task: Promise<MuseAuthStatus>;
+  task = (async () => {
     const prev = getCachedMuseAuth();
     let next: MuseAuthStatus;
 
@@ -403,6 +781,7 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
         loggedIn: true,
         spaceAccess: true,
         spaceChecked: true,
+        spaceSlug: getMuseSpaceSlug(),
         profile: prev.profile,
         source: "muse-space",
         checkedAt: Date.now(),
@@ -412,62 +791,71 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
       const bridge = hasNativeMuseBridge();
       if (bridge) {
         const native = await readNativeAuth(bridge);
+        adoptNativeSpaceSlug(native);
         // No cookies at all and no verified login → definitely signed out.
         if (!native || (!native.hasSessionCookies && !native.loggedIn)) {
           next = {
             loggedIn: false,
             spaceAccess: false,
             spaceChecked: false,
+            spaceSlug: getMuseSpaceSlug(),
             profile: {},
             source: bridge,
             checkedAt: Date.now(),
             note: "还没有登录 Muse.ai",
           };
         } else {
-          const probe = await probeMuseSpace();
-          const parsed = parseJsonSafe(probe.body);
-          const parsedObj =
-            parsed && typeof parsed === "object" && !Array.isArray(parsed)
-              ? (parsed as Record<string, unknown>)
-              : null;
-          const looksLikeCanvases = Boolean(parsedObj && Array.isArray(parsedObj.canvases));
+          const outcome = await probeConfiguredSpaceWithDiscovery(skipDiscovery);
+          const probe = outcome.probe;
+          const slug = outcome.slug;
           // STRICT: spaceAccess requires a real HTTP 2xx JSON answer from the
           // space's own actions endpoint. Anonymous visitors can get 403 (or
           // an HTML/error 200) — that must never be reported as logged in.
-          if (probe.ok && parsedObj !== null && (looksLikeCanvases || Object.keys(parsedObj).length > 0)) {
+          if (isSpaceProbeOk(probe)) {
             next = {
               loggedIn: true,
               spaceAccess: true,
               spaceChecked: true,
+              spaceSlug: slug,
               profile: native.profile,
               source: bridge,
               checkedAt: Date.now(),
+              note: outcome.discovered
+                ? `已自动识别可访问的 Muse 空间「${slug}」，并切换过去`
+                : undefined,
             };
           } else if (probe.status === 401) {
             next = {
               loggedIn: false,
               spaceAccess: false,
               spaceChecked: true,
+              spaceSlug: slug,
               profile: {},
               source: bridge,
               checkedAt: Date.now(),
               note: "Muse.ai 登录已失效，请重新登录",
             };
-          } else if (probe.status === 403) {
-            // 403 without a verified native login = still not signed in.
+          } else if (probe.status === 403 || probe.status === 404) {
+            // 403/404 without a verified native login = still not signed in.
             // Only a session that MuseAuthActivity actually verified (saved
             // PREF_MUSE_LOGGED_IN) can be "logged in, no space access".
             const verified = native.loggedIn && native.hasSessionCookies;
+            const status = probe.status;
             next = {
               loggedIn: verified,
               spaceAccess: false,
               spaceChecked: true,
+              spaceSlug: slug,
               profile: verified ? native.profile : {},
               source: bridge,
               checkedAt: Date.now(),
               note: verified
-                ? "已登录 Muse.ai，但当前账号无法访问空间「Muse无限画布」"
-                : "还没有登录 Muse.ai",
+                ? status === 403
+                  ? `已登录 Muse.ai，但当前账号无法访问空间「${slug}」（HTTP 403）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
+                  : `已登录 Muse.ai，但找不到空间「${slug}」（HTTP 404）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
+                : status === 403
+                  ? "还没有登录 Muse.ai"
+                  : `还没有登录 Muse.ai，且当前空间地址「${slug}」返回 HTTP 404`,
             };
           } else {
             // Network error / unexpected status: only trust a previously
@@ -477,12 +865,13 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
               loggedIn: verified,
               spaceAccess: false,
               spaceChecked: probe.status > 0,
+              spaceSlug: slug,
               profile: verified ? native.profile : {},
               source: bridge,
               checkedAt: Date.now(),
               note:
                 probe.status > 0
-                  ? `Muse 空间返回 HTTP ${probe.status}，暂时无法调用 Muse 生成`
+                  ? `Muse 空间「${slug}」返回 HTTP ${probe.status}，暂时无法调用 Muse 生成`
                   : `连不上 muse.ai：${probe.error ?? "网络异常"}`,
             };
           }
@@ -493,32 +882,43 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
         // Plain browser outside muse.ai: try the same-origin/public probe. A
         // cross-origin fetch to muse.ai is normally blocked by CORS, so this
         // only succeeds when the page is served from muse.ai already.
-        const probe = await probeMuseSpace().catch(
-          (): BaseFetchResult => ({ ok: false, status: 0, body: "", error: "CORS" }),
+        const outcome = await probeConfiguredSpaceWithDiscovery(skipDiscovery).catch(
+          (): SpaceProbeOutcome => ({
+            slug: getMuseSpaceSlug(),
+            probe: { ok: false, status: 0, body: "", error: "CORS" },
+            discovered: false,
+          }),
         );
-        const webParsed = parseJsonSafe(probe.body);
-        const webObj =
-          webParsed && typeof webParsed === "object" && !Array.isArray(webParsed)
-            ? (webParsed as Record<string, unknown>)
-            : null;
-        if (probe.ok && webObj !== null && Object.keys(webObj).length > 0) {
+        const probe = outcome.probe;
+        const slug = outcome.slug;
+        if (isSpaceProbeOk(probe)) {
           next = {
             loggedIn: true,
             spaceAccess: true,
             spaceChecked: true,
+            spaceSlug: slug,
             profile: prev.profile,
             source: "web",
             checkedAt: Date.now(),
+            note: outcome.discovered
+              ? `已自动识别可访问的 Muse 空间「${slug}」，并切换过去`
+              : undefined,
           };
         } else {
           next = {
             loggedIn: false,
             spaceAccess: false,
-            spaceChecked: false,
+            spaceChecked: probe.status > 0,
+            spaceSlug: slug,
             profile: {},
             source: "web",
             checkedAt: Date.now(),
-            note: "网页版请在 App 内登录 Muse.ai，或在「后端」填写自己的后端地址",
+            note:
+              probe.status === 403 || probe.status === 404
+                ? `Muse 空间「${slug}」返回 HTTP ${probe.status}，请在「··· → 后端」更换空间地址`
+                : probe.status === 401
+                  ? "Muse.ai 登录已失效，请重新登录"
+                  : "网页版请在 App 内登录 Muse.ai，或在「后端」填写自己的后端地址",
           };
         }
         writeCache(next);
@@ -529,8 +929,9 @@ export function refreshMuseAuth(): Promise<MuseAuthStatus> {
     emit(next);
     return next;
   })().finally(() => {
-    refreshInFlight = null;
+    if (refreshInFlight === task) refreshInFlight = null;
   });
+  refreshInFlight = task;
   return refreshInFlight;
 }
 
@@ -666,6 +1067,7 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
       loggedIn: true,
       spaceAccess: true,
       spaceChecked: true,
+      spaceSlug: getMuseSpaceSlug(),
       profile: prev.profile,
       source: "muse-space",
       checkedAt: Date.now(),
@@ -673,14 +1075,12 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
     };
   } else {
     const native = bridge ? await readNativeAuth(bridge) : null;
+    adoptNativeSpaceSlug(native);
     const baseProfile = native?.profile ?? prev.profile;
-    const probe = await probeMuseSpace();
-    const parsed = parseJsonSafe(probe.body);
-    const parsedObj =
-      parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    if (probe.ok && parsedObj !== null && Object.keys(parsedObj).length > 0) {
+    const outcome = await probeConfiguredSpaceWithDiscovery(false);
+    const probe = outcome.probe;
+    const slug = outcome.slug;
+    if (isSpaceProbeOk(probe)) {
       let profile = baseProfile;
       if (!profile.name && !profile.email) {
         const me = await bridgeOrWebFetch(`${MUSE_ORIGIN}/api/me`, {
@@ -697,9 +1097,13 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
         loggedIn: true,
         spaceAccess: true,
         spaceChecked: true,
+        spaceSlug: slug,
         profile,
         source,
         checkedAt: Date.now(),
+        note: outcome.discovered
+          ? `已自动识别可访问的 Muse 空间「${slug}」，并切换过去`
+          : undefined,
       };
     } else {
       const me = await bridgeOrWebFetch(`${MUSE_ORIGIN}/api/me`, {
@@ -709,20 +1113,25 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
       });
       if (me.status === 200 && hasVerifiedMuseUser(me.body)) {
         const p = extractProfileFromBody(me.body);
+        const missingSpace = probe.status === 403 || probe.status === 404;
         next = {
           loggedIn: true,
           spaceAccess: false,
           spaceChecked: true,
+          spaceSlug: slug,
           profile: p.name || p.email || p.avatarUrl ? p : baseProfile,
           source,
           checkedAt: Date.now(),
-          note: "已登录 Muse.ai，但当前账号无法访问空间「Muse无限画布」",
+          note: missingSpace
+            ? `已登录 Muse.ai，但${probe.status === 403 ? "当前账号无法访问" : "找不到"}空间「${slug}」（HTTP ${probe.status}）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
+            : `已登录 Muse.ai，但当前账号无法访问空间「${slug}」`,
         };
       } else if (probe.status === 401 || me.status === 401) {
         next = {
           loggedIn: false,
           spaceAccess: false,
           spaceChecked: true,
+          spaceSlug: slug,
           profile: {},
           source,
           checkedAt: Date.now(),
@@ -734,6 +1143,7 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
           loggedIn: false,
           spaceAccess: false,
           spaceChecked: true,
+          spaceSlug: slug,
           profile: {},
           source,
           checkedAt: Date.now(),
@@ -744,6 +1154,7 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
           loggedIn: false,
           spaceAccess: false,
           spaceChecked: false,
+          spaceSlug: slug,
           profile: {},
           source,
           checkedAt: Date.now(),
@@ -863,6 +1274,7 @@ export function logoutMuse(): void {
     loggedIn: false,
     spaceAccess: false,
     spaceChecked: false,
+    spaceSlug: getMuseSpaceSlug(),
     profile: {},
     source: bridge ?? "web",
     checkedAt: Date.now(),
@@ -878,7 +1290,8 @@ export function logoutMuse(): void {
  */
 export async function museActionPost(action: string, args: unknown): Promise<unknown> {
   const body = JSON.stringify({ action, args: args ?? {} });
-  const res = await bridgeOrWebFetch(MUSE_ACTION_ENDPOINT, {
+  const slug = getMuseSpaceSlug();
+  const res = await bridgeOrWebFetch(getMuseSpaceActionsUrl(slug), {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -894,7 +1307,14 @@ export async function museActionPost(action: string, args: unknown): Promise<unk
     throw makeMuseError("Muse.ai 登录已失效，请在主页重新登录 Muse.ai", 401, res.body);
   }
   if (res.status === 403) {
-    throw makeMuseError("当前 Muse.ai 账号无权访问空间「Muse无限画布」", 403, res.body);
+    throw makeMuseError(`当前 Muse.ai 账号无权访问空间「${slug}」`, 403, res.body);
+  }
+  if (res.status === 404) {
+    throw makeMuseError(
+      `找不到 Muse 空间「${slug}」（HTTP 404），请在「··· → 后端」或「更换空间地址」检查空间链接`,
+      404,
+      res.body,
+    );
   }
   if (!res.ok) {
     const parsed = parseJsonSafe(res.body) as Record<string, unknown> | null;

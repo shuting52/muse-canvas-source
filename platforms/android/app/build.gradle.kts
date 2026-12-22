@@ -28,8 +28,8 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 20
-        versionName = "0.8.7"
+        versionCode = 21
+        versionName = "0.8.8"
         buildConfigField(
             "String",
             "UPDATE_URL",

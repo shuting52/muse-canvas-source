@@ -3,8 +3,10 @@
 // 直接加载打包进 APK 的原项目 client/ 独立构建（file:///android_asset/web/index.html），
 // 不再套壳打开 muse.ai，也不再注入 PROBE 脚本模拟点击空间入口。
 // 独立版的后端 / 流量池地址在页面内配置（localStorage: muse-canvas-api-base，
-// 默认 ./actions 用于 Muse 空间）；也可用 SharedPreferences 的 standalone_url
-// 或 intent extra `standalone_url` 指定自定义独立页面 URL。
+// 默认 ./actions 用于 Muse 空间）；Muse 空间 slug 可在页面内配置
+// （localStorage: muse-canvas-muse-space-slug，并同步到 SharedPreferences）。
+// 也可用 SharedPreferences 的 standalone_url 或 intent extra `standalone_url`
+// 指定自定义独立页面 URL。
 // 应用内更新与统一签名（v1+v2+v3）沿用 v0.4.0 的实现。
 package top.muse.canvas
 
@@ -245,8 +247,25 @@ class MainActivity : Activity() {
                     if (o.has("profile")) prefs.putString(PREF_MUSE_PROFILE, o.optJSONObject("profile")?.toString() ?: "{}")
                     if (o.has("updatedAt")) prefs.putLong(PREF_MUSE_CHECKED_AT, o.optLong("updatedAt", System.currentTimeMillis()))
                     prefs.apply()
+                    if (o.has("spaceSlug")) {
+                        val slug = MuseSpace.normalize(o.optString("spaceSlug", ""))
+                        if (slug.isNotEmpty()) MuseSpace.setSlug(this@MainActivity, slug)
+                    }
                 } catch (_: Exception) {
                     // ignore malformed status payload
+                }
+            }
+
+            /** Configured Muse space slug (synced with localStorage). */
+            @android.webkit.JavascriptInterface
+            fun getMuseSpaceSlug(): String = MuseSpace.getSlug(this@MainActivity)
+
+            @android.webkit.JavascriptInterface
+            fun setMuseSpaceSlug(slug: String) {
+                try {
+                    MuseSpace.setSlug(this@MainActivity, slug)
+                } catch (_: Exception) {
+                    // ignore invalid slug input
                 }
             }
 
@@ -400,7 +419,12 @@ class MainActivity : Activity() {
         if (requestCode == REQ_MUSE_LOGIN) {
             // MuseAuthActivity saved the session profile; let the page know
             // the auth state changed so it re-probes and refreshes the UI.
-            if (resultCode == RESULT_OK) toast("Muse.ai 已登录")
+            if (resultCode == RESULT_OK) {
+                data?.getStringExtra("spaceSlug")?.let { slug ->
+                    if (MuseSpace.normalize(slug).isNotEmpty()) MuseSpace.setSlug(this, slug)
+                }
+                toast("Muse.ai 已登录")
+            }
             webView.post {
                 webView.evaluateJavascript(
                     "window.__museAuthChanged && window.__museAuthChanged()", null
@@ -455,6 +479,7 @@ class MainActivity : Activity() {
                 .put("hasSessionCookies", hasCredential)
                 .put("authCookie", authCookieHint && loggedIn)
                 .put("spaceAccess", savedSpace && loggedIn)
+                .put("spaceSlug", MuseSpace.getSlug(this))
                 .put("profile", profile)
                 .put("updatedAt", prefs.getLong(PREF_MUSE_CHECKED_AT, 0L))
                 .toString()

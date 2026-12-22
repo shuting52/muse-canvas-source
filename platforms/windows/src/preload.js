@@ -7,6 +7,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("MuseDesktop", {
   getMuseAuthStatus: () => ipcRenderer.invoke("muse-auth-status"),
   setMuseAuthStatus: (json) => ipcRenderer.send("muse-set-auth-status", json),
+  getMuseSpaceSlug: () => ipcRenderer.sendSync("muse-get-space-slug"),
+  setMuseSpaceSlug: (slug) => ipcRenderer.send("muse-set-space-slug", slug),
   openMuseLogin: () => ipcRenderer.send("muse-open-login"),
   importMuseCredentials: (raw) => ipcRenderer.invoke("muse-import-credentials", raw),
   logoutMuse: () => ipcRenderer.invoke("muse-logout"),

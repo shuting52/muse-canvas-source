@@ -7,10 +7,68 @@ let settingsWin = null;
 
 // ---------- Muse.ai login / session bridge ----------
 const MUSE_ORIGIN = "https://muse.ai";
-const MUSE_SPACE_ACTIONS = "https://muse.ai/s/libtvshi-wu-xian-hua-bu/actions";
+const DEFAULT_MUSE_SPACE_SLUG = "libtvshi-wu-xian-hua-bu";
 const MUSE_PARTITION = "persist:muse-canvas";
 let museLoginWin = null;
 let museLoginTimer = null;
+
+// Normalize a Muse space slug / full space URL / actions URL into the slug.
+function normalizeSpaceSlug(input) {
+  let raw = String(input == null ? "" : input).trim();
+  if (!raw) return "";
+  raw = raw.replace(/^[<"'\s]+|[>"'\s]+$/g, "");
+  const m = raw.match(/(?:^|\/)s\/([^/?#\s]+)/i);
+  if (m) {
+    try {
+      raw = decodeURIComponent(m[1]);
+    } catch {
+      raw = m[1];
+    }
+  } else if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      const q = u.searchParams.get("space") || u.searchParams.get("slug");
+      if (!q) return "";
+      raw = q.trim();
+    } catch {
+      return "";
+    }
+  }
+  raw = raw.replace(/^\/+|\/+$/g, "");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(raw)) return "";
+  return raw;
+}
+
+function extractSpaceSlugFromUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    const m = u.pathname.match(/^\/s\/([^/?#]+)/);
+    if (!m) return "";
+    return normalizeSpaceSlug(m[1]);
+  } catch {
+    return "";
+  }
+}
+
+function getSpaceSlug() {
+  const saved = readMuseAuth();
+  return normalizeSpaceSlug(saved.spaceSlug) || DEFAULT_MUSE_SPACE_SLUG;
+}
+
+function setSpaceSlug(input) {
+  const slug = normalizeSpaceSlug(input) || DEFAULT_MUSE_SPACE_SLUG;
+  const prev = readMuseAuth();
+  writeMuseAuth({ ...prev, spaceSlug: slug });
+  return slug;
+}
+
+function setSpaceSlugHint(input) {
+  const slug = normalizeSpaceSlug(input);
+  if (!slug) return;
+  const prev = readMuseAuth();
+  if (prev.spaceSlugHint === slug) return;
+  writeMuseAuth({ ...prev, spaceSlugHint: slug });
+}
 
 function museAuthFile() {
   return path.join(app.getPath("userData"), "muse-auth.json");
@@ -66,6 +124,7 @@ async function computeMuseAuthStatus() {
     hasSessionCookies: hasCredential,
     authCookie: (authCookie || bearer.length > 0) && loggedIn,
     spaceAccess: Boolean(saved.spaceAccess) && loggedIn,
+    spaceSlug: getSpaceSlug(),
     profile: saved.profile && typeof saved.profile === "object" ? saved.profile : {},
     updatedAt: saved.updatedAt || 0,
   };
@@ -127,17 +186,28 @@ async function museFetchJson(url, optionsJson) {
   }
 }
 
-const MUSE_PROBE_JS = `(async function(){
-  var out = { actionsStatus: 0, actionsBody: "", meStatus: 0, meBody: "" };
-  try {
-    var r = await fetch("/s/libtvshi-wu-xian-hua-bu/actions", {
-      method: "POST", credentials: "include",
-      headers: { "content-type": "application/json", "accept": "application/json" },
-      body: JSON.stringify({ action: "listCanvases", args: {} })
-    });
-    out.actionsStatus = r.status;
-    out.actionsBody = (await r.text()).slice(0, 300);
-  } catch (e) {}
+// Probe each candidate slug in order until one answers HTTP 2xx, then read
+// /api/me for the profile. Candidate list is [captured /s/<slug> hint, configured].
+function buildMuseProbeJs(slugs) {
+  return `(async function(){
+  var slugs = ${JSON.stringify(slugs)};
+  var out = { spaceResults: [], meStatus: 0, meBody: "" };
+  for (var i = 0; i < slugs.length; i++) {
+    var slug = slugs[i];
+    try {
+      var r = await fetch("/s/" + encodeURIComponent(slug) + "/actions", {
+        method: "POST", credentials: "include",
+        headers: { "content-type": "application/json", "accept": "application/json" },
+        body: JSON.stringify({ action: "listCanvases", args: {} })
+      });
+      var t = await r.text();
+      out.spaceResults.push({ slug: slug, status: r.status, body: t.slice(0, 300) });
+      if (r.status >= 200 && r.status < 300) break;
+      if (r.status === 401) break;
+    } catch (e) {
+      out.spaceResults.push({ slug: slug, status: 0, body: "", error: String(e) });
+    }
+  }
   try {
     var r2 = await fetch("/api/me", { credentials: "include", headers: { "accept": "application/json" } });
     out.meStatus = r2.status;
@@ -145,6 +215,17 @@ const MUSE_PROBE_JS = `(async function(){
   } catch (e) {}
   return out;
 })()`;
+}
+
+function candidateSpaceSlugs() {
+  const out = [];
+  const saved = readMuseAuth();
+  const hint = normalizeSpaceSlug(saved.spaceSlugHint);
+  if (hint) out.push(hint);
+  const configured = getSpaceSlug();
+  if (!out.includes(configured)) out.push(configured);
+  return out;
+}
 
 function extractMuseProfile(raw) {
   const out = {};
@@ -220,16 +301,18 @@ function hasVerifiedMuseUser(raw) {
   }
 }
 
-async function museLoginSuccess(profile, spaceAccess) {
+async function museLoginSuccess(profile, spaceAccess, spaceSlug) {
   const prev = readMuseAuth();
   const merged = { ...(prev.profile || {}) };
   for (const k of ["name", "email", "avatarUrl"]) {
     if (profile && profile[k]) merged[k] = profile[k];
   }
+  const slug = normalizeSpaceSlug(spaceSlug);
   writeMuseAuth({
     ...prev,
     loggedIn: true,
     spaceAccess: Boolean(spaceAccess),
+    ...(slug ? { spaceSlug: slug } : {}),
     profile: merged,
     updatedAt: Date.now(),
   });
@@ -246,7 +329,8 @@ async function checkMuseLoginWindow() {
   if (!museLoginWin || museLoginWin.isDestroyed()) return;
   let probe = null;
   try {
-    probe = await museLoginWin.webContents.executeJavaScript(MUSE_PROBE_JS, true).catch(() => null);
+    const probeJs = buildMuseProbeJs(candidateSpaceSlugs());
+    probe = await museLoginWin.webContents.executeJavaScript(probeJs, true).catch(() => null);
   } catch {
     probe = null;
   }
@@ -254,8 +338,10 @@ async function checkMuseLoginWindow() {
     .fromPartition(MUSE_PARTITION)
     .cookies.get({ domain: "muse.ai" })
     .catch(() => []);
-  if (probe && probe.actionsStatus >= 200 && probe.actionsStatus < 300) {
-    await museLoginSuccess(extractMuseProfile(probe.meBody), true);
+  const results = Array.isArray(probe && probe.spaceResults) ? probe.spaceResults : [];
+  const winner = results.find((r) => r && r.status >= 200 && r.status < 300 && normalizeSpaceSlug(r.slug));
+  if (winner) {
+    await museLoginSuccess(extractMuseProfile(probe.meBody), true, normalizeSpaceSlug(winner.slug));
     return;
   }
   // Only a verified /api/me user counts as logged in without space access;
@@ -285,6 +371,14 @@ function openMuseLoginWindow() {
   });
   museLoginWin.loadURL(MUSE_ORIGIN + "/");
   museLoginWin.webContents.setWindowOpenHandler(() => ({ action: "allow" }));
+  // Capture any /s/<slug> page the user visits inside the login window as a
+  // candidate slug hint for the next probe.
+  const captureSlug = (_event, url) => {
+    const slug = extractSpaceSlugFromUrl(url);
+    if (slug) setSpaceSlugHint(slug);
+  };
+  museLoginWin.webContents.on("did-navigate", captureSlug);
+  museLoginWin.webContents.on("did-navigate-in-page", captureSlug);
   museLoginWin.webContents.on("did-finish-load", () => {
     setTimeout(() => void checkMuseLoginWindow(), 600);
   });
@@ -298,14 +392,26 @@ function openMuseLoginWindow() {
 }
 
 ipcMain.handle("muse-auth-status", async () => JSON.stringify(await computeMuseAuthStatus()));
+ipcMain.on("muse-get-space-slug", (event) => {
+  event.returnValue = getSpaceSlug();
+});
+ipcMain.on("muse-set-space-slug", (_event, slug) => {
+  try {
+    setSpaceSlug(slug);
+  } catch {
+    /* ignore invalid slug */
+  }
+});
 ipcMain.on("muse-set-auth-status", (_event, json) => {
   try {
     const o = JSON.parse(String(json));
     const prev = readMuseAuth();
+    const slug = normalizeSpaceSlug(o.spaceSlug);
     writeMuseAuth({
       ...prev,
       loggedIn: Boolean(o.loggedIn),
       spaceAccess: Boolean(o.spaceAccess),
+      ...(slug ? { spaceSlug: slug } : {}),
       profile: o.profile && typeof o.profile === "object" ? o.profile : prev.profile || {},
       updatedAt: typeof o.updatedAt === "number" ? o.updatedAt : Date.now(),
     });

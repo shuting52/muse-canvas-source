@@ -18,6 +18,7 @@ import { ActionError } from "./errors";
 import { hasStoredApiKey, runLocalAction } from "./localStore";
 import {
   getCachedMuseAuth,
+  getMuseSpaceSlug,
   museActionPost,
   refreshMuseAuth,
   type MuseHttpError,
@@ -171,7 +172,13 @@ function actionFeatureLabel(action: string): string {
 export function localOfflineMessage(feature = "AI 生成和 Agent 功能"): string {
   const muse = getCachedMuseAuth();
   if (muse.loggedIn && !muse.spaceAccess) {
-    return `已登录 Muse.ai，但${muse.note ? `${muse.note}，` : "当前账号访问不了画布空间「Muse无限画布」，"}${feature}暂时用不了。请用空间所有者账号重新登录 Muse.ai，或在右上角「··· → 后端」填写后端地址；本机画布的新建、编辑和保存照常可用。`;
+    const slug = muse.spaceSlug || getMuseSpaceSlug();
+    // `muse.note` is already a complete sentence that starts with
+    // 「已登录 Muse.ai，但…」 when applicable — never prepend another
+    // 「已登录 Muse.ai，但」 in front of it (old duplicate-text bug).
+    const reason = (muse.note ?? "").trim().replace(/[，。；;,.\s]+$/, "");
+    const detail = reason || `当前账号访问不了画布空间「${slug}」`;
+    return `${detail}，${feature}暂时用不了。请在右上角「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接，或改用有权限的账号登录 Muse.ai；本机画布的新建、编辑和保存照常可用。`;
   }
   if (hasStoredApiKey()) {
     return `离线本地模式：本机已保存 API Key，但${feature}需要连接后端或 Muse.ai 转发，暂时用不了。点右上角「登录 Muse.ai」登录后可直接用 Muse 生成，或点「··· → 后端」填写后端地址；画布的新建、编辑和保存在本机照常可用。`;
@@ -217,8 +224,9 @@ async function invokeMuseAction<T>(action: string, args: unknown): Promise<T> {
       if (status === 401) {
         throw new ActionError("Muse.ai 登录已失效，请回主页重新登录 Muse.ai", 401, "MUSE_AUTH");
       }
+      const slug = getMuseSpaceSlug();
       throw new ActionError(
-        "当前 Muse.ai 账号无权访问空间「Muse无限画布」：请用空间所有者账号登录 Muse.ai，或在「后端」填写自己的后端地址。",
+        `当前 Muse.ai 账号无权访问空间「${slug}」：请在「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接，或改用有权限的账号登录 Muse.ai。`,
         403,
         "MUSE_FORBIDDEN",
       );

@@ -52,6 +52,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -64,8 +65,20 @@ class MuseAuthActivity : Activity() {
         private const val PREF_PROFILE = "muse_profile_json"
         private const val PREF_CHECKED_AT = "muse_checked_at"
         private const val MUSE_ORIGIN = "https://muse.ai/"
-        private const val MUSE_SPACE_ACTIONS =
-            "https://muse.ai/s/libtvshi-wu-xian-hua-bu/actions"
+    }
+
+    // Candidate slugs in probe order: the /s/<slug> the user actually visited
+    // inside this login sheet first, then the configured slug.
+    private fun candidateSlugs(): List<String> {
+        val out = mutableListOf<String>()
+        MuseSpace.getHint(this)?.let { out.add(it) }
+        val configured = MuseSpace.getSlug(this)
+        if (!out.contains(configured)) out.add(configured)
+        return out
+    }
+
+    private fun captureSpaceSlug(url: String) {
+        MuseSpace.extractSlugFromUrl(url)?.let { MuseSpace.setHint(this, it) }
     }
 
     private lateinit var webView: WebView
@@ -184,6 +197,7 @@ class MuseAuthActivity : Activity() {
                 // form is open — that is what triggered the security-code
                 // "我们无法完成该请求，请重试" error.
                 if (isNonAuthPage(url)) {
+                    captureSpaceSlug(url)
                     injectProbe(view)
                     checkCookiesAndSpace(manual = false)
                 }
@@ -203,6 +217,7 @@ class MuseAuthActivity : Activity() {
                     override fun onPageFinished(v: WebView, url: String) {
                         CookieManager.getInstance().flush()
                         if (isNonAuthPage(url)) {
+                            captureSpaceSlug(url)
                             injectProbe(webView)
                             checkCookiesAndSpace(manual = false)
                         }
@@ -473,11 +488,15 @@ class MuseAuthActivity : Activity() {
 
     // JS probe runs inside the muse.ai page origin: cookies are attached
     // automatically, so the space actions POST is a real end-to-end check.
+    // Candidate slugs (captured /s/<slug> hint first, then configured slug)
+    // are probed in order until one answers HTTP 2xx.
     private fun injectProbe(view: WebView) {
+        val slugsJson = JSONArray(candidateSlugs()).toString()
         val js = """
             (function(){
               try {
-                var out = { url: location.href, cookies: document.cookie || "", storage: [], actionsStatus: 0, actionsBody: "", meStatus: 0, meBody: "" };
+                var slugs = $slugsJson;
+                var out = { url: location.href, cookies: document.cookie || "", storage: [], spaceResults: [], meStatus: 0, meBody: "" };
                 try {
                   for (var i = 0; i < localStorage.length; i++) {
                     var k = localStorage.key(i) || "";
@@ -488,16 +507,28 @@ class MuseAuthActivity : Activity() {
                 } catch (e) {}
                 var done = function(){ try { window.__museProbe.onResult(JSON.stringify(out)); } catch (e) {} };
                 var tasks = [];
-                try {
-                  tasks.push(fetch("/s/libtvshi-wu-xian-hua-bu/actions", {
-                    method: "POST", credentials: "include",
-                    headers: { "content-type": "application/json", "accept": "application/json" },
-                    body: JSON.stringify({ action: "listCanvases", args: {} })
-                  }).then(function(r){ out.actionsStatus = r.status; return r.text().then(function(t){ out.actionsBody = t.slice(0, 300); }); }).catch(function(e){ out.actionsError = String(e); }));
-                } catch (e) {}
+                var chain = Promise.resolve();
+                slugs.forEach(function(slug){
+                  chain = chain.then(function(){
+                    var already = out.spaceResults.some(function(x){ return x.status >= 200 && x.status < 300 || x.status === 401; });
+                    if (already) return;
+                    return fetch("/s/" + encodeURIComponent(slug) + "/actions", {
+                      method: "POST", credentials: "include",
+                      headers: { "content-type": "application/json", "accept": "application/json" },
+                      body: JSON.stringify({ action: "listCanvases", args: {} })
+                    }).then(function(r){
+                      return r.text().then(function(t){
+                        out.spaceResults.push({ slug: slug, status: r.status, body: t.slice(0, 300) });
+                      });
+                    }).catch(function(e){
+                      out.spaceResults.push({ slug: slug, status: 0, body: "", error: String(e) });
+                    });
+                  });
+                });
+                tasks.push(chain);
                 try {
                   tasks.push(fetch("/api/me", { credentials: "include", headers: { "accept": "application/json" } })
-                    .then(function(r){ out.meStatus = r.status; return r.text().then(function(t){ out.meBody = t.slice(0, 1500); if (r.status === 200) out.meBody = t.slice(0, 1500); }); }).catch(function(e){}));
+                    .then(function(r){ out.meStatus = r.status; return r.text().then(function(t){ out.meBody = t.slice(0, 1500); }); }).catch(function(e){}));
                 } catch (e) {}
                 Promise.all(tasks).then(done, done);
               } catch (e) {}
@@ -510,13 +541,28 @@ class MuseAuthActivity : Activity() {
         if (finished.get()) return
         try {
             val o = JSONObject(json)
-            val actionsStatus = o.optInt("actionsStatus", 0)
             val meStatus = o.optInt("meStatus", 0)
             val meBody = o.optString("meBody", "")
-            // Real proof of a Muse space session: HTTP 2xx from the space's own
+            val results = o.optJSONArray("spaceResults")
+            var winningSlug: String? = null
+            if (results != null) {
+                for (i in 0 until results.length()) {
+                    val r = results.optJSONObject(i) ?: continue
+                    val status = r.optInt("status", 0)
+                    if (status in 200..299) {
+                        val slug = MuseSpace.normalize(r.optString("slug", ""))
+                        if (slug.isNotEmpty()) {
+                            winningSlug = slug
+                            break
+                        }
+                    }
+                }
+            }
+            // Real proof of a Muse space session: HTTP 2xx from a space's own
             // actions endpoint with the page cookies.
-            if (actionsStatus in 200..299) {
-                finishSuccess(extractProfile(meBody), spaceAccess = true)
+            if (winningSlug != null) {
+                if (winningSlug != MuseSpace.getSlug(this)) MuseSpace.setSlug(this, winningSlug)
+                finishSuccess(extractProfile(meBody), spaceAccess = true, spaceSlug = winningSlug)
                 return
             }
             // Otherwise require a verified user identity from /api/me. A 200
@@ -620,32 +666,20 @@ class MuseAuthActivity : Activity() {
                 }
                 var code = 0
                 var body = ""
-                try {
-                    val conn = URL(MUSE_SPACE_ACTIONS).openConnection() as HttpURLConnection
-                    conn.requestMethod = "POST"
-                    conn.connectTimeout = 10000
-                    conn.readTimeout = 15000
-                    conn.instanceFollowRedirects = true
-                    conn.setRequestProperty("Content-Type", "application/json")
-                    conn.setRequestProperty("Accept", "application/json")
-                    conn.setRequestProperty("Origin", "https://muse.ai")
-                    conn.setRequestProperty("Referer", "$MUSE_ORIGIN/")
-                    if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
-                    if (bearer.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $bearer")
-                    val payload = """{"action":"listCanvases","args":{}}""".toByteArray(Charsets.UTF_8)
-                    conn.doOutput = true
-                    conn.setFixedLengthStreamingMode(payload.size)
-                    conn.outputStream.use { it.write(payload) }
-                    code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
-                    conn.disconnect()
-                } catch (_: Exception) {
-                    // network hiccup: try again on the next poll
+                var winningSlug: String? = null
+                for (slug in candidateSlugs()) {
+                    val probe = probeSpaceActions(slug, cookie, bearer)
+                    code = probe.first
+                    body = probe.second
+                    if (code in 200..299) {
+                        winningSlug = slug
+                        break
+                    }
+                    if (code == 401) break
                 }
                 var meBody = ""
                 var verifiedUser = false
-                if (code !in 200..299) {
+                if (winningSlug == null) {
                     // Space actions didn't succeed. Only a verified /api/me
                     // user counts as "logged in but no space access" — an
                     // anonymous 403 stays NOT logged in.
@@ -655,8 +689,12 @@ class MuseAuthActivity : Activity() {
                 }
                 runOnUiThread {
                     if (finished.get()) return@runOnUiThread
-                    if (code in 200..299) {
-                        finishSuccess(extractProfile(body), spaceAccess = true)
+                    if (winningSlug != null) {
+                        val target = winningSlug
+                        if (target != MuseSpace.getSlug(this@MuseAuthActivity)) {
+                            MuseSpace.setSlug(this@MuseAuthActivity, target)
+                        }
+                        finishSuccess(extractProfile(body), spaceAccess = true, spaceSlug = target)
                     } else if (verifiedUser) {
                         finishSuccess(extractProfile(meBody), spaceAccess = false)
                     } else if (manual) {
@@ -714,7 +752,34 @@ class MuseAuthActivity : Activity() {
         return null
     }
 
-    private fun finishSuccess(profile: JSONObject, spaceAccess: Boolean) {
+    private fun probeSpaceActions(slug: String, cookie: String, bearer: String): Pair<Int, String> {
+        return try {
+            val conn = URL(MuseSpace.actionsUrl(slug)).openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 10000
+            conn.readTimeout = 15000
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("Accept", "application/json")
+            conn.setRequestProperty("Origin", "https://muse.ai")
+            conn.setRequestProperty("Referer", "${MuseSpace.spaceUrl(slug)}")
+            if (cookie.isNotEmpty()) conn.setRequestProperty("Cookie", cookie)
+            if (bearer.isNotEmpty()) conn.setRequestProperty("Authorization", "Bearer $bearer")
+            val payload = """{"action":"listCanvases","args":{}}""".toByteArray(Charsets.UTF_8)
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(payload.size)
+            conn.outputStream.use { it.write(payload) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+            conn.disconnect()
+            code to text
+        } catch (_: Exception) {
+            0 to ""
+        }
+    }
+
+    private fun finishSuccess(profile: JSONObject, spaceAccess: Boolean, spaceSlug: String? = null) {
         if (!finished.compareAndSet(false, true)) return
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         val oldProfile = try { JSONObject(prefs.getString(PREF_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
@@ -739,6 +804,7 @@ class MuseAuthActivity : Activity() {
         val data = Intent().apply {
             putExtra("spaceAccess", spaceAccess)
             putExtra("profile", merged.toString())
+            if (!spaceSlug.isNullOrBlank()) putExtra("spaceSlug", spaceSlug)
         }
         setResult(RESULT_OK, data)
         finish()

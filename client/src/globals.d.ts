@@ -9,10 +9,13 @@ interface MuseNativeBridge {
   checkUpdate?: () => void;
   getVersionName?: () => string;
   getVersionCode?: () => number;
-  /** JSON: { loggedIn, hasSessionCookies, authCookie, spaceAccess, profile, updatedAt } (sync on Android, Promise on Electron) */
+  /** JSON: { loggedIn, hasSessionCookies, authCookie, spaceAccess, spaceSlug, profile, updatedAt } (sync on Android, Promise on Electron) */
   getMuseAuthStatus?: () => string | Promise<string>;
   /** Persist the JS-verified status back into native prefs. */
   setMuseAuthStatus?: (json: string) => void;
+  /** Configured Muse space slug (localStorage + native prefs stay in sync). */
+  getMuseSpaceSlug?: () => string;
+  setMuseSpaceSlug?: (slug: string) => void;
   /** Open the in-app Muse.ai login sheet (WebView / Electron window). */
   openMuseLogin?: () => void;
   /**
