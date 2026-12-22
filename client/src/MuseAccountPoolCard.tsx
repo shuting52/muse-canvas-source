@@ -1,9 +1,11 @@
 // v0.9.8 — 「Muse 账号池」 management card (compact flat layout).
 //
-// Reusable light-blue card embedded in the 我的 tab (homePage.tsx) and the
+// Reusable light-blue card embedded in the 设置 tab (homePage.tsx) and the
 // Muse account modal (MuseCredentialImport.tsx, also used inside
 // backendSettings.tsx). Features:
-//   • Header: Muse logo + 「Muse 账号池」 + 「可用 X / 共 Y」 + 「全部刷新」
+//   • Collapsible header (v0.10.1, collapsed by default): Muse logo + 「Muse 账号池」
+//     + 「可用 X / 共 Y」 + 「当前：label」 + rotating chevron; 「全部刷新」 lives
+//     inside the expanded body so tapping the header toggles cleanly.
 //   • toggle 「额度不足自动切换下一个号」 (default ON)
 //   • Compact account rows (flat, no glass):
 //       [Muse logo]  label  [状态胶囊]  + 真实名 / email subtitle
@@ -11,7 +13,7 @@
 //       horizontal pill actions: 切换 / 恢复可用 / 刷新额度 / 改名 / 删除
 //   • Honest quota UX: failed reads show 「暂未读取到额度」 + reason — never a
 //     fake 0%.
-//   • footer: 「+ 登录新账号」 (fresh session) and 「+ 粘贴 Cookie/Token」
+//   • footer (expanded body): 「+ 登录新账号」 (fresh session) and 「+ 粘贴 Cookie/Token」
 //
 // Muse logo asset: `assets/muse-logo.png` copied from the open-source 「叠号」
 // project (ldjx7/multi-agent-account-manager, Apache-2.0, public/logos/muse.png).
@@ -40,6 +42,7 @@ import {
   isMuseQuotaExhausted,
 } from "./standalone/museQuota";
 import { refreshMuseAuth } from "./standalone/museClient";
+import { IconChevronDown } from "./icons";
 
 export function useAccountPool(): {
   pool: MuseAccountPool;
@@ -202,6 +205,10 @@ function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boo
 
 export function MuseAccountPoolCard({ className = "" }: { className?: string }) {
   const { pool, summary } = useAccountPool();
+  // v0.10.1: collapsed by default so the 设置 page stays clean and scannable;
+  // background stale-quota refresh still runs while collapsed and updates the
+  // summary badge lazily (no blocking fetch on mount).
+  const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingLabel, setEditingLabel] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -355,60 +362,81 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
       className={`glass rounded-[22px] p-4 text-[var(--text)] ${className}`}
       aria-label="Muse 账号池"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-label="Muse 账号池（展开或收起）"
+        onClick={() => setOpen((v) => !v)}
+        className="flex min-h-11 w-full items-center gap-2 text-left"
+      >
         <img
           src={museLogo}
           alt="Muse"
           className="h-7 w-7 shrink-0 rounded-[9px] object-cover shadow-[0_2px_6px_rgba(15,76,129,0.18)]"
         />
-        <p className="text-sm font-bold text-white">Muse 账号池</p>
+        <span className="text-sm font-bold text-white">Muse 账号池</span>
         <span
-          className="rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-200"
+          className="shrink-0 rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-200"
           aria-label={`可用账号 ${summary.available} / 共 ${summary.total}`}
         >
           可用 {summary.available} / 共 {summary.total}
         </span>
-        {summary.activeLabel && (
-          <span className="min-w-0 truncate text-[11px] text-white/50">
+        {summary.activeLabel ? (
+          <span className="min-w-0 flex-1 truncate text-right text-[11px] text-white/50">
             当前：{summary.activeLabel}
           </span>
+        ) : (
+          <span className="flex-1" />
         )}
-        <button
-          type="button"
-          aria-label="刷新全部账号额度"
-          disabled={refreshingAll || pool.accounts.length === 0}
-          onClick={() => void doRefreshAll()}
-          className="ml-auto min-h-8 shrink-0 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200 disabled:opacity-45"
-        >
-          {refreshingAll ? "刷新中…" : "全部刷新"}
-        </button>
-      </div>
-
-      {/* Auto-switch toggle */}
-      <div className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2">
-        <span className="text-xs font-semibold text-white/80">额度不足自动切换下一个号</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={pool.autoSwitchOnQuota}
-          aria-label="额度不足自动切换下一个号"
-          onClick={() => setAutoSwitchOnQuota(!pool.autoSwitchOnQuota)}
-          className={`relative h-6 w-11 shrink-0 rounded-full border transition ${
-            pool.autoSwitchOnQuota
-              ? "border-cyan-300/50 bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5]"
-              : "border-white/20 bg-white/15"
+        <span
+          aria-hidden="true"
+          className={`shrink-0 text-white/40 transition-transform duration-200 ${
+            open ? "rotate-180" : ""
           }`}
         >
-          <span
-            className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-all ${
-              pool.autoSwitchOnQuota ? "left-[22px]" : "left-0.5"
-            }`}
-            style={{ width: 18, height: 18 }}
-          />
-        </button>
-      </div>
+          <IconChevronDown size={16} />
+        </span>
+      </button>
 
-      {pool.accounts.length === 0 ? (
+      {open && (
+        <>
+          <div className="mt-3 flex items-center justify-end">
+            <button
+              type="button"
+              aria-label="刷新全部账号额度"
+              disabled={refreshingAll || pool.accounts.length === 0}
+              onClick={() => void doRefreshAll()}
+              className="min-h-8 shrink-0 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200 disabled:opacity-45"
+            >
+              {refreshingAll ? "刷新中…" : "全部刷新"}
+            </button>
+          </div>
+
+          {/* Auto-switch toggle */}
+          <div className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2">
+            <span className="text-xs font-semibold text-white/80">额度不足自动切换下一个号</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={pool.autoSwitchOnQuota}
+              aria-label="额度不足自动切换下一个号"
+              onClick={() => setAutoSwitchOnQuota(!pool.autoSwitchOnQuota)}
+              className={`relative h-6 w-11 shrink-0 rounded-full border transition ${
+                pool.autoSwitchOnQuota
+                  ? "border-cyan-300/50 bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5]"
+                  : "border-white/20 bg-white/15"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-all ${
+                  pool.autoSwitchOnQuota ? "left-[22px]" : "left-0.5"
+                }`}
+                style={{ width: 18, height: 18 }}
+              />
+            </button>
+          </div>
+
+          {pool.accounts.length === 0 ? (
         <p className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-4 text-center text-xs leading-relaxed text-white/50">
           账号池还是空的。登录 Muse.ai 后当前账号会自动加入，也可以点下面的「+ 登录新账号」或「+ 粘贴 Cookie/Token」添加。
         </p>
@@ -620,13 +648,15 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
         </div>
       )}
 
-      {message && (
-        <p
-          role="status"
-          className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${messageClass}`}
-        >
-          {message}
-        </p>
+          {message && (
+            <p
+              role="status"
+              className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${messageClass}`}
+            >
+              {message}
+            </p>
+          )}
+        </>
       )}
     </section>
   );

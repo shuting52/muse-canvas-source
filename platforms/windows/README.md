@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.10.0（原项目独立版）
+# Muse无限画布 Windows 版 v0.10.1（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.10.1（2026-12-22）**：同步安卓 v0.10.1：「我的」改为「设置」+ 齿轮图标；设置页「直连模式」与「Muse 账号池」默认折叠收纳（含「全部刷新」移入展开区域、后台额度刷新保持非阻塞）；删除过长的直连模式说明文案；版本号 0.10.1。
 
 - **v0.10.0（2026-12-22）**：同步安卓 v0.10.0：换新头像启动图标 / 首页 Logo / favicon / Windows 图标；修复 Muse 额度读取（两段式懒加载设置模块发现 `fetchSubscriptionAction`、完整 HTTP 诊断、临时失败重试、登录跳转判失效）；账号卡片按钮收紧成一行；版本号 0.10.0。
 

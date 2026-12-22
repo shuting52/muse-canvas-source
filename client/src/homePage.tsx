@@ -23,12 +23,12 @@
 // with a sky-blue active pill (#E6F2FF / #0F7AF5) that docks away on scroll.
 //
 // Bottom navigation (./liquidGlass):
-// 首页 / 作品 / 技能 / 我的 — every tab is a real view:
+// 首页 / 作品 / 技能 / 设置 — every tab is a real view:
 //   • 首页: hero, recent projects, hot models, featured picks
 //   • 作品: 我的作品 / 推荐案例 (flat segmented control) + backup + 待发布
 //   • 技能: full 创作精选 grid with category pills + search
-//   • 我的: Muse.ai account (login / auto-detected status / logout), backend,
-//           API key, 三端下载, 检查更新, storage stats
+//   • 设置: Muse.ai 直连模式 + Muse 账号池 (both collapsed by default, v0.10.1),
+//           backend, API key, 三端下载, 检查更新, storage stats
 // All previous capabilities are preserved: 我的作品 open/rename/delete/export,
 // 推荐案例 做同款 + 制作过程 detail, backup import/export, 待发布, 三端下载,
 // API Key 设置, 后端设置, 离线提示 + 登录 Muse.ai.
@@ -91,7 +91,7 @@ import {
   IconWand,
   IconX,
   IconHome,
-  IconUser,
+  IconSettings,
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
 import {
@@ -870,6 +870,8 @@ export function HomePage({
     return unsub;
   }, []);
   const [tab, setTab] = useState<HomeTab>("home");
+  // v0.10.1: 设置页「直连模式」默认折叠收纳（与账号池卡片一致，打开设置页清爽可扫）。
+  const [directOpen, setDirectOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
@@ -935,7 +937,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.10.0");
+  const [versionName, setVersionName] = useState("0.10.1");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1078,7 +1080,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.10.0");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.10.1");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3061,109 +3063,119 @@ export function HomePage({
       <section className="mt-5 flex items-center gap-3.5" aria-label="应用信息">
         <BrandMark size={54} className="shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
         <div className="min-w-0 flex-1">
-          <h2 className="text-[20px] font-bold tracking-tight text-white">Muse无限画布</h2>
+          <h2 className="text-[20px] font-bold tracking-tight text-white">设置</h2>
           <p className="mt-0.5 text-xs text-white/45">
-            v{versionName} · 数据源：{dataSourceLabel}
+            Muse无限画布 · v{versionName} · 数据源：{dataSourceLabel}
             {refreshing ? " · 刷新中…" : ""}
           </p>
         </div>
       </section>
 
-      {/* Muse.ai account */}
+      {/* v0.10.1: 直连模式折叠收纳（默认收起） */}
       <section
         className="mt-4 rounded-[24px] border border-cyan-300/20 bg-gradient-to-br from-cyan-400/[0.10] via-white/[0.03] to-violet-400/[0.08] p-4"
         aria-label="Muse.ai 账号"
       >
-        <div className="flex items-center gap-3">
+        <button
+          type="button"
+          aria-expanded={directOpen}
+          aria-label="直连模式（展开或收起）"
+          onClick={() => setDirectOpen((v) => !v)}
+          className="flex min-h-11 w-full items-center gap-2.5 text-left"
+        >
           <span
-            className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
               muse.loggedIn && muse.spaceAccess
-                ? "bg-emerald-400/20 text-emerald-300"
+                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
                 : muse.loggedIn
-                  ? "bg-cyan-300/20 text-cyan-200"
-                  : "bg-white/10 text-white/70"
+                  ? "bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.8)]"
+                  : "bg-white/25"
+            }`}
+          />
+          <span className="text-sm font-bold text-white">直连模式</span>
+          <span
+            className={`min-w-0 flex-1 truncate text-right text-[11px] font-semibold ${
+              muse.loggedIn ? "text-cyan-200" : "text-white/45"
             }`}
           >
-            <MuseCloudIcon size={22} />
+            {muse.loggedIn
+              ? `已登录${muse.profile.name ? ` · ${muse.profile.name}` : ""}`
+              : "未登录"}
           </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-[15px] font-bold text-white">
-              {muse.loggedIn && muse.spaceAccess
-                ? "已连接 Muse.ai"
-                : muse.loggedIn
-                  ? "Muse.ai 直连模式（无需空间）"
-                  : "Muse.ai 未登录"}
-            </p>
-            <p className="mt-0.5 text-xs leading-relaxed text-white/50">
-              {muse.loggedIn && muse.spaceAccess
-                ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}；生成、Agent、画布全部直连 Muse 空间「${muse.spaceSlug || getMuseSpaceSlug()}」。`
-                : muse.loggedIn
-                  ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式（无需空间）：AI 对话与生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布新建 / 编辑 / 保存照常可用。`
-                  : "登录 Muse.ai 后自动识别，直接在 App 内调用 Muse 生成，不用再配后端。"}
-            </p>
+          <span
+            aria-hidden="true"
+            className={`shrink-0 text-white/40 transition-transform duration-200 ${
+              directOpen ? "rotate-180" : ""
+            }`}
+          >
+            <IconChevronDown size={16} />
+          </span>
+        </button>
+        {directOpen && (
+          <div className="mt-2 border-t border-white/[0.08] pt-3">
             {poolSummary.total > 0 && poolSummary.activeLabel && (
               <p
-                className="mt-1 text-[11px] font-semibold text-cyan-200"
+                className="mb-2 text-[11px] font-semibold text-cyan-200"
                 aria-label={`账号池当前账号 ${poolSummary.activeLabel}，可用 ${poolSummary.available} / 共 ${poolSummary.total}`}
               >
-                账号池当前账号：「{poolSummary.activeLabel}」 · 可用 {poolSummary.available} / 共 {poolSummary.total}
+                当前账号：「{poolSummary.activeLabel}」 · 可用 {poolSummary.available} / 共 {poolSummary.total}
               </p>
             )}
+            <div className="flex flex-wrap items-center gap-2">
+              {muse.loggedIn ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label="重新检测 Muse.ai 登录态"
+                    disabled={museRefreshing}
+                    onClick={refreshMuse}
+                    className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-white disabled:opacity-60"
+                  >
+                    {museRefreshing ? "检测中…" : "重新检测"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="退出 Muse.ai 登录"
+                    onClick={() => {
+                      logoutMuse();
+                      refreshMuse();
+                    }}
+                    className="min-h-10 rounded-full border border-white/15 px-4 text-sm text-white/75"
+                  >
+                    退出登录
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="登录 Muse.ai"
+                  disabled={museBusy}
+                  onClick={startMuseLogin}
+                  className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.22)] disabled:opacity-60"
+                >
+                  <MuseCloudIcon size={16} />
+                  {museBusy ? "正在打开 Muse.ai 登录…" : "登录 Muse.ai"}
+                </button>
+              )}
+              {muse.loggedIn && muse.spaceAccess && (
+                <a
+                  href={getMuseSpaceUrl(muse.spaceSlug || getMuseSpaceSlug())}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs text-cyan-200/80 underline underline-offset-2"
+                >
+                  在浏览器打开空间
+                </a>
+              )}
+            </div>
+            {!muse.loggedIn && !hasNativeMuseBridge() && (
+              <p className="mt-2.5 text-[11px] leading-relaxed text-white/35">
+                安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
+              </p>
+            )}
+            <MuseCredentialImport className="mt-2.5" showAccountPool={false} />
           </div>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {muse.loggedIn ? (
-            <>
-              <button
-                type="button"
-                aria-label="重新检测 Muse.ai 登录态"
-                disabled={museRefreshing}
-                onClick={refreshMuse}
-                className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-white disabled:opacity-60"
-              >
-                {museRefreshing ? "检测中…" : "重新检测"}
-              </button>
-              <button
-                type="button"
-                aria-label="退出 Muse.ai 登录"
-                onClick={() => {
-                  logoutMuse();
-                  refreshMuse();
-                }}
-                className="min-h-10 rounded-full border border-white/15 px-4 text-sm text-white/75"
-              >
-                退出登录
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              aria-label="登录 Muse.ai"
-              disabled={museBusy}
-              onClick={startMuseLogin}
-              className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.22)] disabled:opacity-60"
-            >
-              <MuseCloudIcon size={16} />
-              {museBusy ? "正在打开 Muse.ai 登录…" : "登录 Muse.ai"}
-            </button>
-          )}
-          {muse.loggedIn && muse.spaceAccess && (
-            <a
-              href={getMuseSpaceUrl(muse.spaceSlug || getMuseSpaceSlug())}
-              target="_blank"
-              rel="noreferrer"
-              className="text-xs text-cyan-200/80 underline underline-offset-2"
-            >
-              在浏览器打开空间
-            </a>
-          )}
-        </div>
-        {!muse.loggedIn && !hasNativeMuseBridge() && (
-          <p className="mt-2.5 text-[11px] leading-relaxed text-white/35">
-            安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
-          </p>
         )}
-        <MuseCredentialImport className="mt-2.5" showAccountPool={false} />
       </section>
 
       {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
@@ -3441,7 +3453,7 @@ export function HomePage({
             <GlassTab value="home" icon={<IconHome size={26} />} label="首页" />
             <GlassTab value="works" icon={<IconCanvasTab size={26} />} label="作品" />
             <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
-            <GlassTab value="me" icon={<IconUser size={26} />} label="我的" />
+            <GlassTab value="me" icon={<IconSettings size={26} />} label="设置" />
           </GlassTabBar>
         </div>
       </div>
@@ -3987,7 +3999,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.10.0</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.10.1</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

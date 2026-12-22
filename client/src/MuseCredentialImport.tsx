@@ -172,9 +172,6 @@ export function MuseCredentialImport({
           >
             {directBusy ? "正在测试直连通道…" : "测试直连通道"}
           </button>
-          <span className="text-[10px] leading-relaxed text-[var(--dim)]">
-            实时执行 1. session → 2. hatch token → 3. notary → 4. Noise WS 握手，并打印每步 HTTP / WS 状态
-          </span>
         </div>
         {directSteps.length > 0 && (
           <ul
@@ -201,10 +198,6 @@ export function MuseCredentialImport({
             {directResult.summary}
           </p>
         )}
-        <p className="mt-2 text-[10px] leading-relaxed text-[var(--dim)]">
-          直连模式说明：本机画布新建 / 编辑 / 保存照常可用；AI 对话与生成走你账号自己的 Muse VM（占用你自己账号的每周额度，不经过任何第三方后端）。
-          空间模式（可访问 Muse 空间时）能力更全；直连协议按公开开源实现编写，若 Muse 调整接口，上面的测试会逐步显示卡在哪一步。
-        </p>
       </div>
       <button
         type="button"
