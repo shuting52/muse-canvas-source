@@ -8,14 +8,16 @@
 // cards (full-bleed cover + dark bottom gradient, crisp text never clipped)
 // including @Allin1828's X Muse Video2 prompt card.
 //
-// v0.8.5: the Home Page is wrapped in the REAL <GlassScene> (WebGL2 worker
-// renderer from @moerat/liquid-glass/react) and uses its real GlassTabBar /
-// GlassTab, GlassSegmented / GlassSegmentedItem, GlassMenu family and
-// GlassButton for the controls below. The GlassScene is scoped to this file
-// only — the infinite canvas (App.tsx) stays outside it on the pure-CSS
-// ./liquidGlass controls so it never flickers or loses its bottom buttons.
+// v0.8.6: back to the pure CSS/SVG liquid-glass controls from ./liquidGlass
+// (GlassTabBar / GlassTab, GlassSegmented / GlassSegmentedItem, GlassMenu
+// family) for the whole Home Page. The @moerat/liquid-glass WebGL2 <GlassScene>
+// / OffscreenCanvas worker glitched on Android WebView (solid white boxes over
+// media thumbnails, flickering tab bar, vanishing icons), so it is no longer
+// imported anywhere in the app. The bottom tab bar is a crystal-clear
+// transparent capsule (no frosted blur) with the sliding pill under crisp
+// icons/labels, pointer drag-to-switch, rubber-band stretch and scroll-dock.
 //
-// Bottom navigation is the Liquid Glass Tab Bar (@moerat/liquid-glass):
+// Bottom navigation is the Liquid Glass Tab Bar (pure CSS, ./liquidGlass):
 // 首页 / 作品 / 技能 / 我的 — every tab is a real view:
 //   • 首页: hero, recent projects, hot models, featured picks
 //   • 作品: 我的作品 / 推荐案例 (Liquid Glass Segmented) + backup + 待发布
@@ -85,20 +87,17 @@ import {
 } from "./icons";
 import { VoiceInputButton } from "./voiceInput";
 import {
-  GlassButton,
   GlassMenu,
   GlassMenuItem,
   GlassMenuHeading,
   GlassMenuPopup,
   GlassMenuSeparator,
   GlassMenuTrigger,
-  GlassScene,
   GlassSegmented,
   GlassSegmentedItem,
   GlassTab,
   GlassTabBar,
-  preloadGlassEngine,
-} from "@moerat/liquid-glass/react";
+} from "./liquidGlass";
 const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -846,8 +845,8 @@ export function HomePage({
   const { muse, refreshing: museRefreshing, refresh: refreshMuse } = useMuseAuth();
   const [tab, setTab] = useState<HomeTab>("home");
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  // Scroll-aware bottom tab bar: the real GlassTabBar docks away while the
-  // list scrolls down and springs back on scroll-up / near the top / tab tap.
+  // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
+  // scrolls down and springs back on scroll-up / near the top / tab tap.
   const [tabbarMinimized, setTabbarMinimized] = useState(false);
   const lastScrollTopRef = useRef(0);
   const [canvases, setCanvases] = useState<CanvasSummary[] | null>(readHomeCache);
@@ -902,21 +901,11 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.5");
+  const [versionName, setVersionName] = useState("0.8.6");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
-  // Warm the @moerat/liquid-glass WebGL2 worker as soon as the Home Page mounts
-  // so the real GlassTabBar / GlassSegmented / GlassMenu glass paints quickly.
-  useEffect(() => {
-    try {
-      preloadGlassEngine();
-    } catch {
-      /* engine warm-up is best-effort */
-    }
-  }, []);
-
-  // @moerat/liquid-glass 0.1.0 ships no minimizeOnScroll/scrollTarget props on
-  // GlassTabBar, so the dock collapses/reveals from the scroll container here.
+  // The tab-bar dock collapses/reveals from the scroll container: hide while
+  // scrolling down, spring back on scroll-up / near the top / any tap.
   const onHomeScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -1028,7 +1017,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.5");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.6");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1764,7 +1753,7 @@ export function HomePage({
   };
 
   const categoryPills = (
-    <div className="lg-chip-scroll no-scrollbar">
+    <div className="lg-chip-scroll no-scrollbar" role="tablist" aria-label="精选分类">
       <GlassSegmented
         kind="tabs"
         value={skillCategory}
@@ -2053,14 +2042,16 @@ export function HomePage({
               <span className="shrink-0 text-cyan-300">
                 <IconSparkles size={16} />
               </span>
-              <input
-                ref={quickInputRef}
-                aria-label="一句话快速创作"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="说一句话直接生成，比如：做一条30秒口播…"
-                className="min-h-11 min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/35"
-              />
+              <span className="relative flex min-w-0 flex-1 items-center overflow-hidden">
+                <input
+                  ref={quickInputRef}
+                  aria-label="一句话快速创作"
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder="说一句话直接生成，比如：做一条30秒口播…"
+                  className="h-11 w-full min-w-0 max-w-full overflow-hidden text-ellipsis whitespace-nowrap bg-transparent pr-1.5 text-sm text-white outline-none placeholder:text-white/35"
+                />
+              </span>
               <button
                 type="button"
                 aria-label="展开完整输入（技能 / 音色 / 画幅 / 上传）"
@@ -3020,16 +3011,12 @@ export function HomePage({
   );
 
   return (
-    <GlassScene
-      appearance="dark"
-      adaptive
-      specular
-      backdrop="#0d1424"
-      className="home-glass-scene relative h-dvh overflow-hidden text-[#eef1f7]"
+    <div
+      className="relative h-dvh overflow-hidden text-[#eef1f7]"
       data-device-tier={tier}
       style={{
-        // Luminous deep-slate / aurora backdrop so the real WebGL2 Liquid Glass
-        // renderer refracts the glows, dots and cards behind it.
+        // Luminous deep-slate / aurora backdrop so Liquid Glass pills, rims
+        // and translucent cards sit over a soft glow + dot grid.
         backgroundColor: "#0d1424",
         backgroundImage:
           "radial-gradient(62% 46% at 10% -6%, rgba(8,145,178,0.25) 0%, transparent 64%), radial-gradient(56% 44% at 94% 4%, rgba(79,70,229,0.25) 0%, transparent 66%), radial-gradient(70% 52% at 80% 104%, rgba(147,51,234,0.20) 0%, transparent 64%), radial-gradient(48% 40% at 4% 88%, rgba(8,145,178,0.16) 0%, transparent 62%), linear-gradient(180deg, #0f1830 0%, #0d1424 52%, #0c1222 100%)",
@@ -3070,39 +3057,42 @@ export function HomePage({
             <span className="flex-1" />
 
             {muse.loggedIn && muse.spaceAccess ? (
-              <GlassButton
+              <button
+                type="button"
                 aria-label="已连接 Muse.ai，查看账号"
                 onClick={() => switchTab("me")}
-                className="home-glass-pill home-glass-pill-ok"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
                 <span className="whitespace-nowrap">已连接 Muse.ai</span>
-              </GlassButton>
+              </button>
             ) : muse.loggedIn ? (
-              <GlassButton
+              <button
+                type="button"
                 aria-label="已登录 Muse.ai，查看空间权限"
                 onClick={() => switchTab("me")}
-                className="home-glass-pill home-glass-pill-warn"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-amber-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-amber-300" />
                 Muse.ai
-              </GlassButton>
+              </button>
             ) : (
-              <GlassButton
+              <button
+                type="button"
                 aria-label="登录 Muse.ai"
                 disabled={museBusy}
                 onClick={startMuseLogin}
-                className="home-glass-pill"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white transition active:scale-[0.97] disabled:opacity-60"
               >
                 <MuseCloudIcon size={14} />
                 {museBusy ? "打开中…" : "登录 Muse.ai"}
-              </GlassButton>
+              </button>
             )}
 
             <GlassMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <GlassMenuTrigger
                 aria-label="更多设置：后端、API Key、三端下载、检查更新"
-                className="home-glass-icon-btn"
+                className="glass grid h-11 w-11 shrink-0 place-items-center rounded-full text-white transition active:scale-[0.97]"
               >
                 <IconMore size={18} />
               </GlassMenuTrigger>
@@ -3113,7 +3103,6 @@ export function HomePage({
                 width={272}
                 radius={26}
                 maxHeight={480}
-                className="home-glass-menu"
               >
                 <GlassMenuHeading>设置与更新</GlassMenuHeading>
                 <GlassMenuItem
@@ -3180,12 +3169,13 @@ export function HomePage({
         </div>
       </div>
 
-      {/* REAL @moerat/liquid-glass WebGL2 bottom tab bar (inside GlassScene).
-          Docks away while scrolling down, springs back on scroll-up / tap. */}
+      {/* Pure-CSS Liquid Glass bottom tab bar (zero WebGL → no white flash).
+          Crystal-clear transparent capsule, no frosted blur. Docks away while
+          scrolling down, springs back on scroll-up / tap. */}
       <div
-        className={`home-glass-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
+        className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
-        <div className="home-glass-tabbar pointer-events-auto">
+        <div className="app-tabbar pointer-events-auto">
           <GlassTabBar
             value={tab}
             onValueChange={(v) => {
@@ -3195,10 +3185,10 @@ export function HomePage({
             }}
             aria-label="主导航"
           >
-            <GlassTab value="home" icon={<IconHome size={24} />} label="首页" />
-            <GlassTab value="works" icon={<IconCanvasTab size={24} />} label="作品" />
-            <GlassTab value="skills" icon={<IconWand size={24} />} label="技能" />
-            <GlassTab value="me" icon={<IconUser size={24} />} label="我的" />
+            <GlassTab value="home" icon={<IconHome size={26} />} label="首页" />
+            <GlassTab value="works" icon={<IconCanvasTab size={26} />} label="作品" />
+            <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
+            <GlassTab value="me" icon={<IconUser size={26} />} label="我的" />
           </GlassTabBar>
         </div>
       </div>
@@ -3620,7 +3610,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.5</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v0.8.6</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
@@ -3678,7 +3668,7 @@ export function HomePage({
           }}
         />
       )}
-    </GlassScene>
+    </div>
   );
 }
 

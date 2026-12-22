@@ -1,12 +1,19 @@
-// Pure CSS/SVG Liquid Glass controls (v0.8.1, kept for the infinite canvas).
+// Pure CSS/SVG Liquid Glass controls (v0.8.6 — used by the Home Page and the
+// infinite canvas again).
 //
-// The Home Page now uses the REAL @moerat/liquid-glass/react WebGL2 controls
-// inside a scoped <GlassScene> (v0.8.5). The canvas workspace in App.tsx stays
-// outside <GlassScene> and keeps these pure-CSS GlassMenu / GlassSegmented
-// controls (same public API, translucent frosted-glass look: specular rim,
-// soft inner glow, spring-sliding pill indicator) with plain DOM + CSS
-// transforms only — zero WebGL, zero workers, zero flicker on Android WebView,
-// so the canvas bottom controls can never vanish again.
+// The @moerat/liquid-glass WebGL2 <GlassScene> / OffscreenCanvas worker loop
+// glitched inside Android WebView: solid white boxes over media, flickering
+// tab bar and vanished labels (v0.8.5). These components keep the same public
+// API and a glassy look (specular rim, soft inner glow, spring-sliding pill
+// indicator, pointer drag-to-switch + rubber-band stretch) with plain
+// DOM + CSS transforms only — zero WebGL, zero workers, zero flicker, and
+// guaranteed visibility on every WebView.
+//
+// The bottom GlassTabBar is a crystal-clear transparent capsule: NO frosted
+// backdrop blur, just a light clear tint and specular rim, with all icons and
+// labels painted above the sliding pill. GlassSegmented keeps every Chinese
+// category label on a single horizontal line (nowrap, max-content track that
+// scrolls inside .lg-chip-scroll).
 //
 // CSS lives in theme.css under the `lg-*` block.
 import {
@@ -25,6 +32,7 @@ import {
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -121,7 +129,25 @@ export function GlassSegmented({
   }, [children]);
   const keys = items.map((it) => String(it.props.value));
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
-  const { trackRef, registerItem, pillStyle } = useSlidingPill(activeKey, items.length);
+  const { trackRef, registerItem, pillStyle, itemEls } = useSlidingPill(activeKey, items.length);
+
+  // Keep the active segment visible inside a horizontal `.lg-chip-scroll`
+  // strip (e.g. tapping a category at the right edge). The pill itself lives
+  // inside the track, so it scrolls with the items and stays measured.
+  useEffect(() => {
+    if (activeKey === null) return;
+    const el = itemEls.current.get(activeKey);
+    const scroller = el?.closest(".lg-chip-scroll") as HTMLElement | null;
+    if (!el || !scroller) return;
+    const er = el.getBoundingClientRect();
+    const sr = scroller.getBoundingClientRect();
+    const pad = 12;
+    if (er.left < sr.left + pad) {
+      scroller.scrollTo({ left: scroller.scrollLeft + (er.left - sr.left) - pad, behavior: "smooth" });
+    } else if (er.right > sr.right - pad) {
+      scroller.scrollTo({ left: scroller.scrollLeft + (er.right - sr.right) + pad, behavior: "smooth" });
+    }
+  }, [activeKey, itemEls]);
 
   return (
     <div
@@ -149,7 +175,7 @@ export function GlassSegmented({
               }}
               className={`lg-item lg-segment-item${active ? " lg-active" : ""}`}
             >
-              {it.props.children}
+              <span className="lg-segment-label">{it.props.children}</span>
             </button>
           );
         })}
@@ -159,6 +185,236 @@ export function GlassSegmented({
 }
 
 export function GlassSegmentedItem(_props: ItemElementProps) {
+  return null;
+}
+
+/* ---------------- GlassTabBar ---------------- */
+
+type GlassTabBarProps = {
+  value: string | null;
+  onValueChange?: (value: string) => void;
+  "aria-label"?: string;
+  className?: string;
+  children?: ReactNode;
+};
+
+type TabElementProps = { value: string; icon?: ReactNode; label?: ReactNode; children?: ReactNode };
+
+type TabItemRect = { key: string; left: number; width: number; center: number };
+type TabDragState = {
+  pointerId: number;
+  startX: number;
+  lastX: number;
+  moved: boolean;
+  hoverKey: string | null;
+  items: TabItemRect[];
+  trackRect: DOMRect;
+  barRect: DOMRect | null;
+};
+
+export function GlassTabBar({
+  value,
+  onValueChange,
+  className,
+  children,
+  ...rest
+}: GlassTabBarProps) {
+  const tabs = useMemo(() => {
+    return Children.toArray(children).filter(
+      (child): child is ReactElement<TabElementProps> => isValidElement<TabElementProps>(child),
+    );
+  }, [children]);
+  const keys = tabs.map((t) => String(t.props.value));
+  const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
+  const { trackRef, registerItem, pillStyle, itemEls } = useSlidingPill(activeKey, tabs.length);
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<TabDragState | null>(null);
+  const suppressClickRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const [dragPill, setDragPill] = useState<CSSProperties | null>(null);
+  const [barStyle, setBarStyle] = useState<CSSProperties>({});
+
+  const getItemRects = (): TabItemRect[] => {
+    const out: TabItemRect[] = [];
+    for (const key of keys) {
+      const el = itemEls.current.get(key);
+      if (!el) continue;
+      out.push({
+        key,
+        left: el.offsetLeft,
+        width: el.offsetWidth,
+        center: el.offsetLeft + el.offsetWidth / 2,
+      });
+    }
+    return out;
+  };
+
+  // Interpolate the lifted lens pill between tab centers and compute the
+  // edge rubber-band stretch when the finger is pulled past either end.
+  const solveDrag = (drag: TabDragState, clientX: number) => {
+    const items = drag.items;
+    if (items.length === 0) return null;
+    const first = items[0]!;
+    const lastItem = items[items.length - 1]!;
+    const x = clientX - drag.trackRect.left;
+    let left: number;
+    let width: number;
+    if (x <= first.center) {
+      left = first.left;
+      width = first.width;
+    } else if (x >= lastItem.center) {
+      left = lastItem.left;
+      width = lastItem.width;
+    } else {
+      let i = 0;
+      while (i < items.length - 2 && x > items[i + 1]!.center) i += 1;
+      const a = items[i]!;
+      const b = items[i + 1]!;
+      const t = Math.max(0, Math.min(1, (x - a.center) / Math.max(1, b.center - a.center)));
+      left = a.left + (b.left - a.left) * t;
+      width = a.width + (b.width - a.width) * t;
+    }
+    let nearest = first;
+    let best = Infinity;
+    for (const it of items) {
+      const d = Math.abs(x - it.center);
+      if (d < best) {
+        best = d;
+        nearest = it;
+      }
+    }
+    let edge: { shift: number; scaleX: number; origin: string } | null = null;
+    if (drag.barRect) {
+      if (clientX < drag.barRect.left) {
+        const d = Math.min(48, drag.barRect.left - clientX);
+        edge = { shift: -d * 0.16, scaleX: 1 + (d / 48) * 0.06, origin: "right center" };
+      } else if (clientX > drag.barRect.right) {
+        const d = Math.min(48, clientX - drag.barRect.right);
+        edge = { shift: d * 0.16, scaleX: 1 + (d / 48) * 0.06, origin: "left center" };
+      }
+    }
+    return { left, width, nearestKey: nearest.key, edge };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const track = trackRef.current;
+    const bar = barRef.current;
+    if (!track || !bar) return;
+    const items = getItemRects();
+    if (items.length === 0) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      lastX: e.clientX,
+      moved: false,
+      hoverKey: activeKey,
+      items,
+      trackRect: track.getBoundingClientRect(),
+      barRect: bar.getBoundingClientRect(),
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer capture unavailable */
+    }
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) < 5) return;
+    drag.moved = true;
+    drag.lastX = e.clientX;
+    if (!dragging) setDragging(true);
+    const solved = solveDrag(drag, e.clientX);
+    if (!solved) return;
+    drag.hoverKey = solved.nearestKey;
+    const lift = solved.edge ? -3 : -1.5;
+    setDragPill({
+      width: `${solved.width}px`,
+      transform: `translate3d(${solved.left}px, ${lift}px, 0) scaleY(${solved.edge ? 1.06 : 1.03})`,
+      opacity: 1,
+    });
+    setBarStyle(
+      solved.edge
+        ? {
+            transform: `translateX(${solved.edge.shift}px) scaleX(${solved.edge.scaleX})`,
+            transformOrigin: solved.edge.origin,
+          }
+        : { transform: "none" },
+    );
+  };
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    if (drag.moved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 90);
+      const solved = solveDrag({ ...drag, barRect: null }, e.clientX);
+      const key = solved?.nearestKey ?? drag.hoverKey ?? activeKey;
+      if (key && key !== value) onValueChange?.(key);
+    }
+    setDragging(false);
+    setDragPill(null);
+    setBarStyle({});
+  };
+
+  return (
+    <div
+      ref={barRef}
+      className={`lg-glass lg-tabbar${dragging ? " lg-dragging" : ""}${className ? ` ${className}` : ""}`}
+      role="tablist"
+      aria-label={rest["aria-label"]}
+      style={barStyle}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+    >
+      <div className="lg-track" ref={trackRef}>
+        <span
+          className={`lg-pill${dragging ? " lg-pill-dragging" : ""}`}
+          style={dragPill ?? pillStyle}
+          aria-hidden="true"
+        />
+        {tabs.map((t) => {
+          const key = String(t.props.value);
+          const active = key === activeKey;
+          return (
+            <button
+              key={key}
+              ref={registerItem(key)}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (suppressClickRef.current) return;
+                onValueChange?.(key);
+              }}
+              className={`lg-item lg-tab-item${active ? " lg-active" : ""}`}
+            >
+              <span className="lg-tab-icon">{t.props.icon}</span>
+              <span className="lg-tab-label">{t.props.label ?? t.props.children}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function GlassTab(_props: TabElementProps) {
   return null;
 }
 

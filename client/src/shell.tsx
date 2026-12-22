@@ -250,12 +250,12 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [screen.kind]);
 
-  // Plain full-viewport shell. v0.8.5 scopes the REAL @moerat/liquid-glass
-  // WebGL2 <GlassScene> to the Home Page only (homePage.tsx); the canvas
-  // workspace below stays outside any <GlassScene> and keeps the pure CSS
-  // materials in theme.css / liquidGlass.tsx, so the infinite canvas never
-  // flickers or loses its bottom buttons. `overflow-hidden` + `100dvh` keep
-  // the layout stable so the page never bounces or flashes.
+  // Plain full-viewport shell. v0.8.6 removed the @moerat/liquid-glass WebGL2
+  // <GlassScene> from the Home Page too (it painted white boxes and flickered
+  // in Android WebView), so both the Home Page and the canvas workspace use
+  // the pure CSS materials in theme.css / liquidGlass.tsx and never flicker or
+  // lose their bottom buttons. `overflow-hidden` + `100dvh` keep the layout
+  // stable so the page never bounces or flashes.
   if (screen.kind === "home") {
     return (
       <div className="relative h-dvh w-full overflow-hidden">

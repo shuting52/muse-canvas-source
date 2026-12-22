@@ -1,10 +1,8 @@
-v0.8.5 首页接入原版 @moerat/liquid-glass（WebGL2 液态玻璃）+ 全站首页控件升级
+v0.8.6 修复白块闪屏 + 透明无磨砂底栏 + 分类防换行
 
-- 首页根节点由原版 <GlassScene appearance="dark" adaptive specular backdrop="#0d1424"> 包裹（仅限首页，画布页完全在 GlassScene 之外，不闪屏、底部按钮不消失）
-- 底部导航升级为原版 @moerat/liquid-glass/react 的 GlassTabBar + GlassTab（真实 WebGL2 折射 / 凸透镜拉伸 / 拖拽），--lg-tab-width: 78px、--lg-tab-icon-size: 24px、--lg-tab-selected-color: #38bdf8；下滑自动收起、上滑/点按展开；进入首页时调用 preloadGlassEngine() 预热
-- 首页分类筛选条、成片画幅 9:16 / 16:9 / 1:1、我的作品 / 推荐案例 切换全部升级为原版 GlassSegmented + GlassSegmentedItem
-- 首页右上角 ··· 菜单升级为原版 GlassMenu + GlassMenuTrigger + GlassMenuPopup + GlassMenuItem + GlassMenuSeparator
-- 首页顶栏 Muse.ai 连接状态胶囊升级为原版 GlassButton（44px 触控高度）
-- 移除旧 CSS 仿制 .lg-tabbar / .app-tabbar 规则，避免与真实玻璃画布冲突；画布工作区（App.tsx）继续使用纯 CSS 控件（GlassSegmented / GlassMenu），零闪烁
-- 保留首页滚动容器 pb-36，卡片可从真实折射玻璃底栏后滑过
-- 版本号 0.8.5（versionCode 18），继续使用同一永久发布签名证书（v1+v2+v3）
+- 修复首页「创作精选」上方出现整块白色矩形闪屏/闪烁：彻底移除 @moerat/liquid-glass 的 WebGL2 <GlassScene> / OffscreenCanvas worker，首页全部改回纯 CSS/SVG 的液态玻璃控件（零 WebGL、零 worker、零闪屏）
+- 底部导航栏重做为无磨砂的透明液态玻璃胶囊（backdrop-filter: none）：轻透明底色 + 镜面高光描边 + 顶部内高光 + 柔和投影；四个 tab 的图标与文字（首页 / 作品 / 技能 / 我的）始终位于滑动激活胶囊之上（z-index: 2），清晰可见；保留拖动切换、越界橡皮筋拉伸、下滑自动收起 / 上滑展开
+- 修复分类筛选条（全部 / 短剧 / 口播 / 动画 / 电商 / 科普 / 影视 / 精选提示词）中文竖排换行：分段按钮与文字强制 white-space: nowrap !important; flex-shrink: 0 !important;，轨道 inline-flex + max-content 单行横向滚动，激活胶囊随轨道一起滚动并在切换时自动滚入视野
+- 修复首页一句话输入框占位文字与右侧设置/发送按钮重叠：输入框放入独立 min-w-0 裁剪容器并加右侧留白
+- 保留 v0.8.4 功能：干净的提示词弹窗、两张 @Allin1828 视频提示词卡（手势舞 + 海边椰树自拍）、12 个 HOT_MODELS
+- 版本号 0.8.6（versionCode 19），继续使用同一永久发布签名证书（v1+v2+v3）
