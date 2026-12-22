@@ -28,8 +28,8 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 40
-        versionName = "0.11.1"
+        versionCode = 41
+        versionName = "0.11.2"
         buildConfigField(
             "String",
             "UPDATE_URL",
@@ -41,6 +41,14 @@ android {
         // MainActivity reads BuildConfig.VERSION_CODE / VERSION_NAME and the
         // default in-app update manifest URL.
         buildConfig = true
+    }
+
+    // v0.11.2: release builds run R8 via assembleRelease; skip the separate
+    // lint-vital pass (it needs an extra lint-gradle artifact and is not part
+    // of the release verification pipeline / offline CI cache).
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     // Unified release signing: one fixed keystore so every release installs
@@ -73,7 +81,15 @@ android {
             isMinifyEnabled = false
         }
         release {
-            isMinifyEnabled = false
+            // v0.11.2: R8 code shrinking + obfuscation + resource shrinking.
+            // proguard-rules.pro keeps only the @JavascriptInterface bridge
+            // and its supporting classes; internal logic is obfuscated.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

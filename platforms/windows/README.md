@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.11.1（原项目独立版）
+# Muse无限画布 Windows 版 v0.11.2（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.11.2（2026-12-22）**：同步安卓 v0.11.2：客户端安全加固——APK 签名固定防重签（严格证书 SHA-256 校验，被篡改重签拒绝卡密激活/校验并提示）、AndroidKeyStore AES-256-GCM 加密原生授权存储（自动迁移并删除旧 localStorage 明文记录）、连续 /activate 失败指数退避冷却 3s→10s→30s→60s→300s 与手绘按钮倒计时「请等待 Xs 后重试」、Ed25519 服务端令牌验签接口就绪（公钥暂留空、与现网服务器兼容）、R8 混淆与资源压缩（保留 @JavascriptInterface 桥接）、CI 改为 assembleRelease；手绘弹窗 / **** 脱敏 / 纯白首页 / 音画同步 / 后台保活不变；版本号 0.11.2。
 
 - **v0.11.1（2026-12-22）**：同步安卓 v0.11.1：卡密与设备码全区显示 ****（卡密输入框默认密码隐藏 + 小眼睛临时查看，授权状态卡与弹窗设备码一律 ****，错误/提示文本额外脱敏，真实验证请求与存储不变）；卡密弹窗改为手绘可爱风格（奶油画纸 #FFFDF7、不对称炭黑手绘描边、硬阴影、和纸胶带、内联手绘小锁吉祥物、手绘输入框与天蓝按钮、仅实际报错显示珊瑚色气泡）；删除弹窗底部联网说明且不再出现服务器域名；首页纯白极简 / 音画同步 / 后台保活不变；版本号 0.11.1。
 

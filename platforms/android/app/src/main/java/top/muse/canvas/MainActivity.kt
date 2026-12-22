@@ -73,6 +73,10 @@ class MainActivity : Activity() {
     // v0.11.0: true while KeepAliveService is active — lifecycle hooks must
     // NEVER pause WebView timers / JS execution in that state.
     @Volatile private var keepAliveActive = false
+    // v0.11.2: APK signing-certificate pin result (checked in onCreate; the
+    // license bridge refuses activation/check when the APK was repacked and
+    // re-signed with a different certificate).
+    @Volatile private var appIntegrityOk = false
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -139,6 +143,10 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // v0.11.2: verify the running APK is signed with our pinned release
+        // certificate (strictly by cert SHA-256, never by FLAG_DEBUGGABLE).
+        appIntegrityOk = LicenseBridge.verifyAppIntegrity(this)
 
         // Optional override: `adb shell am start ... --es standalone_url https://...`
         intent?.getStringExtra("standalone_url")?.trim()?.let { urlOverride ->
@@ -493,20 +501,55 @@ class MainActivity : Activity() {
             }
 
             // ---- v0.11.0 card-key licensing (device fingerprint + HTTP) ----
-            /** JSON { machineId, machineLabel } — privacy-safe hashed identity. */
+            /**
+             * v0.11.2 JSON { machineId, machineLabel, integrityOk, tampered,
+             * debuggable } — privacy-safe hashed identity + tamper flag.
+             */
             @android.webkit.JavascriptInterface
             fun getLicenseMachine(): String = LicenseBridge.identityJson(this@MainActivity)
+
+            /** v0.11.2: true only when signed with our pinned release cert. */
+            @android.webkit.JavascriptInterface
+            fun verifyAppIntegrity(): Boolean =
+                LicenseBridge.verifyAppIntegrity(this@MainActivity)
+
+            /** v0.11.2: informational only (never blocks licensing). */
+            @android.webkit.JavascriptInterface
+            fun isDebuggable(): Boolean = LicenseBridge.isDebuggable(this@MainActivity)
+
+            /** v0.11.2: encrypted native license record (AES-256-GCM). */
+            @android.webkit.JavascriptInterface
+            fun saveLicenseRecord(json: String): Boolean =
+                LicenseBridge.saveLicenseRecord(this@MainActivity, json)
+
+            @android.webkit.JavascriptInterface
+            fun loadLicenseRecord(): String =
+                LicenseBridge.loadLicenseRecord(this@MainActivity)
+
+            @android.webkit.JavascriptInterface
+            fun clearLicenseRecord(): Boolean =
+                LicenseBridge.clearLicenseRecord(this@MainActivity)
 
             /**
              * Non-blocking POST JSON to the license server(s). Enqueues on the
              * bounded background executor and delivers { ok, status, body, error? }
              * via window.__museFetchCallback(reqId, resultJson).
+             * Refuses activation/check with the tamper message when the APK
+             * signing certificate does not match our pinned cert.
              */
             @android.webkit.JavascriptInterface
             fun licensePostAsync(reqId: String, url: String, bodyJson: String) {
+                if (!appIntegrityOk || !LicenseBridge.verifyAppIntegrity(this@MainActivity)) {
+                    deliverFetchCallback(
+                        reqId,
+                        JSONObject().put("ok", false).put("status", 0).put("body", "")
+                            .put("error", LicenseBridge.TAMPERED_MESSAGE).toString(),
+                    )
+                    return
+                }
                 val submitted = MuseAccountPool.submitNetworkTask {
                     val resultJson = try {
-                        LicenseBridge.postJson(url, bodyJson)
+                        LicenseBridge.postJson(this@MainActivity, url, bodyJson)
                     } catch (t: Throwable) {
                         JSONObject()
                             .put("ok", false).put("status", 0).put("body", "")

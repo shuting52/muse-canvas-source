@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   LICENSE_CHECK_TICK_MS,
   LICENSE_REASON,
+  formatCooldownWait,
   type LicenseManager,
   type LicenseSnapshot,
   getLicenseManager,
@@ -123,6 +124,7 @@ export function LicenseGateModal({
 }) {
   const [key, setKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const inputRef = useRef<HTMLInputElement | null>(null);
   const open = Boolean(snap?.needsGate);
 
@@ -132,16 +134,27 @@ export function LicenseGateModal({
       return;
     }
     setShowKey(false);
+    setNowTick(Date.now());
     const t = window.setTimeout(() => inputRef.current?.focus(), 120);
-    return () => window.clearTimeout(t);
+    // v0.11.2: live countdown tick while the anti-brute-force cooldown is active.
+    const tick = window.setInterval(() => setNowTick(Date.now()), 500);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(tick);
+    };
   }, [open]);
 
   if (!open || !manager || !snap) return null;
 
   const verifying = snap.verifying;
-  const canCancel = snap.license?.status === "valid";
+  const canCancel = snap.license?.status === "valid" && snap.integrityOk;
+  const cooldownRemainingSec =
+    snap.cooldownUntil > 0
+      ? Math.max(0, Math.ceil((snap.cooldownUntil - nowTick) / 1000))
+      : 0;
+  const lockedOut = cooldownRemainingSec > 0;
   const submit = async () => {
-    if (!key.trim() || verifying) return;
+    if (!key.trim() || verifying || lockedOut || !snap.integrityOk) return;
     const next = await manager.activate(key);
     if (next.licensed) {
       setKey("");
@@ -389,7 +402,7 @@ export function LicenseGateModal({
         <button
           type="button"
           aria-label="验证并激活本机"
-          disabled={verifying || !key.trim()}
+          disabled={verifying || lockedOut || !key.trim() || !snap.integrityOk}
           onClick={() => void submit()}
           className="mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl px-4 text-[15px] font-bold transition active:translate-x-[2px] active:translate-y-[2px] active:shadow-[1px_1px_0_#2D2A26] disabled:translate-x-0 disabled:translate-y-0 disabled:opacity-50"
           style={{
@@ -408,6 +421,8 @@ export function LicenseGateModal({
               />
               正在验证卡密…
             </>
+          ) : lockedOut ? (
+            formatCooldownWait(cooldownRemainingSec)
           ) : (
             "验证并激活本机"
           )}

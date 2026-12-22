@@ -1,6 +1,10 @@
-v0.11.1：卡密与设备码全区脱敏 + 手绘可爱卡密弹窗
+v0.11.2：客户端安全加固（R8 混淆 + 防重签 + 加密存储 + 退避冷却）
 
-- 🔒 卡密与设备码一律 ****：新增 maskSecret(value) 统一返回 ****（不显示任何原始字符、前后缀或长度）；卡密输入框改为密码框（默认隐藏，仅本地输入时可用小眼睛按钮临时查看手打内容），授权状态卡显示「卡密：****」「绑定设备码：****」，卡密弹窗显示「设备码：****」；错误/提示文本额外把可能回显的真实卡密、设备码与设备指纹替换为 ****，任何页面卡片、弹窗、提示或报错都不再明文展示卡密或设备码。底层真实卡密、设备指纹、HTTPS 验证请求与本地授权存储逻辑保持不变，仅 UI 展示与错误文本脱敏。
-- 🎨 手绘可爱卡密弹窗：奶油画纸卡片 #FFFDF7、不对称手绘炭黑粗描边 2.5px #2D2A26、4px 5px 硬阴影；顶部倾斜淡黄和纸胶带；内联手绘小锁吉祥物（豆豆眼、粉腮红、星星与涂鸦小点）；手绘圆角输入框 + 天蓝主按钮（3px 3px 硬阴影，按下轻回弹）；实际报错时显示珊瑚色涂鸦气泡；设备码可爱胶囊「设备码：****」。删除弹窗底部「验证需联网（卡密服务器 license.chengshuting.eu.cc）…」整段说明，弹窗界面不再出现服务器域名。首页纯白极简风格、音画同步、后台保活与 v0.11.0 全部功能保持不变。
-- 版本号 0.11.1（versionCode 40），继续使用同一永久发布签名证书（v1+v2+v3）。
-- Windows 安装包同步升级到 v0.11.1。
+- 🛡️ APK 签名固定（防重签 / 防重打包）：通过 PackageManager.GET_SIGNING_CERTIFICATES（API 28+，低版本回退 GET_SIGNATURES）读取运行中 APK 的签名证书 SHA-256，严格比对永久发布证书 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6；仅按证书判定（不因 debuggable 误伤自家永久签名包）。被篡改重签的安装包拒绝卡密激活/校验并提示「检测到安装包被篡改，请从官方渠道重新安装」，界面同步锁定授权解锁；新增 window.MuseAndroid.verifyAppIntegrity() / isDebuggable()，原生身份响应附带 integrityOk / tampered 标志。
+- 🔐 加密原生授权存储（防改 localStorage 绕过）：授权记录保存在 Android 私有加密存储（AndroidKeyStore AES-256-GCM 密钥 muse_canvas_lic_key + 私有 SharedPreferences muse_lic_sec，GCM AAD 绑定本机设备指纹；极端 ROM Keystore 不可用时回退 HMAC 派生的设备绑定 AES-GCM）。新增 saveLicenseRecord / loadLicenseRecord / clearLicenseRecord 桥接方法；Android 端优先使用原生加密存储，自动把旧版 localStorage 有效记录迁移进原生加密存储并删除明文副本；换机复制或篡改的记录会被干净拒绝。
+- ⏳ 防爆破退避冷却（防连点）：连续 /activate 失败按 3s → 10s → 30s → 60s → 300s 指数退避并跨刷新持久化（Android 走原生加密存储 / Web 走 localStorage）；手绘按钮实时倒计时「请等待 Xs 后重试」；有效激活立即重置计数。真正的防爆破限流仍由服务端（加固版 Cloudflare Worker）负责。
+- 🔏 Ed25519 服务端令牌验签就绪：内置 verifyServerToken(token, publicKeySpkiB64)（Web Crypto Ed25519 + @noble/curves 纯验签回退），严格验签、exp 与 mh === machineHash；LICENSE_ED25519_PUBLIC_KEY_B64 暂为空（未伪造公钥），保持与现网 https://license.chengshuting.eu.cc 完全兼容，待加固 Worker 部署后填入真实公钥即可无缝启用。
+- 🗜️ R8 / ProGuard 代码压缩与混淆：release 构建启用 isMinifyEnabled / isShrinkResources，只保留 @JavascriptInterface 桥接（MainActivity$*、NativeWsBridge、MuseAccountPool、LicenseBridge、KeepAliveService、MuseSpace、MuseCredentials、GlassDialogs）及 OkHttp / Kotlin 反射所需规则，内部逻辑干净混淆；CI「Build Android APK」同步改为 assembleRelease。
+- 保留 v0.11.1 的手绘可爱卡密弹窗、**** 脱敏、纯白极简首页、音画同步与 KeepAliveService 后台保活。
+- 版本号 0.11.2（versionCode 41），继续使用同一永久发布签名证书（v1+v2+v3）。
+- Windows 安装包同步升级到 v0.11.2。

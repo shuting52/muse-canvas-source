@@ -1,4 +1,4 @@
-// v0.11.1 — Card-key licensing + single-machine binding (卡密验证 + 绑定机器).
+// v0.11.2 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
 // v0.11.1: card keys and device codes are always masked as **** in UI text.
 //
 // PROTOCOL (inspected read-only from shuting52/kami-admin-build admin.py and
@@ -27,9 +27,12 @@
 //   - Never fabricates a key and never includes a bypass/backdoor.
 
 import { callNativeAsyncBridge } from "./nativeAsync";
+import { ed25519 } from "@noble/curves/ed25519";
+import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 
 export const LICENSE_STORAGE_KEY = "muse-canvas-license-v1";
 export const LICENSE_MACHINE_STORAGE_KEY = "muse-canvas-machine-id-v1";
+export const LICENSE_COOLDOWN_STORAGE_KEY = "muse-canvas-license-cooldown-v1";
 export const LICENSE_PRIMARY_URL = "https://license.chengshuting.eu.cc";
 export const LICENSE_BACKUP_URL =
   "https://1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com";
@@ -43,6 +46,28 @@ export const LICENSE_CHECK_TICK_MS = 5 * 60 * 1000;
 export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
 
 export const LICENSE_MASK = "****";
+
+/**
+ * v0.11.2: exponential backoff after consecutive failed `/activate` attempts
+ * (3s → 10s → 30s → 60s → 300s). This is a client-side UX / anti-button-mash
+ * speed bump; the real brute-force enforcement belongs on the hardened server
+ * (/workspace/license-server-hardened Cloudflare Worker: IP + device locks,
+ * 429 + Retry-After). Never rely on this client timer as security.
+ */
+export const LICENSE_BACKOFF_SECONDS = [3, 10, 30, 60, 300] as const;
+
+/**
+ * v0.11.2: Ed25519 public key (SPKI Base64) of the hardened license Worker.
+ * Intentionally EMPTY until the owner deploys the hardened Worker and gives
+ * us her real public key — never fabricate a key. While empty the client runs
+ * in compatibility mode (live v0.11.1 server does not return `token` yet).
+ * When non-empty AND a response carries `token`, signature + exp + mh are
+ * strictly verified before unlocking.
+ */
+export const LICENSE_ED25519_PUBLIC_KEY_B64 = "";
+
+export const LICENSE_TAMPERED_REASON = "检测到安装包被篡改，请从官方渠道重新安装";
+export const LICENSE_TOKEN_INVALID_REASON = "授权令牌校验失败，请重新验证";
 
 /**
  * UI display helper for 卡密 / 设备码 / device ids. Always returns the fixed
@@ -92,6 +117,8 @@ export const LICENSE_REASON = {
   invalid: "卡密无效",
   network: "连接不上卡密验证服务器，请检查网络后重试",
   mismatchLocal: "已在其他设备绑定，本机已失效",
+  tampered: LICENSE_TAMPERED_REASON,
+  tokenInvalid: LICENSE_TOKEN_INVALID_REASON,
 } as const;
 
 export type LicenseApiResponse = {
@@ -111,6 +138,10 @@ export type LicenseApiResponse = {
   disabled?: boolean;
   expired?: boolean;
   unbound?: boolean;
+  /** v0.11.2 hardened server additions (ignored by old clients). */
+  token?: string;
+  token_exp?: number;
+  retry_after?: number;
 };
 
 export type LicenseStoredStatus =
@@ -146,6 +177,12 @@ export type LicenseSnapshot = {
   machineLabel: string;
   verifying: boolean;
   lastError: string;
+  /** v0.11.2: false when the running APK signature is not our pinned cert. */
+  integrityOk: boolean;
+  /** v0.11.2: anti-brute-force cooldown snapshot (epoch ms + countdown). */
+  cooldownUntil: number;
+  cooldownFailures: number;
+  cooldownRemainingSec: number;
 };
 
 export type LicenseKeyValueStorage = {
@@ -298,13 +335,9 @@ export function isLicenseLocallyValid(
   return nowMs - lic.verifiedAt < LICENSE_REVERIFY_INTERVAL_MS;
 }
 
-export function readStoredLicense(
-  storage: LicenseKeyValueStorage | null | undefined,
-): StoredLicense | null {
-  if (!storage) return null;
+export function parseStoredLicenseJson(raw: string | null | undefined): StoredLicense | null {
+  if (!raw) return null;
   try {
-    const raw = storage.getItem(LICENSE_STORAGE_KEY);
-    if (!raw) return null;
     const o = JSON.parse(raw) as Record<string, unknown>;
     if (!o || typeof o !== "object") return null;
     if (typeof o.key !== "string" || typeof o.machineId !== "string") return null;
@@ -318,6 +351,17 @@ export function readStoredLicense(
       plan: typeof o.plan === "string" ? o.plan : "",
       permanent: Boolean(o.permanent),
     };
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredLicense(
+  storage: LicenseKeyValueStorage | null | undefined,
+): StoredLicense | null {
+  if (!storage) return null;
+  try {
+    return parseStoredLicenseJson(storage.getItem(LICENSE_STORAGE_KEY));
   } catch {
     return null;
   }
@@ -346,12 +390,516 @@ export function defaultStorage(): LicenseKeyValueStorage | null {
 }
 
 /* ------------------------------------------------------------------ */
+/* v0.11.2: anti-brute-force cooldown (3s → 10s → 30s → 60s → 300s)   */
+/* ------------------------------------------------------------------ */
+
+/** Note: real brute-force enforcement belongs on the hardened server. */
+export type LicenseCooldownState = {
+  /** Consecutive failed `/activate` attempts. */
+  failures: number;
+  /** Epoch ms until which `/activate` is blocked (0 when not locked). */
+  lockedUntil: number;
+  updatedAt: number;
+};
+
+export function emptyCooldownState(): LicenseCooldownState {
+  return { failures: 0, lockedUntil: 0, updatedAt: 0 };
+}
+
+export function computeBackoffSeconds(consecutiveFailures: number): number {
+  if (!Number.isFinite(consecutiveFailures) || consecutiveFailures <= 0) return 0;
+  const idx = Math.min(
+    Math.floor(consecutiveFailures) - 1,
+    LICENSE_BACKOFF_SECONDS.length - 1,
+  );
+  return LICENSE_BACKOFF_SECONDS[Math.max(0, idx)]!;
+}
+
+export function parseCooldownState(raw: string | null | undefined): LicenseCooldownState {
+  if (!raw) return emptyCooldownState();
+  try {
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    if (!o || typeof o !== "object") return emptyCooldownState();
+    const failures =
+      typeof o.failures === "number" && Number.isFinite(o.failures) && o.failures > 0
+        ? Math.floor(o.failures)
+        : 0;
+    const lockedUntil =
+      typeof o.lockedUntil === "number" && Number.isFinite(o.lockedUntil) && o.lockedUntil > 0
+        ? o.lockedUntil
+        : 0;
+    const updatedAt =
+      typeof o.updatedAt === "number" && Number.isFinite(o.updatedAt) ? o.updatedAt : 0;
+    return { failures, lockedUntil, updatedAt };
+  } catch {
+    return emptyCooldownState();
+  }
+}
+
+export function readCooldownState(
+  storage: LicenseKeyValueStorage | null | undefined,
+): LicenseCooldownState {
+  if (!storage) return emptyCooldownState();
+  try {
+    return parseCooldownState(storage.getItem(LICENSE_COOLDOWN_STORAGE_KEY));
+  } catch {
+    return emptyCooldownState();
+  }
+}
+
+export function writeCooldownState(
+  storage: LicenseKeyValueStorage | null | undefined,
+  state: LicenseCooldownState,
+): void {
+  if (!storage) return;
+  try {
+    if (state.failures <= 0 && state.lockedUntil <= 0) {
+      storage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
+    } else {
+      storage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, JSON.stringify(state));
+    }
+  } catch {
+    /* ignore: fall back to in-memory cooldown for this session */
+  }
+}
+
+export function cooldownRemainingMs(state: LicenseCooldownState, nowMs: number): number {
+  return Math.max(0, Math.round(state.lockedUntil - nowMs));
+}
+
+export function cooldownRemainingSeconds(state: LicenseCooldownState, nowMs: number): number {
+  const ms = cooldownRemainingMs(state, nowMs);
+  return ms > 0 ? Math.ceil(ms / 1000) : 0;
+}
+
+export function recordActivateFailure(
+  state: LicenseCooldownState,
+  nowMs: number,
+): LicenseCooldownState {
+  const failures = Math.max(0, Math.floor(state.failures)) + 1;
+  const backoffSec = computeBackoffSeconds(failures);
+  return { failures, lockedUntil: nowMs + backoffSec * 1000, updatedAt: nowMs };
+}
+
+export function resetCooldownState(nowMs = 0): LicenseCooldownState {
+  return { failures: 0, lockedUntil: 0, updatedAt: nowMs };
+}
+
+export function formatCooldownWait(remainingSec: number): string {
+  return `请等待 ${Math.max(1, Math.ceil(remainingSec))}s 后重试`;
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.11.2: Ed25519 session token verification (hardened Worker)      */
+/* ------------------------------------------------------------------ */
+
+/** Token payload issued by /workspace/license-server-hardened. */
+export type LicenseTokenPayload = {
+  kh: string;
+  mh: string;
+  tier: string;
+  perm: boolean;
+  exp: number;
+  iat: number;
+  jti: string;
+};
+
+export type VerifyServerTokenResult =
+  | { valid: true; payload: LicenseTokenPayload }
+  | { valid: false; error: string };
+
+function base64ToBytes(input: string, allowUrlSafe = false): Uint8Array {
+  let s = String(input ?? "").trim();
+  if (allowUrlSafe || s.includes("-") || s.includes("_")) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+  }
+  const pad = s.length % 4 ? "=".repeat(4 - (s.length % 4)) : "";
+  const bin = atob(s + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.length; i += 1) hex += bytes[i]!.toString(16).padStart(2, "0");
+  return hex;
+}
+
+async function sha256HexText(text: string): Promise<string> {
+  const data = new TextEncoder().encode(text);
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle && typeof subtle.digest === "function") {
+      const buf = await subtle.digest("SHA-256", data);
+      return bytesToHex(new Uint8Array(buf));
+    }
+  } catch {
+    /* fall back to @noble/hashes */
+  }
+  return bytesToHex(nobleSha256(data));
+}
+
+/**
+ * The hardened Worker stores `mh = sha256("license-machine:v1:" + machine)`.
+ * The client's `machineId` is what it sends as `machine`.
+ */
+export async function computeLicenseMachineHash(machineId: string): Promise<string> {
+  return sha256HexText(`license-machine:v1:${String(machineId ?? "").trim()}`);
+}
+
+const ED25519_SPKI_PREFIX = new Uint8Array([
+  0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+]);
+
+function ed25519RawPublicKey(spki: Uint8Array): Uint8Array | null {
+  if (spki.length === 32) return spki;
+  if (spki.length === 44) {
+    for (let i = 0; i < ED25519_SPKI_PREFIX.length; i += 1) {
+      if (spki[i] !== ED25519_SPKI_PREFIX[i]) return null;
+    }
+    return spki.slice(ED25519_SPKI_PREFIX.length);
+  }
+  return null;
+}
+
+async function verifyEd25519Signature(
+  spkiBytes: Uint8Array,
+  sigBytes: Uint8Array,
+  messageBytes: Uint8Array,
+): Promise<boolean> {
+  // Web Crypto Ed25519 first (Chromium 113+ / modern WebView).
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (subtle && typeof subtle.importKey === "function" && typeof subtle.verify === "function") {
+      const key = await subtle.importKey(
+        "spki",
+        spkiBytes as unknown as BufferSource,
+        { name: "Ed25519" } as AlgorithmIdentifier,
+        false,
+        ["verify"],
+      );
+      const ok = await subtle.verify(
+        { name: "Ed25519" } as AlgorithmIdentifier,
+        key,
+        sigBytes as unknown as BufferSource,
+        messageBytes as unknown as BufferSource,
+      );
+      return Boolean(ok);
+    }
+  } catch {
+    /* fall through to pure @noble/curves verify */
+  }
+  const raw = ed25519RawPublicKey(spkiBytes);
+  if (!raw) return false;
+  try {
+    return ed25519.verify(sigBytes, messageBytes, raw);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly verify a hardened-server session token:
+ *   token = base64url(header) . base64url(payload) . base64url(sig)
+ * Ed25519 signature over `header.payload`, unexpired `exp`, valid claims, and
+ * (when `opts.machineHash` is given) `payload.mh === machineHash`.
+ */
+export async function verifyServerToken(
+  token: string,
+  publicKeySpkiB64: string,
+  opts?: { machineHash?: string; nowMs?: number },
+): Promise<VerifyServerTokenResult> {
+  const keyText = String(publicKeySpkiB64 ?? "").trim();
+  if (!keyText) return { valid: false, error: "未配置验签公钥" };
+  const rawToken = String(token ?? "").trim();
+  if (!rawToken || rawToken.length > 4096) return { valid: false, error: "令牌格式错误" };
+  const parts = rawToken.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    return { valid: false, error: "令牌格式错误" };
+  }
+  const [headerPart, payloadPart, sigPart] = parts as [string, string, string];
+  let payload: Record<string, unknown>;
+  try {
+    const header = JSON.parse(
+      new TextDecoder().decode(base64ToBytes(headerPart, true)),
+    ) as Record<string, unknown>;
+    if (!header || header.alg !== "Ed25519" || header.typ !== "MLT") {
+      return { valid: false, error: "令牌格式错误" };
+    }
+    payload = JSON.parse(
+      new TextDecoder().decode(base64ToBytes(payloadPart, true)),
+    ) as Record<string, unknown>;
+  } catch {
+    return { valid: false, error: "令牌格式错误" };
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { valid: false, error: "令牌内容无效" };
+  }
+  const { kh, mh, tier, perm, exp, iat, jti } = payload as Record<string, unknown>;
+  const validShape =
+    typeof kh === "string" && /^[0-9a-f]{16}$/.test(kh) &&
+    typeof mh === "string" && /^[0-9a-f]{64}$/.test(mh) &&
+    typeof tier === "string" && tier.length > 0 && tier.length <= 32 &&
+    typeof perm === "boolean" &&
+    typeof exp === "number" && Number.isInteger(exp) && exp > 0 &&
+    typeof iat === "number" && Number.isInteger(iat) && iat > 0 &&
+    typeof jti === "string" && /^[0-9a-f]{16,64}$/.test(jti);
+  if (!validShape) return { valid: false, error: "令牌内容无效" };
+
+  let spkiBytes: Uint8Array;
+  let sigBytes: Uint8Array;
+  try {
+    spkiBytes = base64ToBytes(keyText);
+    sigBytes = base64ToBytes(sigPart, true);
+  } catch {
+    return { valid: false, error: "令牌签名无效" };
+  }
+  if (sigBytes.length !== 64) return { valid: false, error: "令牌签名无效" };
+  const signingInput = new TextEncoder().encode(`${headerPart}.${payloadPart}`);
+  const sigOk = await verifyEd25519Signature(spkiBytes, sigBytes, signingInput);
+  if (!sigOk) return { valid: false, error: "令牌签名无效" };
+
+  const nowMs = typeof opts?.nowMs === "number" ? opts.nowMs : Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  if ((exp as number) <= nowSec) return { valid: false, error: "令牌已过期" };
+  if ((iat as number) > nowSec + 300) return { valid: false, error: "令牌内容无效" };
+  if (opts?.machineHash && mh !== opts.machineHash) {
+    return { valid: false, error: "令牌与当前设备不匹配" };
+  }
+  return {
+    valid: true,
+    payload: {
+      kh: kh as string,
+      mh: mh as string,
+      tier: tier as string,
+      perm: perm as boolean,
+      exp: exp as number,
+      iat: iat as number,
+      jti: jti as string,
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.11.2: encrypted native license storage adapter + migration      */
+/* ------------------------------------------------------------------ */
+
+export type NativeLicenseStorageBridge = {
+  loadLicenseRecord?: () => string;
+  saveLicenseRecord?: (json: string) => boolean;
+  clearLicenseRecord?: () => boolean;
+};
+
+type LicenseStorageEnvelope = {
+  v: 1;
+  license: string | null;
+  cooldown: string | null;
+};
+
+/**
+ * Wrap the Android native encrypted bridge (Keystore AES-256-GCM) as a key-value
+ * storage for LicenseManager. A single native record holds the license JSON and
+ * the cooldown JSON; older plain license JSON is read transparently.
+ */
+export function createNativeLicenseStorage(
+  bridge: NativeLicenseStorageBridge | null | undefined,
+): LicenseKeyValueStorage | null {
+  if (
+    !bridge ||
+    typeof bridge.loadLicenseRecord !== "function" ||
+    typeof bridge.saveLicenseRecord !== "function"
+  ) {
+    return null;
+  }
+  let loaded = false;
+  const env: LicenseStorageEnvelope = { v: 1, license: null, cooldown: null };
+  const ensureLoaded = () => {
+    if (loaded) return;
+    loaded = true;
+    try {
+      const raw = String(bridge.loadLicenseRecord!() ?? "");
+      if (!raw) return;
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const o = parsed as Record<string, unknown>;
+        if (o.v === 1 || "license" in o || "cooldown" in o) {
+          env.license = typeof o.license === "string" ? o.license : null;
+          env.cooldown = typeof o.cooldown === "string" ? o.cooldown : null;
+          return;
+        }
+        // Plain license JSON record written directly (v0.11.2 pre-envelope).
+        env.license = raw;
+      }
+    } catch {
+      /* unreadable native record: start empty (tampered/other device) */
+    }
+  };
+  const persist = () => {
+    try {
+      if (env.license === null && env.cooldown === null) {
+        if (typeof bridge.clearLicenseRecord === "function") bridge.clearLicenseRecord();
+        else bridge.saveLicenseRecord!("");
+      } else {
+        bridge.saveLicenseRecord!(JSON.stringify(env));
+      }
+    } catch {
+      /* ignore: in-memory envelope still serves this session */
+    }
+  };
+  return {
+    getItem(key: string): string | null {
+      ensureLoaded();
+      if (key === LICENSE_STORAGE_KEY) return env.license;
+      if (key === LICENSE_COOLDOWN_STORAGE_KEY) return env.cooldown;
+      return null;
+    },
+    setItem(key: string, value: string): void {
+      ensureLoaded();
+      const v = String(value);
+      if (key === LICENSE_STORAGE_KEY) {
+        env.license = v;
+        persist();
+      } else if (key === LICENSE_COOLDOWN_STORAGE_KEY) {
+        env.cooldown = v;
+        persist();
+      }
+    },
+    removeItem(key: string): void {
+      ensureLoaded();
+      if (key === LICENSE_STORAGE_KEY) {
+        env.license = null;
+        persist();
+      } else if (key === LICENSE_COOLDOWN_STORAGE_KEY) {
+        env.cooldown = null;
+        persist();
+      }
+    },
+  };
+}
+
+export function hasNativeEncryptedLicenseStorage(): boolean {
+  const android = bridgeWindow()?.MuseAndroid;
+  return Boolean(
+    android &&
+      typeof android.loadLicenseRecord === "function" &&
+      typeof android.saveLicenseRecord === "function",
+  );
+}
+
+/** Prefer the Android encrypted native bridge; localStorage elsewhere. */
+export function createPreferredLicenseStorage(): LicenseKeyValueStorage | null {
+  const native = createNativeLicenseStorage(bridgeWindow()?.MuseAndroid);
+  if (native) return native;
+  return defaultStorage();
+}
+
+export type LegacyStorageMigrationResult = {
+  migratedLicense: boolean;
+  migratedCooldown: boolean;
+  removedPlaintextLicense: boolean;
+  removedPlaintextCooldown: boolean;
+  skippedReason: string;
+};
+
+/**
+ * Move an existing valid `localStorage` license (same machineId only) into the
+ * encrypted native storage and delete the plaintext localStorage copy. A
+ * copied/foreign-machine or malformed record is rejected cleanly (never
+ * migrated) and its plaintext copy is still removed.
+ */
+export function migrateLegacyLicenseStorage(
+  targetStorage: LicenseKeyValueStorage | null | undefined,
+  machineId: string,
+  legacyStorage: LicenseKeyValueStorage | null | undefined = defaultStorage(),
+): LegacyStorageMigrationResult {
+  const result: LegacyStorageMigrationResult = {
+    migratedLicense: false,
+    migratedCooldown: false,
+    removedPlaintextLicense: false,
+    removedPlaintextCooldown: false,
+    skippedReason: "",
+  };
+  if (!targetStorage || !legacyStorage || targetStorage === legacyStorage) return result;
+
+  let rawLicense: string | null = null;
+  try {
+    rawLicense = legacyStorage.getItem(LICENSE_STORAGE_KEY);
+  } catch {
+    rawLicense = null;
+  }
+  if (rawLicense) {
+    const stored = parseStoredLicenseJson(rawLicense);
+    if (stored && stored.key && stored.machineId === machineId) {
+      let existing: StoredLicense | null = null;
+      try {
+        existing = parseStoredLicenseJson(targetStorage.getItem(LICENSE_STORAGE_KEY));
+      } catch {
+        existing = null;
+      }
+      const existingUsable = existing && existing.key && existing.machineId === machineId;
+      if (!existingUsable || stored.verifiedAt >= (existing?.verifiedAt ?? 0)) {
+        try {
+          targetStorage.setItem(LICENSE_STORAGE_KEY, rawLicense);
+          result.migratedLicense = true;
+        } catch {
+          /* keep going: plaintext copy cleanup still applies */
+        }
+      }
+    } else {
+      result.skippedReason = stored ? "machine-mismatch" : "invalid-record";
+    }
+    try {
+      legacyStorage.removeItem(LICENSE_STORAGE_KEY);
+      result.removedPlaintextLicense = true;
+    } catch {
+      /* ignore */
+    }
+  }
+
+  let rawCooldown: string | null = null;
+  try {
+    rawCooldown = legacyStorage.getItem(LICENSE_COOLDOWN_STORAGE_KEY);
+  } catch {
+    rawCooldown = null;
+  }
+  if (rawCooldown) {
+    try {
+      if (!targetStorage.getItem(LICENSE_COOLDOWN_STORAGE_KEY)) {
+        targetStorage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, rawCooldown);
+        result.migratedCooldown = true;
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      legacyStorage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
+      result.removedPlaintextCooldown = true;
+    } catch {
+      /* ignore */
+    }
+  }
+  return result;
+}
+
+/* ------------------------------------------------------------------ */
 /* HTTP transport (Android OkHttp async bridge / Windows IPC / fetch) */
 /* ------------------------------------------------------------------ */
 
 type LicenseBridgeWindow = Window & {
   MuseAndroid?: {
     licensePostAsync?: (reqId: string, url: string, bodyJson: string) => void;
+    getLicenseMachine?: () => string;
+    verifyAppIntegrity?: () => boolean;
+    isDebuggable?: () => boolean;
+    loadLicenseRecord?: () => string;
+    saveLicenseRecord?: (json: string) => boolean;
+    clearLicenseRecord?: () => boolean;
   };
   MuseDesktop?: {
     licensePost?: (url: string, bodyJson: string) => string | Promise<string>;
@@ -517,6 +1065,8 @@ export type LicenseManagerOptions = {
   machineLabel: string;
   now?: () => number;
   onChange?: (snap: LicenseSnapshot) => void;
+  /** v0.11.2: false blocks license unlock (APK signature pin mismatch). */
+  integrityOk?: boolean;
 };
 
 export class LicenseManager {
@@ -531,6 +1081,8 @@ export class LicenseManager {
   private reason: string = LICENSE_REASON.none;
   private verifying = false;
   private lastError = "";
+  private integrityOk: boolean;
+  private cooldownMemory: LicenseCooldownState = emptyCooldownState();
   private listeners = new Set<(snap: LicenseSnapshot) => void>();
 
   constructor(opts: LicenseManagerOptions) {
@@ -543,6 +1095,7 @@ export class LicenseManager {
     this.now = opts.now ?? (() => Date.now());
     this.machineId = opts.machineId;
     this.machineLabel = opts.machineLabel;
+    this.integrityOk = opts.integrityOk !== false;
     if (opts.onChange) this.listeners.add(opts.onChange);
     this.hydrateFromStorage();
   }
@@ -550,6 +1103,15 @@ export class LicenseManager {
   private hydrateFromStorage(): void {
     const stored = readStoredLicense(this.storage);
     const now = this.now();
+    if (!this.integrityOk) {
+      // APK signature pin mismatch (repacked / re-signed): never unlock even
+      // if a cached record looks valid.
+      this.license = stored;
+      this.needsGate = true;
+      this.reason = LICENSE_REASON.tampered;
+      this.lastError = LICENSE_REASON.tampered;
+      return;
+    }
     if (!stored || !stored.key) {
       this.license = null;
       this.needsGate = true;
@@ -583,6 +1145,22 @@ export class LicenseManager {
     this.reason = "";
   }
 
+  /* ---- v0.11.2 cooldown helpers (persisted across refreshes) ---- */
+
+  private getCooldown(): LicenseCooldownState {
+    if (this.storage) {
+      this.cooldownMemory = readCooldownState(this.storage);
+      return this.cooldownMemory;
+    }
+    return this.cooldownMemory;
+  }
+
+  private setCooldown(state: LicenseCooldownState): void {
+    this.cooldownMemory = state;
+    if (this.storage) writeCooldownState(this.storage, state);
+  }
+
+
   private redactMessage(
     message: string,
     extraSecrets: Array<string | null | undefined> = [],
@@ -615,8 +1193,10 @@ export class LicenseManager {
   }
 
   getSnapshot(): LicenseSnapshot {
+    const cd = this.getCooldown();
     return {
-      licensed: !this.needsGate && this.license?.status === "valid",
+      licensed:
+        this.integrityOk && !this.needsGate && this.license?.status === "valid",
       needsGate: this.needsGate,
       reason: this.reason,
       license: this.license ? { ...this.license } : null,
@@ -624,6 +1204,10 @@ export class LicenseManager {
       machineLabel: this.machineLabel,
       verifying: this.verifying,
       lastError: this.lastError,
+      integrityOk: this.integrityOk,
+      cooldownUntil: cd.lockedUntil,
+      cooldownFailures: cd.failures,
+      cooldownRemainingSec: cooldownRemainingSeconds(cd, this.now()),
     };
   }
 
@@ -651,12 +1235,15 @@ export class LicenseManager {
   /** Open the gate intentionally (e.g.「更换卡密」) without destroying state. */
   openGate(reason?: string): void {
     this.needsGate = true;
-    this.reason = reason ?? this.reason ?? LICENSE_REASON.none;
+    this.reason = this.integrityOk
+      ? reason ?? this.reason ?? LICENSE_REASON.none
+      : LICENSE_REASON.tampered;
     this.emit();
   }
 
   /** Close the gate again (cancel「更换卡密」 when already licensed). */
   closeGateIfLicensed(): void {
+    if (!this.integrityOk) return;
     if (this.license && isLicenseLocallyValid(this.license, this.machineId, this.now())) {
       this.needsGate = false;
       this.reason = "";
@@ -695,8 +1282,18 @@ export class LicenseManager {
   }
 
   /** Map a server answer into license state; returns true when valid. */
-  private applyServerResult(key: string, res: LicenseTransportResult): boolean {
+  private async applyServerResult(
+    key: string,
+    res: LicenseTransportResult,
+  ): Promise<boolean> {
     const now = this.now();
+    if (!this.integrityOk) {
+      this.needsGate = true;
+      this.reason = LICENSE_REASON.tampered;
+      this.lastError = LICENSE_REASON.tampered;
+      this.emit();
+      return false;
+    }
     if (res.networkError) {
       this.lastError = this.redactMessage(res.error || LICENSE_REASON.network, [key]);
       // Offline grace: cached, same-machine, unexpired license keeps working.
@@ -720,6 +1317,26 @@ export class LicenseManager {
       if (json.machine && String(json.machine) !== this.machineId) {
         this.failWith(key, "bound-other", LICENSE_REASON.boundOther);
         return false;
+      }
+      // v0.11.2: when the hardened Ed25519 public key is configured AND the
+      // server returned a session token, verify signature + exp + machine
+      // hash strictly before unlocking. Empty key = live-server compat mode.
+      const serverToken = typeof json.token === "string" ? json.token.trim() : "";
+      if (LICENSE_ED25519_PUBLIC_KEY_B64 && serverToken) {
+        const machineHash = await computeLicenseMachineHash(this.machineId);
+        const verified = await verifyServerToken(
+          serverToken,
+          LICENSE_ED25519_PUBLIC_KEY_B64,
+          { machineHash, nowMs: now },
+        );
+        if (!verified.valid) {
+          this.failWith(
+            key,
+            "invalid",
+            `${LICENSE_REASON.tokenInvalid}：${verified.error}`,
+          );
+          return false;
+        }
       }
       const next = licenseFromApiResponse(key, this.machineId, this.machineLabel, json, now);
       if (!next.permanent && next.expiresAt !== null && next.expiresAt <= now) {
@@ -776,9 +1393,25 @@ export class LicenseManager {
 
   /** First-time activation / re-submitting a card key (`/activate`). */
   async activate(rawKey: string): Promise<LicenseSnapshot> {
+    if (!this.integrityOk) {
+      this.needsGate = true;
+      this.reason = LICENSE_REASON.tampered;
+      this.lastError = LICENSE_REASON.tampered;
+      this.emit();
+      return this.getSnapshot();
+    }
     const key = normalizeLicenseKey(rawKey);
     if (!key) {
       this.lastError = "请先输入卡密";
+      this.emit();
+      return this.getSnapshot();
+    }
+    // v0.11.2: anti-brute-force cooldown (persisted across refreshes).
+    const cooldown = this.getCooldown();
+    const remainingMs = cooldownRemainingMs(cooldown, this.now());
+    if (remainingMs > 0) {
+      const waitSec = Math.ceil(remainingMs / 1000);
+      this.lastError = formatCooldownWait(waitSec);
       this.emit();
       return this.getSnapshot();
     }
@@ -791,22 +1424,27 @@ export class LicenseManager {
     this.verifying = true;
     this.lastError = "";
     this.emit();
+    let res: LicenseTransportResult;
     try {
-      const res = await this.postWithFallback("/activate", key);
-      this.verifying = false;
-      this.applyServerResult(key, res);
+      res = await this.postWithFallback("/activate", key);
     } catch (e) {
-      this.verifying = false;
-      this.lastError = this.redactMessage(
-        e instanceof Error ? e.message : "卡密验证失败",
-        [key],
-      );
-      this.applyServerResult(key, {
+      res = {
         networkError: true,
         status: 0,
         json: null,
-        error: this.lastError,
-      });
+        error: this.redactMessage(
+          e instanceof Error ? e.message : "卡密验证失败",
+          [key],
+        ),
+      };
+    }
+    this.verifying = false;
+    const unlocked = await this.applyServerResult(key, res);
+    // Reset the backoff only on a real, verified activation; otherwise grow it.
+    if (unlocked && !res.networkError) {
+      this.setCooldown(resetCooldownState(this.now()));
+    } else {
+      this.setCooldown(recordActivateFailure(this.getCooldown(), this.now()));
     }
     if (!this.getSnapshot().licensed && prevValid) {
       // New key rejected / unreachable: keep the existing valid license
@@ -816,13 +1454,20 @@ export class LicenseManager {
       writeStoredLicense(this.storage, prevValid);
       this.needsGate = true;
       this.reason = reason;
-      this.emit();
     }
+    this.emit();
     return this.getSnapshot();
   }
 
   /** Silent re-verification of the cached key (`/check`). */
   async verifyNow(): Promise<LicenseSnapshot> {
+    if (!this.integrityOk) {
+      this.needsGate = true;
+      this.reason = LICENSE_REASON.tampered;
+      this.lastError = LICENSE_REASON.tampered;
+      this.emit();
+      return this.getSnapshot();
+    }
     const key = this.license?.key ?? "";
     if (!key) {
       this.needsGate = true;
@@ -838,14 +1483,14 @@ export class LicenseManager {
       this.lastError = res.networkError
         ? this.redactMessage(res.error || LICENSE_REASON.network, [key])
         : "";
-      this.applyServerResult(key, res);
+      await this.applyServerResult(key, res);
     } catch (e) {
       this.verifying = false;
       this.lastError = this.redactMessage(
         e instanceof Error ? e.message : "卡密验证失败",
         [key],
       );
-      this.applyServerResult(key, {
+      await this.applyServerResult(key, {
         networkError: true,
         status: 0,
         json: null,
@@ -857,6 +1502,7 @@ export class LicenseManager {
 
   /** True when the periodic 6h online re-check is due. */
   reverifyDue(): boolean {
+    if (!this.integrityOk) return false;
     const lic = this.license;
     if (!lic || !lic.key || lic.status !== "valid") return false;
     const now = this.now();
@@ -876,7 +1522,11 @@ export class LicenseManager {
 /* Machine identity + singleton hook helpers                          */
 /* ------------------------------------------------------------------ */
 
-export type MachineIdentity = { machineId: string; machineLabel: string };
+export type MachineIdentity = {
+  machineId: string;
+  machineLabel: string;
+  integrityOk?: boolean;
+};
 
 function fallbackMachineIdentity(storage: LicenseKeyValueStorage | null): MachineIdentity {
   let id = "";
@@ -906,11 +1556,27 @@ export async function resolveMachineIdentity(): Promise<MachineIdentity> {
     const android = w?.MuseAndroid;
     if (android && typeof android.getLicenseMachine === "function") {
       const raw = await android.getLicenseMachine();
-      const o = JSON.parse(String(raw)) as { machineId?: string; machineLabel?: string };
+      const o = JSON.parse(String(raw)) as {
+        machineId?: string;
+        machineLabel?: string;
+        integrityOk?: boolean;
+        tampered?: boolean;
+      };
       if (o.machineId) {
+        let integrityOk = true;
+        if (typeof o.integrityOk === "boolean") integrityOk = o.integrityOk;
+        else if (typeof o.tampered === "boolean") integrityOk = !o.tampered;
+        if (typeof android.verifyAppIntegrity === "function") {
+          try {
+            integrityOk = integrityOk && Boolean(await android.verifyAppIntegrity());
+          } catch {
+            /* keep the flag from identityJson */
+          }
+        }
         return {
           machineId: String(o.machineId),
           machineLabel: String(o.machineLabel ?? ""),
+          integrityOk,
         };
       }
     }
@@ -922,6 +1588,7 @@ export async function resolveMachineIdentity(): Promise<MachineIdentity> {
         return {
           machineId: String(o.machineId),
           machineLabel: String(o.machineLabel ?? ""),
+          integrityOk: true,
         };
       }
     }
@@ -939,10 +1606,17 @@ export function getLicenseManager(): Promise<LicenseManager> {
   if (singletonManager) return Promise.resolve(singletonManager);
   if (!singletonLoading) {
     singletonLoading = resolveMachineIdentity().then((ident) => {
+      const storage = createPreferredLicenseStorage();
+      if (hasNativeEncryptedLicenseStorage()) {
+        // v0.11.2: migrate any existing valid localStorage record into the
+        // Android encrypted native store and delete the plaintext copy.
+        migrateLegacyLicenseStorage(storage, ident.machineId, defaultStorage());
+      }
       singletonManager = new LicenseManager({
-        storage: defaultStorage(),
+        storage,
         machineId: ident.machineId,
         machineLabel: ident.machineLabel,
+        integrityOk: ident.integrityOk !== false,
       });
       return singletonManager;
     });
