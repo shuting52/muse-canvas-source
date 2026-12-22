@@ -57,8 +57,17 @@ import { ActionError } from "./errors";
 import {
   hasNativeMuseBridge,
   museBridgeFetch,
+  refreshMuseAuth,
   type BaseFetchResult,
 } from "./museClient";
+import {
+  emitPoolNotice,
+  ensureAccountPoolMigrated,
+  getActiveAccount,
+  markAccountStatus,
+  onActiveAccountChanged,
+  switchActiveAccount,
+} from "./museAccountPool";
 import {
   applyDirectCanvasOpToLocalDoc,
   buildBlueprintCanvasOp,
@@ -1423,7 +1432,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.5",
+          version: "0.9.6",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1495,6 +1504,161 @@ export function getLastDirectSteps(): MuseDirectStep[] {
 
 export function isDirectGatewayOpen(): boolean {
   return Boolean(activeConnection && !activeConnection.gateway.isClosed);
+}
+
+/**
+ * v0.9.6: close the old Noise WS and drop the cached VM session so the next
+ * request bootstraps with the newly active account's cookies (its own VM).
+ */
+export function resetDirectConnection(_reason = "账号切换"): void {
+  try {
+    if (activeConnection && !activeConnection.gateway.isClosed) {
+      activeConnection.gateway.close();
+    }
+  } catch {
+    /* best effort */
+  }
+  activeConnection = null;
+  connectInFlight = null;
+  lastSteps = [];
+}
+
+// Any account switch (manual, fresh login, pasted account, failover) resets
+// the direct-mode connection so it reconnects as the new account.
+onActiveAccountChanged(() => {
+  resetDirectConnection();
+});
+
+// ---------------------------------------------------------------------------
+// v0.9.6: quota / auth-error detection + automatic account-pool failover
+// ---------------------------------------------------------------------------
+
+const QUOTA_ERROR_PATTERNS: RegExp[] = [
+  /quota/i,
+  /allowance/i,
+  /limit\s*reached/i,
+  /out\s+of\s+credits/i,
+  /no\s+credits/i,
+  /insufficient/i,
+  /rate\s*limit/i,
+  /too\s+many\s+requests/i,
+  /(?:^|[^0-9])429(?:[^0-9]|$)/,
+  /exhausted/i,
+  /weekly\s*limit/i,
+  /daily\s*limit/i,
+  /额度/,
+  /次数已用完/,
+  /配额/,
+  /已达上限/,
+  /上限/,
+  /不足/,
+  /用完/,
+  /明天再试/,
+  /下周再试/,
+];
+
+/** True when the error text looks like a real quota / allowance / rate-limit error. */
+export function isQuotaExhaustedError(errText: string): boolean {
+  const text = String(errText ?? "");
+  if (!text) return false;
+  return QUOTA_ERROR_PATTERNS.some((re) => re.test(text));
+}
+
+const AUTH_INVALID_PATTERNS: RegExp[] = [
+  /(?:^|[^0-9])401(?:[^0-9]|$)/,
+  /unauthorized/i,
+  /not\s+logged\s+in/i,
+  /登录已失效/,
+  /session\s+expired/i,
+];
+
+/** True when the error text looks like an expired / invalid Muse.ai login. */
+export function isAuthInvalidError(errText: string): boolean {
+  const text = String(errText ?? "");
+  if (!text) return false;
+  return AUTH_INVALID_PATTERNS.some((re) => re.test(text));
+}
+
+function failoverErrorText(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const body = (e as { museBody?: unknown } | null)?.museBody;
+  return typeof body === "string" && body.trim() ? `${msg}\n${body}` : msg;
+}
+
+/**
+ * Run one direct-mode request inside the account-pool failover loop.
+ *
+ * On a quota / auth error with `autoSwitchOnQuota` enabled:
+ *   1. mark the active account `exhausted` / `invalid`,
+ *   2. pick the next untried `standby` account,
+ *   3. close the old Noise WS + cached VM session,
+ *   4. switch the active account (cookies mirrored to Android),
+ *   5. notify the user, and retry the request.
+ * Each account is tried at most once (no infinite loops). If no healthy
+ * account remains, fail honestly.
+ */
+async function runWithAccountFailover<T>(
+  task: () => Promise<T>,
+  opts?: { onBeforeRetry?: (nextLabel: string) => void; onNotice?: (message: string) => void },
+): Promise<T> {
+  let pool = ensureAccountPoolMigrated();
+  const maxAttempts = Math.max(1, pool.accounts.length + 1);
+  const tried = new Set<string>();
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    pool = ensureAccountPoolMigrated();
+    const current = getActiveAccount(pool);
+    if (current) tried.add(current.id);
+    try {
+      return await task();
+    } catch (e) {
+      const text = failoverErrorText(e);
+      const quota = isQuotaExhaustedError(text);
+      const invalid = !quota && isAuthInvalidError(text);
+      if ((!quota && !invalid) || !pool.autoSwitchOnQuota || !current) throw e;
+
+      // 1. mark the active account.
+      markAccountStatus(current.id, quota ? "exhausted" : "invalid", text);
+
+      // 2. next healthy standby account not tried yet.
+      const afterMark = ensureAccountPoolMigrated();
+      const next = afterMark.accounts.find((a) => a.status === "standby" && !tried.has(a.id));
+      if (!next) {
+        const total = afterMark.accounts.length;
+        throw new ActionError(
+          `账号池内 ${total} 个账号均已无可用额度或失效，请添加新账号或重置额度状态`,
+          402,
+          "MUSE_POOL_EXHAUSTED",
+        );
+      }
+
+      // 3. close old Noise WS + cached VM session.
+      resetDirectConnection("额度不足自动切换");
+      // 4. switch active account (also mirrors cookies to Android CookieManager).
+      switchActiveAccount(next.id);
+      // Refresh cached auth status for the new account when a native bridge exists.
+      if (hasNativeMuseBridge()) {
+        void refreshMuseAuth().catch(() => undefined);
+      }
+      // 5. user-facing notice.
+      const oldLabel = current.label || "当前账号";
+      const message = quota
+        ? `当前账号「${oldLabel}」额度不足，已自动切换到「${next.label}」并继续生成`
+        : `当前账号「${oldLabel}」登录已失效，已自动切换到「${next.label}」并继续生成`;
+      emitPoolNotice(message);
+      try {
+        opts?.onNotice?.(message);
+      } catch {
+        /* ignore */
+      }
+      try {
+        opts?.onBeforeRetry?.(next.label);
+      } catch {
+        /* ignore */
+      }
+      // continue → retry the request on the new account.
+    }
+  }
+  throw new Error("账号池切换次数已达上限（已停止，避免无限循环）");
 }
 
 // ---------------------------------------------------------------------------
@@ -2290,6 +2454,7 @@ export async function askMuseDirect(
     const seenMessageIds = new Set<string>();
     const seenFollowTexts = new Set<string>();
     let wake: (() => void) | null = null;
+    let streamError = "";
 
     const notify = (): void => {
       const w = wake;
@@ -2411,9 +2576,21 @@ export async function askMuseDirect(
       void gateway
         .requestJson("POST", "/chat/stream", body, 60000)
         .then((res) => {
+          if (res.status >= 400) {
+            const errBody = res.text ? excerpt(res.text, 300) : "";
+            streamError = `Muse 直连返回 HTTP ${res.status}${errBody ? `：${errBody}` : ""}`;
+            notify();
+            return;
+          }
           if (res.data && typeof res.data === "object") {
-            const mid = (res.data as Record<string, unknown>).message_id;
+            const data = res.data as Record<string, unknown>;
+            const mid = data.message_id;
             if (typeof mid === "string") messageId = mid;
+            const errVal = data.error;
+            if (typeof errVal === "string" && errVal.trim() && !mid) {
+              streamError = errVal.trim();
+              notify();
+            }
           }
         })
         .catch(() => undefined);
@@ -2421,6 +2598,10 @@ export async function askMuseDirect(
       // Wait loop: one pending promise re-armed by events / short timers.
       while (Date.now() < deadline) {
         if (aborted) throw new Error("已停止直连对话");
+        // v0.9.6: /chat/stream rejected (429 / quota / 401 …) with no reply yet.
+        if (streamError && !completed && !streamText && media.length === 0) {
+          throw new Error(streamError);
+        }
         if (finishEarly) break;
         if (completed) {
           if (completeSettleMs <= 0) break;
@@ -2942,15 +3123,32 @@ async function directSendAgentMessage(
     try {
       const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
       const fullPrompt = wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt;
-      const res = await driver.ask(fullPrompt, {
-        timeoutMs: 300000,
-        completeSettleMs: 4000,
-        signal: controller.signal,
-        onDelta: (delta) => {
-          streamingText += delta;
-          flush(false);
+      const res = await runWithAccountFailover(
+        () =>
+          driver.ask(fullPrompt, {
+            timeoutMs: 300000,
+            completeSettleMs: 4000,
+            signal: controller.signal,
+            onDelta: (delta) => {
+              streamingText += delta;
+              flush(false);
+            },
+          }),
+        {
+          onBeforeRetry: () => {
+            streamingText = "";
+            rawParts = [];
+            rawFull = "";
+          },
+          onNotice: (msg) => {
+            try {
+              postProgress(msg);
+            } catch {
+              /* ignore */
+            }
+          },
         },
-      });
+      );
       rawParts = [res.text, ...(res.followUps ?? [])].filter(
         (x): x is string => typeof x === "string" && x.trim().length > 0,
       );
@@ -3624,26 +3822,37 @@ async function directEnqueueGeneration(
             : nodeType === "audio"
               ? timings.audioMs
               : timings.textMs;
-      const res = await getDirectTurnDriver().ask(instruction, {
-        timeoutMs,
-        // Generated media arrives as a separate assistant presentation after
-        // the text reply (~20s for an image); keep listening briefly, then
-        // fail honestly instead of spinning forever.
-        completeSettleMs: !isMedia
-          ? 0
-          : nodeType === "video" || nodeType === "compose"
-            ? timings.videoSettleMs
-            : nodeType === "image"
-              ? timings.imageSettleMs
-              : timings.audioSettleMs,
-        stopWhen: (media) => {
-          const wantCount =
-            nodeType === "image" && typeof job.params.count === "number"
-              ? Math.max(1, job.params.count)
-              : 1;
-          return mediaMatchesNodeType(media, nodeType).length >= wantCount;
-        },
-        signal: controller.signal,
+      const res = await runWithAccountFailover(async () => {
+        const r = await getDirectTurnDriver().ask(instruction, {
+          timeoutMs,
+          // Generated media arrives as a separate assistant presentation after
+          // the text reply (~20s for an image); keep listening briefly, then
+          // fail honestly instead of spinning forever.
+          completeSettleMs: !isMedia
+            ? 0
+            : nodeType === "video" || nodeType === "compose"
+              ? timings.videoSettleMs
+              : nodeType === "image"
+                ? timings.imageSettleMs
+                : timings.audioSettleMs,
+          stopWhen: (media) => {
+            const wantCount =
+              nodeType === "image" && typeof job.params.count === "number"
+                ? Math.max(1, job.params.count)
+                : 1;
+            return mediaMatchesNodeType(media, nodeType).length >= wantCount;
+          },
+          signal: controller.signal,
+        });
+        // v0.9.6: a quota / auth error may come back as a plain text reply
+        // with no media (e.g. "You've reached your weekly limit"). Throw so
+        // the pool can switch accounts and retry.
+        if (isMedia && (!r.media || r.media.length === 0) && r.text) {
+          if (isQuotaExhaustedError(r.text) || isAuthInvalidError(r.text)) {
+            throw new Error(r.text);
+          }
+        }
+        return r;
       });
 
       if (controller.signal.aborted) {

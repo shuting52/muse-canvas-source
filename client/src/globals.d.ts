@@ -57,6 +57,19 @@ interface MuseNativeBridge {
   setLiquidTabBarItems?: (json: string) => void;
   /** Ask the native bar to re-capture the WebView pixels behind the glass. */
   notifyLiquidTabBarScroll?: () => void;
+  /**
+   * v0.9.6 multi-account Muse pool (Android MuseAccountPool.kt).
+   * Snapshot JSON: { cookieHeader, token, loggedIn, hasSessionCookies, spaceAccess, spaceSlug, profile, updatedAt }.
+   */
+  getMuseAccountSnapshot?: () => string | Promise<string>;
+  /** Clear muse.ai cookies, write the given account's cookies/token/profile and mark it active. */
+  applyMuseAccount?: (json: string) => string | Promise<string>;
+  /** Clear the current muse.ai session (no active pool account). */
+  clearMuseAccount?: () => string | Promise<string>;
+  /** Save current session as backup, clear cookies, open the login sheet in fresh-account mode. */
+  openMuseLoginForPool?: () => void;
+  /** Native Toast for user-facing notices (account failover etc.). */
+  showToast?: (msg: string) => void;
 }
 
 interface Window {
@@ -67,6 +80,10 @@ interface Window {
   __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;
   /** Native AGSL tab bar -> JS tab selection callback (home|works|skills|me). */
   __museSelectHomeTab?: (tabId: string) => void;
+  /** v0.9.6 pool login sheet finished with a brand-new account logged in. */
+  __museAccountLoginDone?: (resultJson?: string) => void;
+  /** v0.9.6 pool login sheet closed without logging in (native restored previous cookies). */
+  __musePoolFreshLoginCancelled?: () => void;
 }
 
 declare module "*.css";

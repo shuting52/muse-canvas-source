@@ -10,6 +10,7 @@ import {
   type MuseAuthStatus,
   type MuseImportResult,
 } from "./standalone/museClient";
+import { syncPoolWithNativeSession } from "./standalone/museAccountPool";
 
 export function useMuseAuth(): {
   muse: MuseAuthStatus;
@@ -26,7 +27,12 @@ export function useMuseAuth(): {
     const unsub = subscribeMuseAuth((status) => setMuse(status));
     setRefreshing(true);
     void refreshMuseAuth()
-      .then((status) => setMuse(status))
+      .then((status) => {
+        setMuse(status);
+        // v0.9.6: capture the current native session into the account pool
+        // (migrates the existing single account on first load too).
+        if (status.loggedIn) void syncPoolWithNativeSession().catch(() => undefined);
+      })
       .finally(() => setRefreshing(false));
     return unsub;
   }, []);
@@ -34,7 +40,10 @@ export function useMuseAuth(): {
   const refresh = useCallback(() => {
     setRefreshing(true);
     void refreshMuseAuth()
-      .then((status) => setMuse(status))
+      .then((status) => {
+        setMuse(status);
+        if (status.loggedIn) void syncPoolWithNativeSession().catch(() => undefined);
+      })
       .finally(() => setRefreshing(false));
   }, []);
 
@@ -47,6 +56,7 @@ export function useMuseAuth(): {
       } else if (res.ok) {
         const status = await refreshMuseAuth();
         setMuse(status);
+        if (status.loggedIn) void syncPoolWithNativeSession().catch(() => undefined);
       }
       return res;
     } finally {

@@ -109,8 +109,13 @@ class MuseAuthActivity : Activity() {
             setBackgroundColor(Color.parseColor("#131B2E"))
             setPadding(pad, pad, pad, pad / 2)
         }
+        val addAccountMode = intent?.getBooleanExtra("addAccount", false) == true
         headerText = TextView(this).apply {
-            text = "登录 Muse.ai · 完成登录后自动返回"
+            text = if (addAccountMode) {
+                "登录新账号（加入账号池）· 完成登录后自动返回"
+            } else {
+                "登录 Muse.ai · 完成登录后自动返回"
+            }
             setTextColor(Color.parseColor("#EEF4FF"))
             textSize = 14f
             maxLines = 1
@@ -736,6 +741,10 @@ class MuseAuthActivity : Activity() {
             }
             findString(o, listOf("avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"))?.let {
                 if (it.startsWith("http")) out.put("avatarUrl", it)
+            }
+            // v0.9.6: keep the Muse user id for the multi-account pool.
+            findString(o, listOf("id", "user_id", "userId", "uid"))?.let {
+                if (it.length in 1..80 && it != "0") out.put("id", it)
             }
         } catch (_: Exception) { /* non-JSON body: keep empty profile */ }
         return out

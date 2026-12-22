@@ -51,6 +51,7 @@ class MainActivity : Activity() {
             "https://github.com/shuting52/muse-canvas-source/releases/latest/download/version.json"
         private const val REQ_FILE = 2003
         private const val REQ_MUSE_LOGIN = 2004
+        private const val REQ_MUSE_POOL_LOGIN = 2005
         private const val ASSET_ENTRY = "file:///android_asset/web/index.html"
         private const val PREFS = "muse-canvas"
         private const val PREF_STANDALONE_URL = "standalone_url"
@@ -138,6 +139,11 @@ class MainActivity : Activity() {
                     .putString(PREF_STANDALONE_URL, urlOverride).apply()
             }
         }
+
+        // v0.9.6: if the process died while the fresh-account login sheet was
+        // open, the native backup still holds the previous session — restore
+        // it so the user is never logged out by accident.
+        runCatching { if (MuseAccountPool.hasBackup(this)) MuseAccountPool.restoreBackup(this) }
 
         val root = FrameLayout(this).apply { setBackgroundColor(cBg) }
 
@@ -374,6 +380,49 @@ class MainActivity : Activity() {
                 }
             }
 
+            // ---- v0.9.6 multi-account Muse.ai pool ----
+            /** Current native muse.ai session snapshot JSON (cookies/token/profile). */
+            @android.webkit.JavascriptInterface
+            fun getMuseAccountSnapshot(): String =
+                MuseAccountPool.snapshot(this@MainActivity).toString()
+
+            /** Switch the native session to one pool account (cookies + token + profile). */
+            @android.webkit.JavascriptInterface
+            fun applyMuseAccount(json: String): String =
+                MuseAccountPool.applyAccount(this@MainActivity, json).toString()
+
+            /** Clear the native muse.ai session (no active pool account). */
+            @android.webkit.JavascriptInterface
+            fun clearMuseAccount(): String =
+                MuseAccountPool.clearSession(this@MainActivity).toString()
+
+            /**
+             * 「+ 登录新账号」: saves the current session as a native backup,
+             * clears muse.ai cookies, then opens MuseAuthActivity in
+             * addAccount=fresh mode so the user can log into a brand-new
+             * Account B without overwriting Account A. Cancelling restores
+             * the backup automatically in onActivityResult.
+             */
+            @android.webkit.JavascriptInterface
+            fun openMuseLoginForPool() {
+                runOnUiThread {
+                    try {
+                        MuseAccountPool.backupAndClearForFreshLogin(this@MainActivity)
+                        val intent = Intent(this@MainActivity, MuseAuthActivity::class.java)
+                        intent.putExtra("addAccount", true)
+                        startActivityForResult(intent, REQ_MUSE_POOL_LOGIN)
+                    } catch (e: Exception) {
+                        toast("打不开 Muse.ai 登录：${e.message}")
+                    }
+                }
+            }
+
+            /** Native Toast for user-facing notices (account failover etc.). */
+            @android.webkit.JavascriptInterface
+            fun showToast(msg: String) {
+                runOnUiThread { toast(msg) }
+            }
+
             // ---- v0.9.5 native AGSL Liquid Glass bottom tab bar ----
             @android.webkit.JavascriptInterface
             fun hasNativeLiquidTabBar(): Boolean = liquidTabBar.isAvailable()
@@ -554,6 +603,38 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MUSE_POOL_LOGIN) {
+            if (resultCode == RESULT_OK) {
+                MuseAccountPool.consumeBackup(this)
+                data?.getStringExtra("spaceSlug")?.let { slug ->
+                    if (MuseSpace.normalize(slug).isNotEmpty()) MuseSpace.setSlug(this, slug)
+                }
+                toast("新账号已登录，正在加入账号池…")
+                val resultJson = JSONObject().apply {
+                    put("ok", true)
+                    put("spaceAccess", data?.getBooleanExtra("spaceAccess", false) ?: false)
+                    data?.getStringExtra("profile")?.let { p ->
+                        runCatching { put("profile", JSONObject(p)) }
+                    }
+                    data?.getStringExtra("spaceSlug")?.let { put("spaceSlug", it) }
+                }.toString()
+                webView.post {
+                    webView.evaluateJavascript(
+                        "window.__museAccountLoginDone && window.__museAccountLoginDone(${JSONObject.quote(resultJson)})",
+                        null,
+                    )
+                }
+            } else {
+                val restored = MuseAccountPool.restoreBackup(this)
+                toast(if (restored) "已取消登录，保持原账号" else "已取消登录")
+                webView.post {
+                    webView.evaluateJavascript(
+                        "window.__musePoolFreshLoginCancelled && window.__musePoolFreshLoginCancelled()",
+                        null,
+                    )
+                }
+            }
+        }
         if (requestCode == REQ_MUSE_LOGIN) {
             // MuseAuthActivity saved the session profile; let the page know
             // the auth state changed so it re-probes and refreshes the UI.

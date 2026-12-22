@@ -58,6 +58,8 @@ import { BackendSettings } from "./backendSettings";
 import { useDeviceTier } from "./adaptive";
 import { useMuseAuth } from "./useMuseAuth";
 import { MuseCredentialImport } from "./MuseCredentialImport";
+import { MuseAccountPoolCard, useAccountPool } from "./MuseAccountPoolCard";
+import { subscribePoolNotice } from "./standalone/museAccountPool";
 import { BrandMark } from "./brand";
 import { X_FEATURED_PROMPTS, type XFeaturedPrompt } from "./xPrompts";
 import {
@@ -862,6 +864,18 @@ export function HomePage({
   // 自动适配： same phone/tablet/desktop tiers as the canvas.
   const { tier } = useDeviceTier();
   const { muse, refreshing: museRefreshing, refresh: refreshMuse } = useMuseAuth();
+  const { summary: poolSummary } = useAccountPool();
+  // v0.9.6: account-pool notices (e.g. quota failover toast) shown as banner.
+  const [poolNotice, setPoolNotice] = useState("");
+  useEffect(() => {
+    const unsub = subscribePoolNotice((msg) => {
+      setPoolNotice(msg);
+      window.setTimeout(() => {
+        setPoolNotice((cur) => (cur === msg ? "" : cur));
+      }, 8000);
+    });
+    return unsub;
+  }, []);
   const [tab, setTab] = useState<HomeTab>("home");
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
@@ -928,7 +942,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.9.5");
+  const [versionName, setVersionName] = useState("0.9.6");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
   // v0.9.5: true on Android builds that draw the native AGSL liquid glass
   // bottom tab bar. When true the duplicate DOM GlassTabBar is hidden.
@@ -1089,7 +1103,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.9.5");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.9.6");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
       setNativeTabBar(Boolean(window.MuseAndroid?.hasNativeLiquidTabBar?.()));
@@ -3217,6 +3231,14 @@ export function HomePage({
                   ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式（无需空间）：AI 对话与生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布新建 / 编辑 / 保存照常可用。`
                   : "登录 Muse.ai 后自动识别，直接在 App 内调用 Muse 生成，不用再配后端。"}
             </p>
+            {poolSummary.total > 0 && poolSummary.activeLabel && (
+              <p
+                className="mt-1 text-[11px] font-semibold text-cyan-200"
+                aria-label={`账号池当前账号 ${poolSummary.activeLabel}，可用 ${poolSummary.available} / 共 ${poolSummary.total}`}
+              >
+                账号池当前账号：「{poolSummary.activeLabel}」 · 可用 {poolSummary.available} / 共 {poolSummary.total}
+              </p>
+            )}
           </div>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -3271,8 +3293,11 @@ export function HomePage({
             安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
           </p>
         )}
-        <MuseCredentialImport className="mt-2.5" />
+        <MuseCredentialImport className="mt-2.5" showAccountPool={false} />
       </section>
+
+      {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
+      <MuseAccountPoolCard className="mt-4" />
 
       {/* Settings list */}
       <section className="mt-4 overflow-hidden rounded-[24px] border border-white/[0.08] bg-white/[0.04]" aria-label="连接与设置">
@@ -3552,6 +3577,18 @@ export function HomePage({
               <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
               <GlassTab value="me" icon={<IconUser size={26} />} label="我的" />
             </GlassTabBar>
+          </div>
+        </div>
+      )}
+
+      {/* v0.9.6: account-pool notice banner (quota auto-switch etc.) */}
+      {poolNotice && (
+        <div className="pointer-events-none fixed inset-x-0 top-3 z-[70] flex justify-center px-4">
+          <div
+            role="status"
+            className="glass-strong pointer-events-auto max-w-md rounded-full px-4 py-2 text-center text-xs font-semibold leading-relaxed text-[var(--text)] shadow-lg"
+          >
+            {poolNotice}
           </div>
         </div>
       )}
@@ -4085,7 +4122,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.9.5</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.9.6</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

@@ -1,0 +1,403 @@
+// v0.9.6 — 「Muse 账号池」 management card.
+//
+// Reusable light-blue glass card embedded in the 我的 tab (homePage.tsx) and
+// the Muse account modal (MuseCredentialImport.tsx, also used inside
+// backendSettings.tsx). Supports:
+//   • active account label + 「可用 X / 共 Y」count badge
+//   • toggle 「额度不足自动切换下一个号」 (default ON)
+//   • per-account rows: editable label, status pill, exhausted reason/time,
+//     buttons 切换 (standby) / 恢复可用 (exhausted|invalid) / 删除
+//   • footer: 「+ 登录新账号」 (fresh session) and 「+ 粘贴 Cookie/Token」
+import { useEffect, useMemo, useState } from "react";
+import {
+  addPoolAccountFromPaste,
+  ensureAccountPoolMigrated,
+  getPoolSummary,
+  openMuseLoginForPool,
+  removeAccount,
+  renameAccount,
+  resetAccountToStandby,
+  setAutoSwitchOnQuota,
+  subscribeAccountPool,
+  switchActiveAccount,
+  type MuseAccountPool,
+  type MusePoolAccount,
+} from "./standalone/museAccountPool";
+import { refreshMuseAuth } from "./standalone/museClient";
+
+export function useAccountPool(): {
+  pool: MuseAccountPool;
+  summary: ReturnType<typeof getPoolSummary>;
+} {
+  const [pool, setPool] = useState<MuseAccountPool>(() => ensureAccountPoolMigrated());
+  useEffect(() => {
+    const unsub = subscribeAccountPool((next) => setPool(next));
+    setPool(ensureAccountPoolMigrated());
+    return unsub;
+  }, []);
+  const summary = useMemo(() => getPoolSummary(pool), [pool]);
+  return { pool, summary };
+}
+
+const STATUS_LABEL: Record<MusePoolAccount["status"], string> = {
+  active: "使用中",
+  standby: "待命",
+  exhausted: "额度耗尽",
+  invalid: "需重登",
+};
+
+const STATUS_CLASS: Record<MusePoolAccount["status"], string> = {
+  active: "border-emerald-300/30 bg-emerald-400/15 text-emerald-200",
+  standby: "border-cyan-300/25 bg-cyan-300/10 text-cyan-200",
+  exhausted: "border-amber-300/30 bg-amber-300/10 text-amber-200",
+  invalid: "border-rose-300/30 bg-rose-400/10 text-rose-200",
+};
+
+function formatTime(ts?: number): string {
+  if (!ts) return "";
+  try {
+    return new Date(ts).toLocaleString("zh-CN", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export function MuseAccountPoolCard({ className = "" }: { className?: string }) {
+  const { pool, summary } = useAccountPool();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingLabel, setEditingLabel] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [raw, setRaw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [messageTone, setMessageTone] = useState<"info" | "ok" | "err">("info");
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteId]);
+
+  const show = (text: string, tone: "info" | "ok" | "err" = "info") => {
+    setMessage(text);
+    setMessageTone(tone);
+  };
+
+  const doSwitch = (id: string) => {
+    if (switchActiveAccount(id)) {
+      show("已切换当前账号", "ok");
+      void refreshMuseAuth().catch(() => undefined);
+    }
+  };
+
+  const doReset = (id: string) => {
+    if (resetAccountToStandby(id)) show("已恢复为待命状态", "ok");
+  };
+
+  const doDelete = (id: string) => {
+    if (confirmDeleteId !== id) {
+      setConfirmDeleteId(id);
+      return;
+    }
+    setConfirmDeleteId(null);
+    removeAccount(id);
+    show("已从账号池删除", "info");
+    void refreshMuseAuth().catch(() => undefined);
+  };
+
+  const saveRename = (id: string) => {
+    if (renameAccount(id, editingLabel)) {
+      setEditingId(null);
+      setEditingLabel("");
+      show("备注已更新", "ok");
+    } else {
+      show("备注不能为空", "err");
+    }
+  };
+
+  const doFreshLogin = () => {
+    const res = openMuseLoginForPool();
+    if (res.ok) {
+      show("正在打开登录页…请登录另一个 Muse.ai 账号", "info");
+    } else {
+      show(res.error ?? "无法打开登录页", "err");
+    }
+  };
+
+  const submitPaste = async () => {
+    if (busy) return;
+    if (!raw.trim()) {
+      show("先粘贴 Cookie、Cookie-Editor JSON 或 Bearer Token", "err");
+      return;
+    }
+    setBusy(true);
+    show("正在验证凭证并加入账号池…", "info");
+    try {
+      const res = await addPoolAccountFromPaste(raw);
+      if (res.ok) {
+        setRaw("");
+        setPasteOpen(false);
+        show("已添加新账号并切换过去", "ok");
+        void refreshMuseAuth().catch(() => undefined);
+      } else {
+        show(res.error ?? "添加失败：Muse 服务器未认可这组凭证", "err");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const messageClass =
+    messageTone === "ok"
+      ? "border-emerald-300/30 bg-emerald-400/10 text-emerald-200"
+      : messageTone === "err"
+        ? "border-rose-300/30 bg-rose-400/10 text-rose-200"
+        : "border-cyan-300/25 bg-cyan-300/10 text-cyan-200";
+
+  return (
+    <section
+      className={`glass rounded-[22px] p-4 text-[var(--text)] ${className}`}
+      aria-label="Muse 账号池"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="text-sm font-bold text-white">Muse 账号池</p>
+        <span
+          className="rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-200"
+          aria-label={`可用账号 ${summary.available} / 共 ${summary.total}`}
+        >
+          可用 {summary.available} / 共 {summary.total}
+        </span>
+        {summary.activeLabel && (
+          <span className="min-w-0 truncate text-[11px] text-white/50">
+            当前：{summary.activeLabel}
+          </span>
+        )}
+      </div>
+
+      {/* Auto-switch toggle */}
+      <div className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2">
+        <span className="text-xs font-semibold text-white/80">额度不足自动切换下一个号</span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={pool.autoSwitchOnQuota}
+          aria-label="额度不足自动切换下一个号"
+          onClick={() => setAutoSwitchOnQuota(!pool.autoSwitchOnQuota)}
+          className={`relative h-6 w-11 shrink-0 rounded-full border transition ${
+            pool.autoSwitchOnQuota
+              ? "border-cyan-300/50 bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5]"
+              : "border-white/20 bg-white/15"
+          }`}
+        >
+          <span
+            className={`absolute top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-all ${
+              pool.autoSwitchOnQuota ? "left-[22px]" : "left-0.5"
+            }`}
+            style={{ width: 18, height: 18 }}
+          />
+        </button>
+      </div>
+
+      {pool.accounts.length === 0 ? (
+        <p className="mt-3 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-4 text-center text-xs leading-relaxed text-white/50">
+          账号池还是空的。登录 Muse.ai 后当前账号会自动加入，也可以点下面的「+ 登录新账号」或「+ 粘贴 Cookie/Token」添加。
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2" aria-label="账号池账号列表">
+          {pool.accounts.map((acc) => {
+            const editing = editingId === acc.id;
+            return (
+              <li
+                key={acc.id}
+                className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5"
+                aria-label={`账号 ${acc.label}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${STATUS_CLASS[acc.status]}`}
+                  >
+                    {STATUS_LABEL[acc.status]}
+                  </span>
+                  {editing ? (
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <input
+                        aria-label="账号备注输入框"
+                        value={editingLabel}
+                        onChange={(e) => setEditingLabel(e.target.value)}
+                        maxLength={60}
+                        autoComplete="off"
+                        className="min-h-8 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-2 text-xs text-white outline-none focus:border-cyan-300"
+                      />
+                      <button
+                        type="button"
+                        aria-label="保存账号备注"
+                        onClick={() => saveRename(acc.id)}
+                        className="min-h-8 shrink-0 rounded-full bg-cyan-300 px-2.5 text-[11px] font-bold text-black"
+                      >
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="取消编辑账号备注"
+                        onClick={() => {
+                          setEditingId(null);
+                          setEditingLabel("");
+                        }}
+                        className="min-h-8 shrink-0 rounded-full border border-white/15 px-2.5 text-[11px] text-white/70"
+                      >
+                        取消
+                      </button>
+                    </span>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate text-xs font-bold text-white">
+                      {acc.label}
+                      {acc.email && acc.email !== acc.label && (
+                        <span className="ml-1.5 font-normal text-white/45">{acc.email}</span>
+                      )}
+                    </span>
+                  )}
+                  {!editing && (
+                    <button
+                      type="button"
+                      aria-label={`重命名账号 ${acc.label}`}
+                      onClick={() => {
+                        setEditingId(acc.id);
+                        setEditingLabel(acc.label);
+                      }}
+                      className="min-h-8 shrink-0 rounded-full border border-white/10 px-2.5 text-[11px] text-white/55"
+                    >
+                      改名
+                    </button>
+                  )}
+                </div>
+
+                {(acc.status === "exhausted" || acc.status === "invalid") &&
+                  (acc.exhaustedReason || acc.exhaustedAt) && (
+                    <p className="mt-1.5 break-words text-[10px] leading-relaxed text-white/45">
+                      {acc.exhaustedReason ? `${acc.exhaustedReason} · ` : ""}
+                      {formatTime(acc.exhaustedAt)}
+                    </p>
+                  )}
+
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  {acc.status === "standby" && (
+                    <button
+                      type="button"
+                      aria-label={`切换到账号 ${acc.label}`}
+                      onClick={() => doSwitch(acc.id)}
+                      className="min-h-8 rounded-full bg-cyan-300 px-3 text-[11px] font-bold text-black"
+                    >
+                      切换
+                    </button>
+                  )}
+                  {(acc.status === "exhausted" || acc.status === "invalid") && (
+                    <button
+                      type="button"
+                      aria-label={`恢复账号 ${acc.label} 可用`}
+                      onClick={() => doReset(acc.id)}
+                      className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-3 text-[11px] font-semibold text-cyan-200"
+                    >
+                      恢复可用
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`删除账号 ${acc.label}`}
+                    onClick={() => doDelete(acc.id)}
+                    className={`ml-auto min-h-8 rounded-full border px-3 text-[11px] font-semibold ${
+                      confirmDeleteId === acc.id
+                        ? "border-rose-300/50 bg-rose-400/20 text-rose-200"
+                        : "border-white/10 text-white/55"
+                    }`}
+                  >
+                    {confirmDeleteId === acc.id ? "确认删除" : "删除"}
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {/* Footer actions */}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          aria-label="登录新账号加入账号池"
+          onClick={doFreshLogin}
+          className="min-h-9 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-3.5 text-xs font-bold text-white shadow-[0_4px_12px_rgba(15,122,245,0.22)]"
+        >
+          + 登录新账号
+        </button>
+        <button
+          type="button"
+          aria-label="粘贴 Cookie 或 Token 添加新号"
+          aria-expanded={pasteOpen}
+          onClick={() => setPasteOpen((v) => !v)}
+          className="min-h-9 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-3.5 text-xs font-semibold text-cyan-200"
+        >
+          + 粘贴 Cookie/Token
+        </button>
+      </div>
+      <p className="mt-1.5 text-[10px] leading-relaxed text-white/40">
+        「+ 登录新账号」会先保存当前账号，再打开全新登录页（自动清空 muse.ai Cookie 以登录另一个号；取消会还原原账号）。凭证只保存在本机，不会上传或写入日志。
+      </p>
+
+      {pasteOpen && (
+        <div className="mt-2.5 rounded-xl border border-white/10 bg-black/25 p-3">
+          <textarea
+            aria-label="账号池：粘贴 Cookie 或 Token 输入框"
+            value={raw}
+            onChange={(e) => {
+              setRaw(e.target.value);
+              if (message) setMessage("");
+            }}
+            placeholder={`粘贴示例：\n[{"name":"session","value":"...","domain":".muse.ai"}]\n或：Cookie: a=1; b=2\n或：Bearer eyJhbGciOi...`}
+            rows={3}
+            spellCheck={false}
+            autoComplete="off"
+            className="w-full resize-y rounded-lg border border-white/15 bg-black/35 px-2.5 py-2 font-mono text-[11px] leading-relaxed text-white outline-none placeholder:text-white/25 focus:border-cyan-300"
+          />
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              aria-label="验证凭证并加入账号池"
+              disabled={busy}
+              onClick={() => void submitPaste()}
+              className="min-h-8 rounded-full bg-cyan-300 px-3.5 text-[11px] font-bold text-black disabled:opacity-50"
+            >
+              {busy ? "验证中…" : "验证并添加"}
+            </button>
+            <button
+              type="button"
+              aria-label="清空粘贴内容"
+              disabled={busy || !raw}
+              onClick={() => {
+                setRaw("");
+                setMessage("");
+              }}
+              className="min-h-8 rounded-full px-2 text-[11px] text-white/50 disabled:opacity-30"
+            >
+              清空
+            </button>
+          </div>
+        </div>
+      )}
+
+      {message && (
+        <p
+          role="status"
+          className={`mt-2.5 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${messageClass}`}
+        >
+          {message}
+        </p>
+      )}
+    </section>
+  );
+}

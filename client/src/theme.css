@@ -1105,22 +1105,38 @@ button {
   box-shadow: 0 4px 12px rgba(15, 76, 129, 0.07);
 }
 
-/* Bottom GlassTabBar: no frosted blur, sleek light capsule, sky active pill. */
+/* Bottom GlassTabBar (v0.9.6): ultra-clear transparent glass, no frosted
+   blur — top ~8% → middle ~2% → bottom ~5% white, matching the native AGSL
+   bar so the page behind shows through cleanly. Active sky pill stays crisp
+   and legible over light-blue and dark backgrounds. */
 .home-light .app-tabbar {
   color: #0a2239;
   filter: none !important;
 }
 .home-light .lg-tabbar {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(236, 247, 255, 0.84));
-  border: 1px solid rgba(255, 255, 255, 0.96);
-  box-shadow: 0 6px 20px rgba(15, 76, 129, 0.14);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    rgba(255, 255, 255, 0.02) 50%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 6px rgba(125, 211, 252, 0.08),
+    0 8px 24px rgba(15, 76, 129, 0.14);
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 .home-light .lg-tabbar .lg-pill {
   background: linear-gradient(135deg, #33a8ff 0%, #0f7af5 100%);
-  border: 1px solid rgba(255, 255, 255, 0.62);
-  box-shadow: 0 4px 12px rgba(15, 122, 245, 0.24);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  box-shadow:
+    0 4px 12px rgba(15, 122, 245, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.home-light .lg-tabbar .lg-item:not(.lg-active) {
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.35);
 }
 .home-light .lg-tabbar .lg-item {
   color: #244b70;

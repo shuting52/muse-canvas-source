@@ -4,8 +4,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.5 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 原生 AGSL 真液态玻璃底栏（Backdrop 折射+色散，真实采样底下的页面像素）/ 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.5 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.6 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 原生 AGSL 真液态玻璃底栏（Backdrop 折射+色散，真实采样底下的页面像素）/ 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.6 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`（独立后端）或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面；独立部署可在首页「后端」填 action 网关/流量池地址。说明 [`web/`](web/) |
 
 ## 后端 / 流量池怎么接
@@ -38,6 +38,7 @@ bun run typecheck                    # client + server TypeScript 检查
 
 | 日期 | 端 | 版本 | 内容 |
 |---|---|---|---|
+| 2026-12-22 | 安卓 | v0.9.6 | 删除冗余「本空间画布（自动识别）」卡片（保留最近项目画布列表）；底部 Tab 栏背景透明化：原生 AGSL 底栏玻璃填充改为 0x14FFFFFF→0x05FFFFFF→0x0DFFFFFF（8%→2%→5%），保留折射/色散/高光/水滴放大镜胶囊，DOM 回退 GlassTabBar 同步无磨砂透明玻璃；新增多账号 Muse 账号池（多账号登录新会话、粘贴 Cookie/Token 添加、本机 localStorage 持久化 + 自动迁移已有账号、切换镜像 Cookie 到 Android CookieManager）；视频/图片/音频/脚本直连请求遇到额度不足或 401 登录失效时自动标记当前账号并切换下一个待命账号重试（每个账号最多一次，无可用账号时诚实报错），并提供账号池管理卡片（可用 X / 共 Y、额度不足自动切换开关、切换/恢复可用/删除/改名、当前账号展示）；versionCode 29 |
 | 2026-12-22 | 安卓 | v0.9.5 | 安卓原生 AGSL 真液态玻璃底部 Tab 栏：移植 Kyant Backdrop 2.0.1 `RoundedRectRefractionWithDispersion` 着色器（真实硬折射 + 7 通道色散彩虹边）、PixelCopy 实时采样底栏下方 WebView 像素作为 AGSL content 输入、无磨砂通透玻璃；DampedDragAnimation 同款弹簧物理（value 1000/1.0、press 1000/1.0、scale X 250/0.6 / Y 250/0.7、velocity 300/0.5、pressedScale 78/56 放大镜折射、面板偏移 4dp EaseOut）；点按/拖拽切换 4 Tab，双向桥 `window.MuseAndroid.hasNativeLiquidTabBar/setLiquidTabBarVisible/setLiquidTabBarSelected/setLiquidTabBarItems` → `window.__museSelectHomeTab`；仅在首页显示，进入画布/弹窗/键盘自动隐藏；API<33 自动降级；首页浅蓝玻璃卡片新增纯 CSS 彩虹高光边；versionCode 28 |
 | 2026-12-22 | 安卓 | v0.9.4 | 修复剧本填回死循环（完成后清 jobId/结束转圈、已填回通知全局去重、直连完成状态写回本机画布不再被旧快照改回生成中）；解锁图片/视频生成（明确出图出视频提示词、下载回填媒体、清晰超时诚实失败、取消即时清除）；剧本回复自动解析分镜表；移除 Muse 空间地址 / Slug 设置 UI；Liquid Glass 拖拽/橡皮筋/速度拉伸/弹簧回弹/共享高亮胶囊交互升级（纯 CSS 无 WebGL）；versionCode 27 |
 | 2026-12-22 | 安卓 | v0.9.3 | 直连模式全自动搭画布（解析 Muse ```muse-canvas 蓝图 JSON，真实建节点+连线+自动布局+隐藏 JSON 代码块）；修复假完成（阶段按真实节点/媒体状态显示，纯文字回复不再全绿）；继续监听 Noise WS 接收异步生成媒体并回填等待节点 / 新建媒体节点；纯文字回复提供「按此文字建草稿节点」兜底；versionCode 26 |

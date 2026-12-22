@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.5（原项目独立版）
+# Muse无限画布 Windows 版 v0.9.6（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.9.6（2026-12-22）**：同步安卓 v0.9.6：删除冗余「本空间画布（自动识别）」卡片；底部 Tab 栏背景透明化（原生 AGSL 底栏 8%→2%→5% 通透玻璃，DOM 回退底栏同步透明）；新增多账号 Muse 账号池 + 视频额度不足自动切换下一个号（账号池管理、登录新账号/粘贴 Cookie 新增、自动重试与失效提示）；版本号 0.9.6。
 
 - **v0.9.5（2026-12-22）**：同步安卓 v0.9.5：安卓端新增原生 AGSL 真液态玻璃底栏（Backdrop 折射+色散，真实采样底下的页面像素），首页浅蓝玻璃卡片新增纯 CSS 彩虹高光细边；Windows/网页端保留原 CSS 液态玻璃底栏；版本号 0.9.5。
 - **v0.9.4（2026-12-22）**：同步安卓 v0.9.4：修复剧本填回死循环与重复弹「已填回节点」、解锁图片/视频直连生成与超时诚实失败、移除空间地址/Slug 设置界面、Liquid Glass 拖拽/回弹/共享高亮交互升级；版本号 0.9.4。

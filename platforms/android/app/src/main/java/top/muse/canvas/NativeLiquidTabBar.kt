@@ -1,4 +1,8 @@
 // v0.9.5 — Native Android AGSL "Liquid Glass" bottom tab bar.
+// v0.9.6 — ultra-clear transparent glass (top 0x14FFFFFF → 0x05FFFFFF →
+// 0x0DFFFFFF, ~8%→2%→5% white) so the page behind shows through cleanly while
+// keeping the AGSL refraction, rainbow chromatic rim, specular highlight and
+// the crisp active droplet lens pill.
 //
 // Implements the Kyant Backdrop 2.0.1 architecture (Apache-2.0, see attribution
 // below) as a lightweight, zero-dependency native View overlay:
@@ -8,9 +12,10 @@
 //     captured with PixelCopy (API 26+) into a small Bitmap and sampled by the
 //     AGSL `content` shader input through a BitmapShader — real, live
 //     refraction of the page content (cards, images, text) behind the glass.
-//   • Clear, non-frosted glass (per user preference: 底部tab背景不要磨砂的):
+//   • Ultra-clear, non-frosted transparent glass (v0.9.6: 底部Tab背景透明化):
 //     NO blur, only vibrancy (saturation) + lens refraction + chromatic
-//     dispersion rim + bright specular highlight + white glass tint.
+//     dispersion rim + bright specular highlight + very light white tint
+//     (top ~8% → middle ~2% → bottom ~5%).
 //   • Damped spring drag physics (DampedDragAnimation values: value spring
 //     stiffness 1000 / ratio 1.0, press 1000/1.0, scaleX 250/0.6, scaleY
 //     250/0.7, velocity 300/0.5, panel offset 300/1.0; pressedScale 78/56).
@@ -1020,15 +1025,18 @@ class LiquidTabBarView(context: Context) : View(context) {
             0f, 0f, capsuleW, capsuleH, capsuleRadius, capsuleRadius, Path.Direction.CW,
         )
 
-        val tintTop = Color.argb((0.30f * 255).toInt(), 255, 255, 255)
-        val tintBottom = Color.argb((0.18f * 255).toInt(), 232, 247, 255)
+        // v0.9.6: ultra-clear transparent glass tint — top 0x14FFFFFF (~8%),
+        // middle 0x05FFFFFF (~2%), bottom 0x0DFFFFFF (~5%). The WebView content
+        // behind the bar stays clearly visible; no milky white fill.
         tintPaint.shader = LinearGradient(
             0f, capsuleTop, 0f, capsuleTop + capsuleH,
-            tintTop, tintBottom, Shader.TileMode.CLAMP,
+            intArrayOf(0x14FFFFFF, 0x05FFFFFF, 0x0DFFFFFF),
+            floatArrayOf(0f, 0.5f, 1f),
+            Shader.TileMode.CLAMP,
         )
         innerShadePaint.shader = LinearGradient(
             0f, capsuleTop + capsuleH * 0.55f, 0f, capsuleTop + capsuleH,
-            Color.TRANSPARENT, Color.argb((0.10f * 255).toInt(), 15, 76, 129),
+            Color.TRANSPARENT, Color.argb((0.04f * 255).toInt(), 15, 76, 129),
             Shader.TileMode.CLAMP,
         )
         rimPaint.shader = LinearGradient(
@@ -1044,10 +1052,11 @@ class LiquidTabBarView(context: Context) : View(context) {
             floatArrayOf(0f, 0.16f, 0.36f, 0.54f, 0.78f, 1f),
             Shader.TileMode.CLAMP,
         )
+        // Fallback (API < 33 / AGSL unavailable): very transparent glass too.
         fallbackFillPaint.shader = LinearGradient(
             0f, capsuleTop, 0f, capsuleTop + capsuleH,
-            Color.argb((0.92f * 255).toInt(), 255, 255, 255),
-            Color.argb((0.80f * 255).toInt(), 236, 247, 255),
+            Color.argb((0.20f * 255).toInt(), 255, 255, 255),
+            Color.argb((0.10f * 255).toInt(), 236, 247, 255),
             Shader.TileMode.CLAMP,
         )
         pillTintPaint.shader = null
@@ -1102,7 +1111,7 @@ class LiquidTabBarView(context: Context) : View(context) {
             canvas.drawPath(capsulePath, fallbackFillPaint)
         }
 
-        // Clear white glass tint (top -> bottom) + soft bottom inner shade.
+        // Ultra-clear transparent glass tint (8% → 2% → 5%) + faint bottom inner shade.
         canvas.drawRect(capsuleRect, tintPaint)
         canvas.drawRect(capsuleRect, innerShadePaint)
 
@@ -1301,8 +1310,9 @@ class LiquidTabBarView(context: Context) : View(context) {
         }
 
         if (aglReady && !aglFailed && contentBitmap != null) {
-            // White glass surface on the pill (fades while the lens magnifies).
-            val surfaceAlpha = (0.44f * (1f - pressProgress) + 0.18f * pressProgress)
+            // Subtle translucent glass surface on the active pill so the icon
+            // and label stay crisp over both light-blue and dark backgrounds.
+            val surfaceAlpha = (0.36f * (1f - pressProgress) + 0.16f * pressProgress)
             pillTintPaint.shader = LinearGradient(
                 baseLeft, baseTop, baseLeft, baseTop + pillHeight,
                 Color.argb((surfaceAlpha * 255).toInt(), 255, 255, 255),
@@ -1323,8 +1333,8 @@ class LiquidTabBarView(context: Context) : View(context) {
             }
         }
 
-        // Bright pill rim (Highlight alpha = progress + constant glass edge).
-        val rimAlpha = 0.55f + 0.35f * pressProgress
+        // Subtle translucent pill rim (Highlight alpha = progress + glass edge).
+        val rimAlpha = 0.42f + 0.32f * pressProgress
         pillRimPaint.color = Color.argb((rimAlpha.coerceAtMost(1f) * 255).toInt(), 255, 255, 255)
         canvas.drawPath(pillPath, pillRimPaint)
 

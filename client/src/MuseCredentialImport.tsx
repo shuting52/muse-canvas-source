@@ -13,6 +13,7 @@ import {
   type MuseDirectTestResult,
 } from "./standalone/museDirect";
 import { useMuseAuth } from "./useMuseAuth";
+import { MuseAccountPoolCard, useAccountPool } from "./MuseAccountPoolCard";
 
 type Tone = "info" | "ok" | "warn" | "err";
 
@@ -26,11 +27,15 @@ const TONE_CLASS: Record<Tone, string> = {
 export function MuseCredentialImport({
   defaultOpen = false,
   className = "",
+  showAccountPool = true,
 }: {
   defaultOpen?: boolean;
   className?: string;
+  /** v0.9.6: embed the Muse 账号池 card here (default true for the account modal). */
+  showAccountPool?: boolean;
 }) {
   const { muse, importCredentials, importing } = useMuseAuth();
+  const { summary: poolSummary } = useAccountPool();
   const [open, setOpen] = useState(defaultOpen);
   const [raw, setRaw] = useState("");
   const [message, setMessage] = useState("");
@@ -141,6 +146,14 @@ export function MuseCredentialImport({
             }`}
           />
           <span className="font-semibold text-[#e8f4ff]">直连模式（无需空间）</span>
+          {poolSummary.activeLabel && (
+            <span
+              className="rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-200"
+              aria-label={`当前账号：${poolSummary.activeLabel}`}
+            >
+              当前账号：{poolSummary.activeLabel}
+            </span>
+          )}
           <span className={directReady ? "text-emerald-200" : "text-[var(--dim)]"}>
             {directReady
               ? muse.spaceAccess
@@ -266,6 +279,7 @@ export function MuseCredentialImport({
           )}
         </div>
       )}
+      {showAccountPool && <MuseAccountPoolCard className="mt-3" />}
     </div>
   );
 }
