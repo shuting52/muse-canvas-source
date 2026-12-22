@@ -95,7 +95,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                   : muse.loggedIn && muse.spaceAccess
                     ? "本空间通道"
                     : muse.loggedIn
-                      ? "Muse 直连通道（Noise WS → 你的 Muse VM）"
+                      ? "Muse 直连（无需空间）"
                       : "./actions"}
               </code>
             </p>
@@ -138,7 +138,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                   {muse.loggedIn && muse.spaceAccess
                     ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}，生成 / Agent / 画布全部走本空间通道，已自动识别，无需再填任何地址。`
                     : muse.loggedIn
-                      ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式已就绪：不需要空间，AI 对话 / 生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布保存在本机。可在下方「测试直连通道」逐步验证。`
+                      ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式已就绪：不需要空间，AI 对话 / 生成直接可用（占用你自己账号的额度），本机画布保存在本机。可在下方「测试直连通道」逐步验证。`
                       : "在 App 内登录 Muse.ai 后会自动识别登录成功，生成、Agent 跟网页版一样直接跑在 Muse 上。"}
                 </p>
               </div>

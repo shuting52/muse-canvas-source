@@ -32,7 +32,24 @@ import {
   serverGenerationSnapshotIsStale,
   type MergeJobLike,
 } from "./standalone/jobMerge";
-import type { DirectCanvasOp } from "./standalone/directCanvas";
+import {
+  ackDirectCanvasOps,
+  listPendingDirectCanvasOps,
+  type DirectCanvasOp,
+} from "./standalone/directCanvas";
+import {
+  AUTOPILOT_EVENT,
+  autopilotStageLabel,
+  getAutopilotState,
+  markAutopilotBlocked,
+  markAutopilotTriggered,
+  planAutopilotTick,
+  registerAutopilotRun,
+  runIdOfAutopilotNode,
+  setAutopilotEnabled,
+  type AutopilotCanvasState,
+} from "./standalone/directAutopilot";
+import { edgeAccentColor, edgeCoreWidth, edgeIsActive } from "./standalone/edgeStyle";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
 import {
   GlassMenu,
@@ -5105,6 +5122,18 @@ export function CanvasWorkspace({
   swapConnectRef.current = swapConnect;
   const [generatorCollapsed, setGeneratorCollapsed] = useState(false);
   const [genJobs, setGenJobs] = useState<GenJob[]>([]);
+  // v0.10.2: direct-mode end-to-end autopilot state (blueprint nodes that
+  // auto-run downstream once their upstream dependencies are done).
+  const [autopilotState, setAutopilotState] = useState<AutopilotCanvasState>(() =>
+    getAutopilotState(canvasId),
+  );
+  const [autopilotTick, setAutopilotTick] = useState(0);
+  const autopilotBusyRef = useRef(false);
+  useEffect(() => {
+    const onAuto = () => setAutopilotState(getAutopilotState(canvasId));
+    window.addEventListener(AUTOPILOT_EVENT, onAuto);
+    return () => window.removeEventListener(AUTOPILOT_EVENT, onAuto);
+  }, [canvasId]);
   const [confirmClear, setConfirmClear] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
@@ -6286,15 +6315,29 @@ export function CanvasWorkspace({
       let updated = 0;
       let edgesAdded = 0;
       const createdIds: string[] = [];
+      const createdByRun = new Map<string, string[]>();
       for (const op of ops) {
+        const runNodes: string[] = [];
         for (const rawNode of op.nodes ?? []) {
           const node = rawNode as unknown as CanvasNode;
           const id = typeof node.id === "string" ? node.id : "";
-          if (!id || nodeById.has(id)) continue;
+          if (!id) continue;
+          if (nodeById.has(id)) {
+            // Already on canvas (e.g. reloaded after the local doc was written):
+            // still remember it for autopilot.
+            runNodes.push(id);
+            continue;
+          }
           nodeById.set(id, node);
           nextNodes.push(node);
           createdIds.push(id);
+          runNodes.push(id);
           created += 1;
+        }
+        if (runNodes.length && op.runId) {
+          const list = createdByRun.get(op.runId) ?? [];
+          list.push(...runNodes);
+          createdByRun.set(op.runId, list);
         }
         for (const up of op.updates ?? []) {
           const idx = nextNodes.findIndex((n) => n.id === up.id);
@@ -6315,6 +6358,22 @@ export function CanvasWorkspace({
           edgesAdded += 1;
         }
       }
+      // v0.10.2: direct-mode end-to-end autopilot — remember the nodes this
+      // blueprint op carries (created now or already on canvas) so the
+      // scheduler auto-runs them downstream in dependency order.
+      if (createdByRun.size > 0) {
+        try {
+          if (getMuseConnectionMode() === "direct") {
+            for (const [runId, ids] of createdByRun) {
+              registerAutopilotRun(canvasId, runId, ids);
+            }
+            setAutopilotState(getAutopilotState(canvasId));
+            setAutopilotTick((t) => t + 1);
+          }
+        } catch {
+          /* ignore connection-mode probe */
+        }
+      }
       if (!created && !updated && !edgesAdded) return true;
       markDirty();
       setNodes(nextNodes);
@@ -6330,8 +6389,38 @@ export function CanvasWorkspace({
       }
       return true;
     },
-    [loaded, markDirty, showToast, frameAdaptive],
+    [loaded, canvasId, markDirty, showToast, frameAdaptive],
   );
+
+  // v0.10.2: merge pending direct canvas ops at app level too, so a blueprint
+  // that arrives while the Agent panel is closed still lands on the canvas
+  // (and the autopilot scheduler can kick off downstream generation).
+  useEffect(() => {
+    if (!loaded) return;
+    let mode = "local";
+    try {
+      mode = getMuseConnectionMode();
+    } catch {
+      /* ignore */
+    }
+    if (mode !== "direct") return;
+    const sweep = () => {
+      const pending = listPendingDirectCanvasOps(canvasId);
+      if (!pending.length) return;
+      if (applyDirectCanvasOps(pending)) {
+        ackDirectCanvasOps(canvasId, pending.map((o) => o.id));
+      }
+    };
+    const onOps = () => {
+      window.setTimeout(sweep, 60);
+    };
+    const initial = window.setTimeout(sweep, 1200);
+    window.addEventListener("muse-canvas-direct-ops", onOps);
+    return () => {
+      window.clearTimeout(initial);
+      window.removeEventListener("muse-canvas-direct-ops", onOps);
+    };
+  }, [loaded, canvasId, applyDirectCanvasOps]);
 
   const deleteNodes = useCallback(
     (ids: string[]) => {
@@ -7395,6 +7484,8 @@ export function CanvasWorkspace({
         const res = await api.cancelGeneration({ jobId });
         if (res.cancelled) {
           markDirty();
+          // v0.10.2: user clicked 停止生成 — autopilot must never restart it.
+          setAutopilotState(markAutopilotBlocked(canvasId, current.id));
           setNodes((list) =>
             list.map((n) =>
               n.generationJobId === jobId
@@ -7416,7 +7507,7 @@ export function CanvasWorkspace({
         showToast(e instanceof Error ? `停止失败：${e.message}` : "停止失败，再试一次");
       }
     },
-    [markDirty, showToast],
+    [canvasId, markDirty, showToast],
   );
 
   // 换人物/换品手动连线： arm from the character/product node, then
@@ -7514,6 +7605,9 @@ export function CanvasWorkspace({
       // the pre-patch node, so the patch rides along as an override
       // and wins over the stored fields for this request.
       override?: Partial<CanvasNode>,
+      // v0.10.2: autopilot calls pass { auto: true } so the 生成前确认 gate
+      // does not pop up — the whole point is hands-free downstream generation.
+      opts?: { auto?: boolean },
     ): Promise<boolean> => {
       const stored = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
       const current = override ? { ...stored, ...override } : stored;
@@ -7526,8 +7620,9 @@ export function CanvasWorkspace({
         sequenceToTimelineRef.current?.(current);
         return false;
       }
-      // 权限：生成前确认 — one dialog per generate action.
-      if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0) {
+      // 权限：生成前确认 — one dialog per generate action. 全自动/自动模式
+      // (direct autopilot) bypasses the manual gate.
+      if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0 && !opts?.auto) {
         askConfirm(
           "生成前确认",
           `将生成「${current.title}」（${TYPE_META[current.type].label}）。${estimateQuotaLabel(current.type, current.count, current.type === "compose" || current.studioRole === "timeline")}。样片先低清验证、正片再高清，能省额度。确认开始生成？`,
@@ -7645,6 +7740,53 @@ export function CanvasWorkspace({
     },
     [askConfirm, buildGenerationRequest, handleConfigGenerate, markDirty, patchNode, showToast, upstreamOf],
   );
+
+  // v0.10.2: direct-mode end-to-end autopilot scheduler. Once a blueprint's
+  // nodes are registered, this effect watches node/edge state and triggers
+  // the next dependency-complete nodes automatically (max 2 concurrent in
+  // dependency order). The persisted per-run+node `triggered` guard prevents
+  // duplicate / loop triggers; `blocked` nodes (user 停止生成 / failure) never
+  // auto-restart; the toggle in the status pill pauses the whole scheduler.
+  useEffect(() => {
+    if (!loaded) return;
+    if (autopilotBusyRef.current) return;
+    let mode = "local";
+    try {
+      mode = getMuseConnectionMode();
+    } catch {
+      /* ignore */
+    }
+    if (mode !== "direct") return;
+    const state = getAutopilotState(canvasId);
+    if (!state.enabled) return;
+    if (!Object.keys(state.runs).length) return;
+    const plan = planAutopilotTick({
+      nodes: stateRef.current.nodes,
+      edges: stateRef.current.edges,
+      state,
+      maxConcurrent: 2,
+      maxPerTick: 2,
+    });
+    if (!plan.trigger.length) return;
+    autopilotBusyRef.current = true;
+    // Persist the guard BEFORE enqueueing so re-entrant renders can never
+    // duplicate a run+node trigger.
+    setAutopilotState(markAutopilotTriggered(canvasId, plan.trigger));
+    void (async () => {
+      for (const item of plan.trigger) {
+        const node = stateRef.current.nodes.find((n) => n.id === item.nodeId);
+        if (!node) continue;
+        try {
+          await handleGenerate(node, [], undefined, { auto: true });
+        } catch {
+          /* handleGenerate reports failures itself */
+        }
+      }
+    })().finally(() => {
+      autopilotBusyRef.current = false;
+      setAutopilotTick((t) => t + 1);
+    });
+  }, [loaded, canvasId, nodes, edges, autopilotTick, handleGenerate]);
 
   const batchGenerate = useCallback(
     async (
@@ -8429,6 +8571,21 @@ export function CanvasWorkspace({
   const mergeJobs = useCallback(
     (jobs: GenJob[]) => {
       setGenJobs(jobs);
+      // v0.10.2: a failed / cancelled / awaiting-backfill autopilot node is
+      // marked blocked so it will never be auto-restarted.
+      let blockedAny = false;
+      for (const job of jobs) {
+        if (job.status !== "failed" && job.status !== "cancelled" && job.status !== "awaiting-backfill") continue;
+        const st = getAutopilotState(canvasId);
+        if (!runIdOfAutopilotNode(st, job.nodeId)) continue;
+        const before = st.blocked.length;
+        const next = markAutopilotBlocked(canvasId, job.nodeId);
+        if (next.blocked.length !== before) blockedAny = true;
+      }
+      if (blockedAny) {
+        setAutopilotState(getAutopilotState(canvasId));
+        setAutopilotTick((t) => t + 1);
+      }
       const cur = stateRef.current.nodes;
       const res = mergeJobsIntoNodes(cur, jobs as unknown as MergeJobLike[], notifiedJobKeysRef.current);
       if (res.changed) {
@@ -8453,7 +8610,7 @@ export function CanvasWorkspace({
         );
       }
     },
-    [markDirty, showToast],
+    [canvasId, markDirty, showToast],
   );
   mergeJobsRef.current = mergeJobs;
 
@@ -12396,6 +12553,8 @@ export function CanvasWorkspace({
     : null;
   const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
+  const autopilotSummary = autopilotStageLabel(nodes, autopilotState);
+  const hasAutopilotRun = Object.keys(autopilotState.runs ?? {}).length > 0;
 
   return (
     <div
@@ -12618,30 +12777,34 @@ export function CanvasWorkspace({
                 const isDown = edgeFocus.downEdges.has(edge.id);
                 const highlighted = selected || hovered || isUp || isDown;
                 const focusDimmed = edgeFocus.active && !highlighted;
-                // Screen-space width with a floor: lines stay visible
-                // zoomed far out instead of vanishing.
-                const screenW = selected || hovered
-                  ? 3.8
-                  : highlighted
-                    ? 3.4
-                    : edgesVisible
-                      ? 2.5
-                      : 1.3;
+                // v0.10.2: color-code by function (script→image amber,
+                // image→video cyan, video→compose violet, audio→compose
+                // emerald, fallback slate) and keep lines thin + calm.
+                const accent = edgeAccentColor(from.type, to.type);
+                const activeEdge = edgeIsActive(from.status, to.status);
+                const screenW = edgeCoreWidth({
+                  selected,
+                  hovered,
+                  highlighted,
+                  visible: edgesVisible,
+                });
                 const stroke = selected || hovered
-                  ? "#22d3ee"
+                  ? accent
                   : isUp
                     ? "#fbbf24"
                     : isDown
                       ? "#22d3ee"
                       : edgesVisible
-                        ? "#7dd3fc"
+                        ? accent
                         : "#5b6b82";
                 const opacity = focusDimmed
-                  ? 0.3
+                  ? 0.22
                   : edgesVisible || highlighted
-                    ? 0.95
+                    ? activeEdge
+                      ? 0.95
+                      : 0.66
                     : 0.4;
-                const arrow = 10 / k;
+                const arrow = 7 / k;
                 return (
                   <g key={edge.id} opacity={opacity}>
                     <path d={d} fill="none" stroke="transparent" strokeWidth={20 / k}
@@ -12656,22 +12819,22 @@ export function CanvasWorkspace({
                       }>
                       <title>{`${from.title} → ${to.title}`}</title>
                     </path>
-                    {/* soft halo under bright lines so they read over busy cards */}
-                    {(edgesVisible || highlighted) && (
-                      <path d={d} fill="none" stroke="#0369a1" strokeOpacity={0.35}
-                        strokeWidth={(screenW + 3.5) / k} strokeLinecap="round"
+                    {/* faint halo only on selected / active edges — never on every line */}
+                    {(selected || hovered || activeEdge || isUp || isDown) && (
+                      <path d={d} fill="none" stroke={accent} strokeOpacity={0.18}
+                        strokeWidth={(screenW + 2.6) / k} strokeLinecap="round"
                         style={{ pointerEvents: "none" }} />
                     )}
                     <path d={d} fill="none" stroke={stroke}
                       strokeWidth={screenW / k} strokeLinecap="round"
                       style={{ pointerEvents: "none" }} />
-                    {/* flowing dashes show direction source → target */}
+                    {/* lightweight CSS dash flow: gentle idle, faster on generating edges */}
                     {(highlighted || edgesVisible) && !focusDimmed && (
-                      <path d={d} fill="none" className="edge-flow"
-                        stroke={highlighted ? "#ffffff" : "#bae6fd"}
-                        strokeOpacity={highlighted ? 0.9 : 0.45}
-                        strokeWidth={(highlighted ? 1.8 : 1.3) / k}
-                        strokeDasharray={`${7 / k} ${7 / k}`}
+                      <path d={d} fill="none" className={activeEdge ? "edge-flow edge-flow-active" : "edge-flow"}
+                        stroke={highlighted || activeEdge ? "#ffffff" : accent}
+                        strokeOpacity={highlighted ? 0.9 : activeEdge ? 0.75 : 0.36}
+                        strokeWidth={(highlighted ? 1.4 : activeEdge ? 1.25 : 1.05) / k}
+                        strokeDasharray={highlighted || activeEdge ? `${7 / k} ${7 / k}` : `${5 / k} ${11 / k}`}
                         strokeLinecap="round"
                         style={{ pointerEvents: "none" }} />
                     )}
@@ -12681,7 +12844,9 @@ export function CanvasWorkspace({
                       fill={stroke}
                       style={{ pointerEvents: "none" }}
                     />
-                    <circle cx={x1} cy={y1} r={3.6 / k} fill={stroke} style={{ pointerEvents: "none" }} />
+                    <circle cx={x1} cy={y1} r={(activeEdge ? 2.6 : 2.1) / k} fill={stroke} style={{ pointerEvents: "none" }} />
+                    {/* tiny colored port dot at the target so the type color reads on both ends */}
+                    <circle cx={x2 - arrow * 1.5} cy={y2} r={1.5 / k} fill={accent} fillOpacity={0.9} style={{ pointerEvents: "none" }} />
                   </g>
                 );
               })}
@@ -14843,6 +15008,38 @@ export function CanvasWorkspace({
               className="grid h-8 w-8 place-items-center rounded-full text-white/60 hover:bg-white/10 hover:text-white"
             >
               <IconX size={14} />
+            </button>
+          </div>
+        )}
+
+        {/* v0.10.2: direct-mode autopilot status pill (honest creative stage copy) + pause toggle */}
+        {hasAutopilotRun && autopilotSummary.total > 0 && autopilotSummary.label && (
+          <div
+            role="status"
+            aria-label={`全自动创作状态：${autopilotSummary.label}，已完成 ${autopilotSummary.done}/${autopilotSummary.total}`}
+            className="glass absolute left-1/2 top-safe-offset-16 z-[65] flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium text-cyan-100"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                autopilotState.enabled && autopilotSummary.running > 0
+                  ? "animate-pulse bg-cyan-300"
+                  : "bg-white/40"
+              }`}
+            />
+            <span className="min-w-0 truncate">
+              {autopilotSummary.label} · {autopilotSummary.done}/{autopilotSummary.total}
+            </span>
+            <button
+              type="button"
+              aria-label={autopilotState.enabled ? "暂停全自动创作" : "开启全自动创作"}
+              onClick={() => {
+                setAutopilotState(setAutopilotEnabled(canvasId, !autopilotState.enabled));
+                setAutopilotTick((t) => t + 1);
+              }}
+              className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 active:scale-[0.97]"
+            >
+              {autopilotState.enabled ? "暂停全自动" : "开启全自动"}
             </button>
           </div>
         )}

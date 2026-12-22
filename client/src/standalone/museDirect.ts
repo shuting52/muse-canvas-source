@@ -1433,7 +1433,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.10.1",
+          version: "0.10.2",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2877,6 +2877,22 @@ const BLUEPRINT_INSTRUCTION = [
 
 const NON_CANVAS_DIRECT_SKILLS = new Set(["全自动发布", "发布文案生成"]);
 
+const SCREENWRITING_SKILL_RE = /短剧|剧本|编剧|脚本|分镜|剧情/;
+
+/**
+ * v0.10.2: creative loading copy for a direct Agent run — no VM/channel jargon.
+ * Script/screenwriting context (短剧工作室 studio settings or a script skill)
+ * shows 「正在编剧…」; everything else shows 「正在创作…」.
+ */
+export function directLoadingProgress(
+  skillName: string,
+  settings: Record<string, unknown> | null,
+): string {
+  const studio = Boolean(settings && typeof settings.studio === "object" && settings.studio !== null);
+  if (studio || SCREENWRITING_SKILL_RE.test(skillName)) return "正在编剧…";
+  return "正在创作…";
+}
+
 function shouldRequestBlueprint(text: string, skillName: string): boolean {
   if (NON_CANVAS_DIRECT_SKILLS.has(skillName)) return false;
   if (/^(为待发布条目生成发布文案|全自动发布待发布条目)/.test(text.trim())) return false;
@@ -2975,7 +2991,7 @@ async function directSendAgentMessage(
     userMessageId: messageId,
     status: "running",
     mode,
-    progress: "正在直连 Muse（账号自己的 VM 通道）…",
+    progress: directLoadingProgress(skillName, settings),
     error: "",
     createdAt: now,
     updatedAt: now,

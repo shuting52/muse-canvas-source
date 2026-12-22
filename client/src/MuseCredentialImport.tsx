@@ -158,7 +158,7 @@ export function MuseCredentialImport({
             {directReady
               ? muse.spaceAccess
                 ? "已登录 · 空间可用时优先走空间，空间不可用时自动走直连"
-                : "已就绪 · 用你账号自己的 Muse 个人 VM 对话与生成"
+                : "已就绪 · 用你账号自己的 Muse 额度对话与生成"
               : "登录 Muse.ai 后可用（不需要你有任何 Muse 空间）"}
           </span>
         </div>

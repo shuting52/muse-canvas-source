@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.10.1（原项目独立版）
+# Muse无限画布 Windows 版 v0.10.2（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.10.2（2026-12-22）**：同步安卓 v0.10.2：创意加载文案「正在创作 / 正在编剧」；直连模式全自动下游生成（蓝图脚本 → 资产/分镜图 → 视频 → 配音 → 合成，最多 2 并发，run+节点只触发一次，停止/失败不重启，账号池自动切号，顶部全自动状态胶囊可暂停/开启）；连线美化（细线 + 按功能配色 + 纯 CSS 动态流光）；版本号 0.10.2。
 
 - **v0.10.1（2026-12-22）**：同步安卓 v0.10.1：「我的」改为「设置」+ 齿轮图标；设置页「直连模式」与「Muse 账号池」默认折叠收纳（含「全部刷新」移入展开区域、后台额度刷新保持非阻塞）；删除过长的直连模式说明文案；版本号 0.10.1。
 
