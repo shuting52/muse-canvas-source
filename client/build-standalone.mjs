@@ -80,9 +80,10 @@ if (!result.success) {
 // The bundle is also loaded from `file://` (Electron / Android WebView).
 // Strip Bun's `crossorigin` attribute so local module scripts and stylesheets
 // never enter CORS mode under the opaque file:// origin.
-// Static brand assets referenced from index.html: favicon SVG (same
-// artwork as the Android adaptive launcher icon) + apple-touch-icon.
-for (const assetName of ["favicon.svg", "apple-touch-icon.png"]) {
+// Static brand assets referenced from index.html: favicon PNG + SVG preview
+// (same artwork as the Android adaptive launcher icon / in-app BrandMark) +
+// apple-touch-icon.
+for (const assetName of ["favicon.png", "favicon.svg", "apple-touch-icon.png"]) {
   try {
     await copyFile(path.join(root, "client", assetName), path.join(outdir, assetName));
   } catch {

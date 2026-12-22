@@ -340,7 +340,14 @@ object MuseAccountPool {
                 while (keys.hasNext()) {
                     val k = keys.next()
                     val low = k.lowercase()
-                    if (low == "cookie" || low == "host" || low == "content-length") continue
+                    // v0.10.0: never forward a caller-supplied Accept-Encoding.
+                    // OkHttp only transparently gunzips when the caller did NOT
+                    // set Accept-Encoding (it then adds `gzip` itself and decodes
+                    // the body); a caller-set `gzip, deflate, br` would return
+                    // raw compressed bytes as body text (empty/garbled page ->
+                    // 「Muse 首页返回为空」).
+                    if (low == "cookie" || low == "host" || low == "content-length" ||
+                        low == "accept-encoding" || low == "connection") continue
                     val v = headersObj.optString(k, "")
                     extraHeaders[k] = v
                     if (low == "user-agent") hasUa = true
@@ -387,6 +394,8 @@ object MuseAccountPool {
                     val code = resp.code
                     val text = if (code in 300..399) "" else (resp.body?.string() ?: "")
                     val location = resp.header("Location") ?: ""
+                    val contentType = resp.header("Content-Type") ?: ""
+                    val contentEncoding = resp.header("Content-Encoding") ?: ""
                     val resolvedUrl = resp.request.url.toString()
                     if (code in 300..399 && location.isNotBlank() && redirects < 3) {
                         val target = runCatching { URL(URL(resolvedUrl), location).toString() }.getOrNull()
@@ -400,6 +409,8 @@ object MuseAccountPool {
                                 .put("ok", false).put("status", code).put("body", "")
                                 .put("finalUrl", resolvedUrl)
                                 .put("location", location)
+                                .put("contentType", contentType)
+                                .put("contentEncoding", contentEncoding)
                         }
                     } else {
                         result = JSONObject()
@@ -408,6 +419,8 @@ object MuseAccountPool {
                             .put("body", text)
                             .put("finalUrl", resolvedUrl)
                             .put("location", location)
+                            .put("contentType", contentType)
+                            .put("contentEncoding", contentEncoding)
                     }
                 }
                 val next = followTarget

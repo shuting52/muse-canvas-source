@@ -1,13 +1,32 @@
-// v0.9.9 — Muse.ai live quota + account identity reader (on-device only).
+// v0.10.0 — Muse.ai live quota + account identity reader (on-device only).
 //
-// v0.9.9 hotfix: Android quota reads now go through the NON-BLOCKING
+// v0.9.9: Android quota reads go through the NON-BLOCKING
 // `fetchWithCookieAsync(reqId, url, optionsJson)` bridge + the
 // `window.__museFetchCallback(reqId, resultJson)` callback, wrapped in a
 // Promise with a 15s JS-side timeout. No network call ever runs synchronously
 // on the JavaBridge thread, so the Home Page / account card can never freeze.
-// Automatic background discovery is strictly capped (max 8 JS chunks, 12s
-// budget); a manual 「刷新额度 / 全部刷新」 click may scan up to 24 chunks
-// while showing its progress indicator.
+//
+// v0.10.0 discovery fix (real-device v0.9.9: 「未找到 Muse 额度接口」 on the
+// active account): `fetchSubscriptionAction` lives in a LAZY-LOADED settings
+// module chunk that is NOT part of the home page's initial 55 script tags.
+// Discovery now follows the two-stage lazy loader the same way the open-source
+// CodexBar `museai.js` does: fetch page chunks in small parallel batches →
+// find the Turbopack/webpack lazy import `e.A(<module>).then(({…Settings…` →
+// locate that module's loader mapping in the chunk map (`,<module>,x=>{x.v(y=>
+// Promise.all(["static/immutable/chunks/…"]`) → fetch those settings chunks
+// → read the new `fetchSubscriptionAction` action id. Limits: background auto
+// discovery up to 48 page chunks / 15s, manual 「刷新额度 / 全部刷新」 up to 96
+// page chunks / 35s, settings chunks up to 32, batches of 4 (matches the
+// native 4-thread pool).
+//
+// v0.10.0 diagnostics (real-device v0.9.9: 「Muse 首页返回为空」 on the standby
+// account): every failure now reports the actual HTTP status, content-type,
+// body size and redirect target (never cookie values), classifies Meta/Muse
+// auth redirects (auth.muse.ai / auth.meta.com / login) as an expired session,
+// retries a transient/empty home-page response once, and never collapses a
+// non-2xx response into a misleading 「返回为空」. On Android, OkHttp's
+// automatic gzip decompression is used (callers never send Accept-Encoding and
+// the native bridge strips any caller-supplied one).
 //
 // Muse.ai has no public REST `/api/usage` endpoint. Its settings dialog calls
 // the Next.js Server Action `fetchSubscriptionAction` via a POST to
@@ -45,12 +64,16 @@ import {
 export const MUSE_QUOTA_ACTION_ID_CACHE_KEY = "muse-canvas-muse-sub-action-id";
 export const MUSE_ORIGIN = "https://muse.ai";
 
-/** Background (automatic) discovery limits — never scan dozens of chunks on startup. */
-export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 8;
-export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 12000;
+/** Background (automatic) discovery limits — non-blocking, batched, bounded. */
+export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 48;
+export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 15000;
 /** Manual 「刷新额度 / 全部刷新」 discovery limits (still bounded, with progress UI). */
-export const MUSE_MANUAL_DISCOVERY_MAX_CHUNKS = 24;
-export const MUSE_MANUAL_DISCOVERY_BUDGET_MS = 30000;
+export const MUSE_MANUAL_DISCOVERY_MAX_CHUNKS = 96;
+export const MUSE_MANUAL_DISCOVERY_BUDGET_MS = 35000;
+/** Parallel requests per batch (matches the Android 4-thread native pool). */
+export const MUSE_DISCOVERY_BATCH_SIZE = 4;
+/** Max lazy-loaded settings chunks fetched for one candidate settings module. */
+export const MUSE_SETTINGS_CHUNK_MAX = 32;
 
 /** Well-known `fetchSubscriptionAction` id (fallback before live discovery). */
 export const DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
@@ -110,6 +133,10 @@ export type MuseHttpResponse = {
   body: string;
   finalUrl?: string;
   location?: string;
+  /** Response Content-Type header (diagnostics only). */
+  contentType?: string;
+  /** Response Content-Encoding header (diagnostics only). */
+  contentEncoding?: string;
   error?: string;
 };
 
@@ -433,6 +460,8 @@ export function parseMuseSubscriptionResponse(body: string): MuseQuotaSnapshot |
  * Extract the Next.js server action id paired with `fetchSubscriptionAction`
  * from a JS chunk, e.g.
  *   createServerReference)("40e0249e…","x","fetchSubscriptionAction")
+ *   (0,d.createServerReference)("40447f…",d.callServer,void 0,d.findSourceMapURL,"fetchSubscriptionAction")
+ *   "40447f…",x.callServer,"fetchSubscriptionAction"
  */
 export function extractMuseSubActionIdFromScript(js: string): string | null {
   const text = String(js ?? "");
@@ -440,6 +469,9 @@ export function extractMuseSubActionIdFromScript(js: string): string | null {
   const m =
     /createServerReference\)?\(?\s*["']([0-9a-f]{32,64})["'][^)]{0,200}["']fetchSubscriptionAction["']/i.exec(text);
   if (m && m[1]) return m[1].toLowerCase();
+  // Minified form where createServerReference was renamed (CodexBar museai.js).
+  const generic = /["']([0-9a-f]{32,64})["'][^"']{0,200}["']fetchSubscriptionAction["']/i.exec(text);
+  if (generic && generic[1]) return generic[1].toLowerCase();
   // Fallback: nearest 32–64 char hex string before the name (same heuristic
   // as 叠号's protocol_muse.rs `extract_muse_sub_action_id_from_script`).
   let from = 0;
@@ -459,20 +491,75 @@ export function extractMuseSubActionIdFromScript(js: string): string | null {
   return null;
 }
 
-/** Extract `/_next/static/...js` script paths from a Muse HTML page. */
-export function extractNextScriptPaths(html: string, limit = 64): string[] {
+/**
+ * Extract Next.js chunk paths from HTML / a loader expression. Handles both
+ * `/_next/static/...` and relative `static/(immutable/)?chunks/...js` paths
+ * (Turbopack + webpack, CodexBar museai.js `chunkPaths`).
+ */
+export function extractNextScriptPaths(html: string, limit = 96): string[] {
   const text = String(html ?? "");
   const out: string[] = [];
-  const re = /\/_next\/static\/[A-Za-z0-9_./-]+?\.js/g;
+  const seen = new Set<string>();
+  const cap = Math.max(1, Math.min(limit, 256));
+  const re = /(?:\/_next\/)?static\/(?:immutable\/)?chunks\/[A-Za-z0-9_~.-]+\.js/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    const p = m[0];
-    if (!out.includes(p)) {
+    const raw = m[0]!;
+    const p = raw.startsWith("/_next/") ? raw : `/_next/${raw.replace(/^\//, "")}`;
+    if (!seen.has(p)) {
+      seen.add(p);
       out.push(p);
-      if (out.length >= limit) break;
+      if (out.length >= cap) break;
     }
   }
   return out;
+}
+
+/**
+ * Find candidate Turbopack/webpack lazy settings module ids from chunk text:
+ *   e.A(434304).then(({preloadHatchSettingsData:e})=>e({}))
+ * Returns numeric module ids whose lazy import snippet mentions `Settings`.
+ */
+export function findMuseSettingsModuleIds(text: string): string[] {
+  const src = String(text ?? "");
+  const out: string[] = [];
+  const re = /\.A\((\d{1,10})\)\.then\(\s*\(?[^\n;]{0,160}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    const id = m[1]!;
+    if (/Settings/.test(m[0]!) && !out.includes(id)) {
+      out.push(id);
+      if (out.length >= 6) break;
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve a lazy module id to its chunk list using the Turbopack module map,
+ * e.g. `,434304,s=>{s.v(t=>Promise.all(["static/chunks/settings.js"].map(t=>s.l(t))))}`.
+ */
+export function extractMuseSettingsLoaderPaths(text: string, moduleId: string): string[] {
+  const src = String(text ?? "");
+  const id = String(moduleId ?? "").replace(/[^0-9]/g, "");
+  if (!id) return [];
+  const re = new RegExp(
+    `[,{\\[]${id},[A-Za-z0-9_$]+=>\\{[A-Za-z0-9_$]+\\.v\\([A-Za-z0-9_$]+=>Promise\\.all\\(\\[([^\\]]*)\\]`,
+    "g",
+  );
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    for (const p of extractNextScriptPaths(m[1] ?? "", MUSE_SETTINGS_CHUNK_MAX)) {
+      if (!seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    }
+    if (out.length >= MUSE_SETTINGS_CHUNK_MAX) break;
+  }
+  return out.slice(0, MUSE_SETTINGS_CHUNK_MAX);
 }
 
 // ------------------------------------------------------------ identity parsing
@@ -694,6 +781,9 @@ function normalizeHttpResponse(raw: unknown): MuseHttpResponse {
     body,
     finalUrl: typeof o.finalUrl === "string" && o.finalUrl ? o.finalUrl : undefined,
     location: typeof o.location === "string" && o.location ? o.location : undefined,
+    contentType: typeof o.contentType === "string" && o.contentType ? o.contentType : undefined,
+    contentEncoding:
+      typeof o.contentEncoding === "string" && o.contentEncoding ? o.contentEncoding : undefined,
     error: typeof o.error === "string" && o.error ? o.error : undefined,
   };
 }
@@ -834,9 +924,137 @@ function isMuseWaf403(res: MuseHttpResponse): boolean {
 function isAuthFailureResponse(res: MuseHttpResponse): boolean {
   if (res.status === 401) return true;
   if (res.status === 403 && !isMuseWaf403(res)) {
-    return /auth|unauthor|login|session|expired/i.test(res.body) || res.body.trim() === "";
+    return (
+      /auth|unauthor|login|session|expired|forbidden/i.test(res.body) || res.body.trim() === ""
+    );
   }
   return false;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
+function sanitizeMuseSnippet(body: string, max = 90): string {
+  const raw = String(body ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "";
+  const sliced = raw.slice(0, max);
+  return sliced.length < raw.length ? `${sliced}…` : sliced;
+}
+
+/** Strip query/fragment from a redirect Location (may contain auth tokens). */
+function sanitizeMuseLocation(loc: string): string {
+  const s = String(loc ?? "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s, `${MUSE_ORIGIN}/`);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return /\.muse\.ai/i.test(s) ? s.replace(/[?#].*$/, "").slice(0, 120) : "外部地址";
+  }
+}
+
+/** True for redirects to a Meta/Muse sign-in surface (session expired). */
+export function isMuseAuthRedirect(res: Pick<MuseHttpResponse, "location" | "finalUrl">): boolean {
+  const loc = `${res.location ?? ""} ${res.finalUrl ?? ""}`;
+  if (!loc.trim()) return false;
+  return /auth\.(?:muse\.ai|meta\.com)|accountscenter\.meta\.com|facebook\.com\/login|\/login(?:[?#/]|$)|\/signin(?:[?#/]|$)|\/signup(?:[?#/]|$)|\/oauth(?:[/?#]|$)/i.test(
+    loc,
+  );
+}
+
+/**
+ * Compact, sanitized HTTP diagnostic: status, content-type, body size and
+ * redirect target (never request cookies / tokens / URL query strings).
+ */
+export function describeMuseHttpResponse(res: MuseHttpResponse): string {
+  const parts: string[] = [`HTTP ${res.status}`];
+  const ct = String(res.contentType ?? "")
+    .split(";")[0]
+    ?.trim();
+  if (ct) parts.push(ct);
+  parts.push(res.body ? `${res.body.length} 字节` : "空响应");
+  if (res.location) parts.push(`跳转至 ${sanitizeMuseLocation(res.location)}`);
+  if (res.contentEncoding) parts.push(`编码 ${res.contentEncoding.split(",")[0]?.trim()}`);
+  return parts.join(" / ");
+}
+
+/** Diagnostic + a short body snippet for small JSON/plain error responses. */
+function museResponseDetail(res: MuseHttpResponse): string {
+  const base = describeMuseHttpResponse(res);
+  const raw = String(res.body ?? "").trim();
+  if (!raw) return base;
+  const ct = String(res.contentType ?? "").toLowerCase();
+  const looksJson = ct.includes("json") || raw.startsWith("{") || raw.startsWith("[");
+  if ((looksJson && raw.length <= 260) || raw.length <= 120) {
+    return `${base}：${sanitizeMuseSnippet(raw, 90)}`;
+  }
+  return base;
+}
+
+function isTransientMuseStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+/** Transient home-page failure worth one quick retry (network/5xx/empty body). */
+function shouldRetryMuseHome(res: MuseHttpResponse): boolean {
+  if (res.status === 0) return true;
+  if (isTransientMuseStatus(res.status)) return true;
+  if (res.status >= 200 && res.status < 300 && !String(res.body ?? "").trim()) return true;
+  return false;
+}
+
+type MuseHomeFailure = { kind: "loggedOut" | "error"; message: string };
+
+/**
+ * Classify the home-page response. Returns null only when it is a 2xx page
+ * with a non-empty body that is safe to scan for scripts.
+ */
+function classifyMuseHomeResponse(res: MuseHttpResponse): MuseHomeFailure | null {
+  if (res.status >= 300 && res.status < 400) {
+    if (isMuseAuthRedirect(res)) return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+    return {
+      kind: "error",
+      message: `Muse 首页发生跳转（${museResponseDetail(res)}），暂未读取到额度`,
+    };
+  }
+  if (res.status === 401) return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+  if (res.status === 403) {
+    if (isMuseWaf403(res)) {
+      return {
+        kind: "error",
+        message: `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(res)}）`,
+      };
+    }
+    if (isAuthFailureResponse(res)) {
+      return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+    }
+    return {
+      kind: "error",
+      message: `Muse 首页拒绝访问（${museResponseDetail(res)}），暂未读取到额度`,
+    };
+  }
+  if (res.status === 0) {
+    return {
+      kind: "error",
+      message: res.error ? `连不上 muse.ai：${res.error}` : "连不上 muse.ai",
+    };
+  }
+  if (res.status < 200 || res.status >= 300) {
+    return {
+      kind: "error",
+      message: `Muse 首页请求失败（${museResponseDetail(res)}），暂未读取到额度`,
+    };
+  }
+  if (!res.body || !res.body.trim()) {
+    return {
+      kind: "error",
+      message: `Muse 首页返回为空（${museResponseDetail(res)}），暂未读取到额度`,
+    };
+  }
+  return null;
 }
 
 async function postMuseSubscription(
@@ -900,61 +1118,139 @@ async function discoverMuseSubActionId(
   auth: MuseHttpAuth,
   maxChunks: number,
   budgetMs = MUSE_AUTO_DISCOVERY_BUDGET_MS,
-): Promise<{ actionId?: string; identity?: MuseIdentity; loggedOut?: boolean; error?: string }> {
-  const htmlRes = await transport(
-    `${MUSE_ORIGIN}/`,
-    {
-      method: "GET",
-      headers: {
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "User-Agent": MUSE_BROWSER_UA,
-      },
-      timeoutMs: 20000,
+): Promise<{
+  actionId?: string;
+  identity?: MuseIdentity;
+  loggedOut?: boolean;
+  error?: string;
+  checkedChunks?: number;
+  totalChunks?: number;
+}> {
+  const pageReq = {
+    method: "GET",
+    headers: {
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "User-Agent": MUSE_BROWSER_UA,
     },
-    auth,
-  );
-  const finalUrl = `${htmlRes.finalUrl ?? ""} ${htmlRes.location ?? ""}`;
-  if (/auth\.muse\.ai/i.test(finalUrl)) {
-    return { loggedOut: true, error: "登录已失效，请重新登录" };
+    timeoutMs: 20000,
+  };
+  let htmlRes = await transport(`${MUSE_ORIGIN}/`, pageReq, auth);
+  let homeFailure = classifyMuseHomeResponse(htmlRes);
+  // v0.10.0: one quick retry for transient network / 5xx / empty responses
+  // (the real-device v0.9.9 standby account got a misleading 「返回为空」).
+  if (homeFailure && homeFailure.kind === "error" && shouldRetryMuseHome(htmlRes)) {
+    await sleepMs(300);
+    htmlRes = await transport(`${MUSE_ORIGIN}/`, pageReq, auth);
+    homeFailure = classifyMuseHomeResponse(htmlRes);
   }
-  if (isAuthFailureResponse(htmlRes)) {
-    return { loggedOut: true, error: "登录已失效，请重新登录" };
-  }
-  if (htmlRes.status === 0) {
-    return { error: htmlRes.error ? `连不上 muse.ai：${htmlRes.error}` : "连不上 muse.ai" };
-  }
-  if (isMuseWaf403(htmlRes)) {
-    return { error: "Muse 返回 403（可能被风控拦截），请稍后再试" };
-  }
-  if (!htmlRes.body) {
-    return { error: "Muse 首页返回为空，暂未读取到额度" };
+  if (homeFailure) {
+    if (homeFailure.kind === "loggedOut") {
+      return { loggedOut: true, error: homeFailure.message };
+    }
+    return { error: homeFailure.message };
   }
   const htmlInfo = parseMuseHtmlIdentity(htmlRes.body);
   if (htmlInfo.loggedOut) {
     return { loggedOut: true, identity: htmlInfo.identity, error: "登录已失效，请重新登录" };
   }
   const identity = Object.keys(htmlInfo.identity).length ? htmlInfo.identity : undefined;
-  const capChunks = Math.max(1, Math.min(maxChunks, 32));
-  const paths = extractNextScriptPaths(htmlRes.body, capChunks);
+  const capChunks = Math.max(1, Math.min(maxChunks, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS));
+  const allPaths = extractNextScriptPaths(htmlRes.body, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS);
+  const paths = allPaths.slice(0, capChunks);
   const startedAt = Date.now();
   const deadline = startedAt + Math.max(1000, budgetMs);
-  for (const path of paths) {
+  const chunkHeaders = { Accept: "*/*", "User-Agent": MUSE_BROWSER_UA };
+  const fetchChunk = async (path: string, cookieAuth: MuseHttpAuth): Promise<string> => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
     const res = await transport(
       `${MUSE_ORIGIN}${path}`,
       {
         method: "GET",
-        headers: { Accept: "*/*", "User-Agent": MUSE_BROWSER_UA },
+        headers: chunkHeaders,
         timeoutMs: Math.min(10000, Math.max(1000, remaining)),
       },
-      {}, // static chunks: no cookies needed
+      cookieAuth,
     );
-    if (!res.ok || !res.body) continue;
-    const id = extractMuseSubActionIdFromScript(res.body);
-    if (id) return { actionId: id, identity };
+    return res.ok && res.body ? res.body : "";
+  };
+  const fetchChunkBatch = async (batchPaths: string[], cookieAuth: MuseHttpAuth): Promise<string[]> => {
+    if (!batchPaths.length) return [];
+    return Promise.all(batchPaths.map((p) => fetchChunk(p, cookieAuth).catch(() => "")));
+  };
+
+  let allText = "";
+  let checkedChunks = 0;
+  const triedSettingsModules = new Set<string>();
+  const checkedSettingsPaths = new Set<string>();
+  let settingsModulesTried = 0;
+
+  // Stage 2: follow the lazy settings module (`e.A(<id>).then(({…Settings…`) to
+  // its loader mapping (Turbopack/webpack module map) and scan its chunks for
+  // `fetchSubscriptionAction`. This is where Muse actually keeps the action.
+  const trySettingsModules = async (): Promise<string | null> => {
+    if (!allText) return null;
+    const modules = findMuseSettingsModuleIds(allText).filter(
+      (id) => !triedSettingsModules.has(id),
+    );
+    for (const moduleId of modules) {
+      if (settingsModulesTried >= 4 || Date.now() >= deadline) break;
+      const settingsPaths = extractMuseSettingsLoaderPaths(allText, moduleId).filter(
+        (p) => !checkedSettingsPaths.has(p),
+      );
+      if (!settingsPaths.length) continue; // map chunk not fetched yet — retry later
+      triedSettingsModules.add(moduleId);
+      settingsModulesTried += 1;
+      for (let i = 0; i < settingsPaths.length; i += MUSE_DISCOVERY_BATCH_SIZE) {
+        if (Date.now() >= deadline) break;
+        const batch = settingsPaths
+          .slice(i, i + MUSE_DISCOVERY_BATCH_SIZE)
+          .filter((p) => !checkedSettingsPaths.has(p));
+        batch.forEach((p) => checkedSettingsPaths.add(p));
+        const bodies = await fetchChunkBatch(batch, {}); // static chunks: no cookies
+        for (const body of bodies) {
+          if (!body) continue;
+          const id = extractMuseSubActionIdFromScript(body);
+          if (id) return id;
+        }
+      }
+    }
+    return null;
+  };
+
+  // Stage 1: fetch the home page's own chunks in small parallel batches.
+  for (let i = 0; i < paths.length; i += MUSE_DISCOVERY_BATCH_SIZE) {
+    if (Date.now() >= deadline) break;
+    const batch = paths.slice(i, i + MUSE_DISCOVERY_BATCH_SIZE);
+    const bodies = await fetchChunkBatch(batch, {});
+    checkedChunks += bodies.length;
+    for (const body of bodies) if (body) allText += "\n" + body;
+    if (allText.length > 8 * 1024 * 1024) break;
+    for (const body of bodies) {
+      if (!body) continue;
+      const id = extractMuseSubActionIdFromScript(body);
+      if (id) return { actionId: id, identity, checkedChunks, totalChunks: allPaths.length };
+    }
+    const settingsHit = await trySettingsModules();
+    if (settingsHit) {
+      return { actionId: settingsHit, identity, checkedChunks, totalChunks: allPaths.length };
+    }
   }
-  return { identity, error: "未找到 Muse 额度接口（Muse 可能已更新），暂未读取到额度" };
+  // A settings hint in the last batch may only resolve once the map chunk is in.
+  const finalSettingsHit = await trySettingsModules();
+  if (finalSettingsHit) {
+    return { actionId: finalSettingsHit, identity, checkedChunks, totalChunks: allPaths.length };
+  }
+
+  const checkedNote =
+    allPaths.length > paths.length
+      ? `已检查页面脚本 ${checkedChunks}/${allPaths.length} 个`
+      : `已检查 ${checkedChunks} 个页面脚本`;
+  return {
+    identity,
+    checkedChunks,
+    totalChunks: allPaths.length,
+    error: `未找到 Muse 额度接口（Muse 可能已更新），暂未读取到额度（${checkedNote}）`,
+  };
 }
 
 /**
@@ -988,6 +1284,7 @@ export async function readMuseQuotaAndIdentity(
 
   // 1) Try the cached / well-known action id first.
   let attempt = await postMuseSubscription(transport, firstId, auth);
+  let firstPostDiag = "";
   if (attempt.quota) {
     quota = attempt.quota;
   } else if (isAuthFailureResponse(attempt.res)) {
@@ -996,12 +1293,17 @@ export async function readMuseQuotaAndIdentity(
   } else if (attempt.res.status === 0) {
     lastError = attempt.res.error ? `连不上 muse.ai：${attempt.res.error}` : "连不上 muse.ai";
   } else if (isMuseWaf403(attempt.res)) {
-    lastError = "Muse 返回 403（可能被风控拦截），请稍后再试";
+    lastError = `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(attempt.res)}）`;
+  } else if (isTransientMuseStatus(attempt.res.status)) {
+    // Transient server/rate-limit failures do NOT trigger discovery (CodexBar).
+    lastError = `Muse 服务暂时不可用（${museResponseDetail(attempt.res)}），请稍后再试`;
+  } else {
+    // Stale action id (400/404/409) or unparsed response → run discovery.
+    firstPostDiag = museResponseDetail(attempt.res);
   }
 
   // 2) If that failed (missing / stale action id or changed response), discover.
-  // v0.9.9: automatic/background reads scan at most 8 chunks within a 12s
-  // budget; manual refresh passes higher (still bounded) limits.
+  // v0.10.0: two-stage lazy settings-module discovery, batched & bounded.
   if (!quota && !sessionExpired && !lastError) {
     const discovery = await discoverMuseSubActionId(
       transport,
@@ -1023,17 +1325,24 @@ export async function readMuseQuotaAndIdentity(
           sessionExpired = true;
           lastError = "登录已失效，请重新登录";
         } else if (isMuseWaf403(attempt.res)) {
-          lastError = "Muse 返回 403（可能被风控拦截），请稍后再试";
+          lastError = `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(attempt.res)}）`;
         } else if (attempt.res.status === 0) {
           lastError = attempt.res.error ? `连不上 muse.ai：${attempt.res.error}` : "连不上 muse.ai";
+        } else if (isTransientMuseStatus(attempt.res.status)) {
+          lastError = `Muse 服务暂时不可用（${museResponseDetail(attempt.res)}），请稍后再试`;
+        } else if (attempt.res.status === 400 || attempt.res.status === 404 || attempt.res.status === 409) {
+          lastError = `Muse 额度接口已变更（${museResponseDetail(attempt.res)}），暂未读取到额度`;
         } else {
-          lastError = "Muse 返回的额度格式已变化，暂未读取到额度";
+          lastError = `Muse 返回的额度格式已变化（${museResponseDetail(attempt.res)}），暂未读取到额度`;
         }
       } else {
-        lastError = "Muse 返回的额度格式已变化，暂未读取到额度";
+        lastError = `Muse 返回的额度格式已变化（${firstPostDiag || describeMuseHttpResponse(attempt.res)}），暂未读取到额度`;
       }
     } else {
       lastError = discovery.error ?? "未找到 Muse 额度接口（Muse 可能已更新），暂未读取到额度";
+      if (firstPostDiag && !lastError.includes("HTTP")) {
+        lastError = `${lastError}（接口首次返回：${firstPostDiag}）`;
+      }
     }
   }
 

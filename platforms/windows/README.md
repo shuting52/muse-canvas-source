@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.9（原项目独立版）
+# Muse无限画布 Windows 版 v0.10.0（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.10.0（2026-12-22）**：同步安卓 v0.10.0：换新头像启动图标 / 首页 Logo / favicon / Windows 图标；修复 Muse 额度读取（两段式懒加载设置模块发现 `fetchSubscriptionAction`、完整 HTTP 诊断、临时失败重试、登录跳转判失效）；账号卡片按钮收紧成一行；版本号 0.10.0。
 
 - **v0.9.9（2026-12-22）**：同步安卓 v0.9.9 紧急修复：额度查询/登录探测改为全异步非阻塞（`fetchWithCookieAsync` 风格回调桥 + 超时兜底，后台自动发现限 8 个 chunk / 12 秒，手动刷新限 24 个 chunk / 30 秒并显示进度；自动刷新延迟 1.2 秒），修复首页 Logo 下方杂散蓝色小竖条（打字机光标未打字时不显示）；版本号 0.9.9。
 

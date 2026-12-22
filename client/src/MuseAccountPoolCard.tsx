@@ -490,14 +490,16 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                 {/* Middle row: live quota bar + reset time + top-up */}
                 <QuotaBlock acc={acc} refreshing={refreshing} />
 
-                {/* Bottom action row: horizontal compact pills */}
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                {/* Bottom action row: compact single-row pills (v0.10.0: tighter
+                    padding/gap + no ml-auto so all 4 buttons fit on one row on
+                    360–390px screens instead of `删除` dropping to row 2). */}
+                <div className="mt-2 flex flex-wrap items-center gap-1">
                   {acc.status === "standby" && (
                     <button
                       type="button"
                       aria-label={`切换到账号 ${acc.label}`}
                       onClick={() => doSwitch(acc.id)}
-                      className="min-h-8 rounded-full bg-cyan-300 px-3 text-[11px] font-bold text-black"
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-full bg-cyan-300 px-2.5 text-[11px] font-bold text-black"
                     >
                       切换
                     </button>
@@ -507,7 +509,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                       type="button"
                       aria-label={`恢复账号 ${acc.label} 可用`}
                       onClick={() => doReset(acc.id)}
-                      className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200"
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2 text-[11px] font-semibold text-cyan-200"
                     >
                       恢复可用
                     </button>
@@ -517,7 +519,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                     aria-label={`刷新账号 ${acc.label} 额度`}
                     disabled={refreshing}
                     onClick={() => void doRefresh(acc)}
-                    className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200 disabled:opacity-50"
+                    className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2 text-[11px] font-semibold text-cyan-200 disabled:opacity-50"
                   >
                     {refreshing ? "读取中…" : "刷新额度"}
                   </button>
@@ -529,7 +531,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                         setEditingId(acc.id);
                         setEditingLabel(acc.label);
                       }}
-                      className="min-h-8 rounded-full border border-white/10 px-2.5 text-[11px] text-white/55"
+                      className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-white/10 px-2 text-[11px] text-white/55"
                     >
                       改名
                     </button>
@@ -538,7 +540,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                     type="button"
                     aria-label={`删除账号 ${acc.label}`}
                     onClick={() => doDelete(acc.id)}
-                    className={`ml-auto min-h-8 rounded-full border px-2.5 text-[11px] font-semibold ${
+                    className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-2 text-[11px] font-semibold ${
                       confirmDeleteId === acc.id
                         ? "border-rose-300/50 bg-rose-400/20 text-rose-200"
                         : "border-white/10 text-white/55"

@@ -935,7 +935,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.9.9");
+  const [versionName, setVersionName] = useState("0.10.0");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1078,7 +1078,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.9.9");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.10.0");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3059,7 +3059,7 @@ export function HomePage({
   const renderMeView = () => (
     <>
       <section className="mt-5 flex items-center gap-3.5" aria-label="应用信息">
-        <BrandMark size={54} className="shrink-0 rounded-[16px] shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
+        <BrandMark size={54} className="shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[20px] font-bold tracking-tight text-white">Muse无限画布</h2>
           <p className="mt-0.5 text-xs text-white/45">
@@ -3987,7 +3987,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.9.9</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.10.0</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
