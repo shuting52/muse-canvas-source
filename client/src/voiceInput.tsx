@@ -344,10 +344,10 @@ export function VoiceInputButton({
             ? "voice-listening bg-rose-500 text-white"
             : phase === "transcribing"
               ? paper
-                ? "bg-orange-100 text-[#b44d08]"
+                ? "bg-[#dcebff] text-[#0f6ad6]"
                 : "bg-cyan-400/20 text-cyan-200"
               : paper
-                ? "text-[#8a7a63] hover:bg-black/[0.05] hover:text-[#2b2118]"
+                ? "text-[#2e5073] hover:bg-[#0f6ad6]/10 hover:text-[#0a2239]"
                 : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
         }`}
       >
@@ -356,7 +356,7 @@ export function VoiceInputButton({
             aria-hidden="true"
             className={`animate-spin rounded-full border-2 ${
               paper
-                ? "border-orange-200 border-t-[#e86a17]"
+                ? "border-[#a9d1ff] border-t-[#0f7af5]"
                 : "border-cyan-200/30 border-t-cyan-200"
             }`}
             style={{ width: 18, height: 18 }}
@@ -386,7 +386,7 @@ export function VoiceInputButton({
       )}
       {phase === "transcribing" && (
         <span
-          className={`text-xs font-medium ${paper ? "text-[#b44d08]" : "text-cyan-200"}`}
+          className={`text-xs font-medium ${paper ? "text-[#0f6ad6]" : "text-cyan-200"}`}
           role="status"
         >
           转写中…

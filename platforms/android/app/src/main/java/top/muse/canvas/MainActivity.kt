@@ -14,9 +14,12 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
@@ -58,7 +61,7 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    private val cBg = Color.parseColor("#0D1424")
+    private val cBg = Color.parseColor("#EBF7FF")
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -84,9 +87,30 @@ class MainActivity : Activity() {
         return ASSET_ENTRY
     }
 
+    // v0.9.1: light launch surface + dark system-bar icons so the light-blue
+    // Home Page has no dark flash and the clock/battery/navigation glyphs stay
+    // legible against #EBF7FF. API 30+ uses WindowInsetsController, API 26–29
+    // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
+    @Suppress("DEPRECATION")
+    private fun applyLightSystemBars() {
+        window.statusBarColor = cBg
+        window.navigationBarColor = cBg
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(lightBars, lightBars)
+        } else {
+            var flags = window.decorView.systemUiVisibility
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            window.decorView.systemUiVisibility = flags
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyLightSystemBars()
 
         // Optional override: `adb shell am start ... --es standalone_url https://...`
         intent?.getStringExtra("standalone_url")?.trim()?.let { urlOverride ->
@@ -99,6 +123,10 @@ class MainActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(cBg) }
 
         webView = WebView(this)
+        // v0.9.1: match the light HTML floor; no dark WebView surface flash
+        // before the first frame. Hardware acceleration stays on by default
+        // (manifest explicitly enables it); we never force LAYER_TYPE_SOFTWARE.
+        webView.setBackgroundColor(cBg)
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -153,9 +181,9 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:#0d1424;color:#f2f5fa;font-family:sans-serif;padding:24px;text-align:center}
-                        h1{font-size:20px;margin:0 0 10px}p{color:#9aa7bd;font-size:14px;line-height:1.8;margin:0}
-                        code{color:#c4b5fd}</style></head><body><div>
+                        background:linear-gradient(160deg,#ebf7ff 0%,#cfe9ff 45%,#b0daff 100%);color:#0a2239;font-family:sans-serif;padding:24px;text-align:center}
+                        h1{font-size:20px;margin:0 0 10px}p{color:#2e5073;font-size:14px;line-height:1.8;margin:0}
+                        code{color:#0f6ad6}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
                         <p>APK 里缺少 <code>assets/web/index.html</code>。<br>
                         请在源码仓库根目录运行 <code>bun run build:standalone:android</code> 后重新构建 APK。</p>

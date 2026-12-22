@@ -1,9 +1,13 @@
-v0.9.0 原生 OkHttp WebSocket 桥 · 修复 Noise WS 升级失败盲报错
+v0.9.1 浅蓝渐变首页 · 安卓流畅度优化 · 修复 Noise msg2 握手
 
-- 修复「Noise WS：WebSocket 升级失败（无法取得 HTTP 状态）」：安卓端直连模式的 Noise WebSocket 改由原生 OkHttp 4.12.0 桥（NativeWsBridge.kt）打开，不再使用 WebView 的 JS `new WebSocket(...)`
-- 原生桥现在会带上 `Origin: https://muse.ai`、去掉 `; wv` / `Version/4.0` 的干净 Chrome User-Agent，以及 hatch.metaaivm.com 网关所需的 muse.ai Cookie（绝不记录 Cookie 或令牌）；标准 TLS 证书校验保持开启
-- 升级失败时不再只给盲报错：直接显示真实的 `HTTP <状态码> <原因> (<响应片段>)`，响应片段最多 240 字并自动遮蔽 auth_token / notary_token / Bearer 等敏感值
-- 「测试直连通道」第 4 步与对话错误提示都会显示真实 HTTP 状态、原因短语与脱敏响应片段，并注明本次握手是「已附 notary_token」还是「未附 notary_token」
-- 重试更干净：首次带 notary_token 握手遇到 400/401/403/502 等失败时，先 `wake_vm` 唤醒 VM，再用不带 notary_token 的地址重试一次
-- 桌面端 / Windows Electron / 普通浏览器继续使用原生 `new WebSocket(...)` 回退，不受影响
-- 版本号 0.9.0（versionCode 23），继续使用同一永久发布签名证书（v1+v2+v3）
+- 首页背景从深色 #0d1424 换成通透的浅蓝天空渐变（#EBF7FF → #CFE9FF → #B0DAFF），标题改为深海军蓝、说明文字改为清晰石板蓝；卡片 / 输入框 / 状态胶囊 / 分类胶囊 / 菜单改为高对比半透明白玻璃 + 白色高光边
+- 底部 GlassTabBar 保持零模糊（backdrop-filter: none）浅色胶囊，深海军蓝图标 + 亮天蓝选中胶囊；选中分类与主按钮同步为 #33A8FF → #0F7AF5 渐变
+- 安卓启动窗口、WebView 与内置启动页背景统一为 #EBF7FF，状态栏 / 导航栏改为浅底深色图标（API 30+ WindowInsetsController，旧系统兼容 flags），应用启动不再黑闪
+- 修复 Muse 直连 Noise XX 握手 `aes/gcm: invalid ghash tag`：AES-256-GCM 握手加解密现在按 Noise 规范把当前握手哈希 h 作为 AAD 传入（msg2 / msg3 全部阶段），并通过 Python noiseprotocol 与真实 responder 双向互操作测试（含 msg2 载荷、msg3 与传输帧）
+- msg2 失败时错误信息附带安全诊断元数据（msg2Len / firstByte / hasKey / stage / hasNotary，不含任何密钥或令牌）
+- 「最近项目」卡片右上角新增 36px ··· 操作按钮与玻璃菜单：打开、重命名 / 编辑（浅蓝玻璃弹窗，立即保存到本机并同步画布标题）、删除（确认后立即从本机移除并刷新首页列表），所有菜单通过 portal 渲染不被卡片 overflow 裁剪
+- 性能：移除首页全部 backdrop-filter 叠层（滚动卡片、分类胶囊、状态胶囊、菜单、弹窗遮罩）；移动端 / 触屏画布玻璃控件同样自动退化为无模糊高不透明度材质，避免 WebView 低于 20fps 的模糊合成卡顿
+- 滚动折叠监听改用 passive 原生监听 + requestAnimationFrame 合帧，仅在折叠布尔值真正翻转时才 setState；卡片移除多层重阴影与 drop-shadow，缩略图补齐 lazy + async 解码，首屏下方区块启用 content-visibility: auto，底部栏使用独立合成层
+- 安卓 WebView 在 AndroidManifest 明确 android:hardwareAccelerated="true"，不使用软件层；首页卡片不预载隐藏 video，视频仅打开预览弹窗时才播放
+- Windows 安装包同步升级到 v0.9.1
+- 版本号 0.9.1（versionCode 24），继续使用同一永久发布签名证书（v1+v2+v3）

@@ -1,12 +1,16 @@
-// Home page = LibTV-style dark minimalist creation desk (2026-12-22).
+// Home page = airy light-blue creation desk (v0.9.1).
 //
-// Luminous deep-slate / aurora background (#0d1424 + cyan / indigo / violet
-// glows + dot grid), Liquid Glass cards & menus, compact top bar (brand +
-// Muse.ai connection pill + ··· GlassMenu), a prominent「+ 新建画布创作」hero card with a quick prompt input
-// that expands to the full composer, a horizontal rail of recent projects, a
-// 热门模型 horizontal strip, and「创作精选」category-filtered 2-column cover
-// cards (full-bleed cover + dark bottom gradient, crisp text never clipped)
+// Fresh sky-blue gradient background (#EBF7FF → #CFE9FF → #B0DAFF) with
+// crisp deep-navy typography and translucent white glass cards & menus,
+// compact top bar (brand + Muse.ai connection pill + ··· GlassMenu), a
+// prominent「+ 新建画布创作」hero card with a quick prompt input that expands
+// to the full composer, a horizontal rail of recent projects, a 热门模型
+// horizontal strip, and「创作精选」category-filtered 2-column cover cards
+// (full-bleed cover + dark bottom gradient, crisp text never clipped)
 // including @Allin1828's X Muse Video2 prompt card.
+// v0.9.1 also removes scroll-time backdrop blur layers, raster-thrashing
+// scroll handlers and multi-layer shadows from this page for 60fps WebView.
+// The infinite canvas workspace keeps its separate dark theme untouched.
 //
 // v0.8.8: Muse space slug/URL is configurable (auto-detected when the
 // configured slug answers 403/404), duplicate status text fixed.
@@ -825,11 +829,11 @@ function TypewriterSlogan() {
           <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
         </span>
         <span className="absolute left-0 top-0">
-          <span className="bg-gradient-to-r from-cyan-300 via-indigo-300 to-violet-300 bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-[#0F7AF5] via-[#2B6FE8] to-[#5B6CF0] bg-clip-text text-transparent">
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
-          <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-cyan-300 align-[-0.14em]" />
+          <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#0F7AF5] align-[-0.14em]" />
         </span>
       </span>
     </p>
@@ -851,7 +855,10 @@ export function HomePage({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
+  // v0.9.1: a single passive scroll listener coalesced with rAF and only
+  // calling setState when the minimized boolean actually flips.
   const [tabbarMinimized, setTabbarMinimized] = useState(false);
+  const tabbarMinimizedRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const [canvases, setCanvases] = useState<CanvasSummary[] | null>(readHomeCache);
   const [loadError, setLoadError] = useState("");
@@ -864,6 +871,7 @@ export function HomePage({
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameModalCanvas, setRenameModalCanvas] = useState<CanvasSummary | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameError, setRenameError] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
@@ -871,6 +879,7 @@ export function HomePage({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameModalInputRef = useRef<HTMLInputElement | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [worksTab, setWorksTab] = useState<"recommended" | "mine">("mine");
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -907,12 +916,20 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.9.0");
+  const [versionName, setVersionName] = useState("0.9.1");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
+
+  const applyTabbarMinimized = useCallback((next: boolean) => {
+    if (tabbarMinimizedRef.current === next) return;
+    tabbarMinimizedRef.current = next;
+    setTabbarMinimized(next);
+  }, []);
 
   // The tab-bar dock collapses/reveals from the scroll container: hide while
   // scrolling down, spring back on scroll-up / near the top / any tap.
-  const onHomeScroll = useCallback(() => {
+  // Native passive listener + requestAnimationFrame avoids React scroll-event
+  // overhead and never calls setState while isMinimized is unchanged.
+  const handleHomeScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     const top = el.scrollTop;
@@ -920,12 +937,30 @@ export function HomePage({
     const delta = top - last;
     lastScrollTopRef.current = top;
     if (top <= 12) {
-      setTabbarMinimized(false);
+      applyTabbarMinimized(false);
       return;
     }
-    if (delta > 6 && top > 56) setTabbarMinimized(true);
-    else if (delta < -4) setTabbarMinimized(false);
-  }, []);
+    if (delta > 6 && top > 56) applyTabbarMinimized(true);
+    else if (delta < -4) applyTabbarMinimized(false);
+  }, [applyTabbarMinimized]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        handleHomeScroll();
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [handleHomeScroll]);
 
   const bumpView = useCallback((key: string) => {
     setViews((current) => {
@@ -1024,7 +1059,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.9.0");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.9.1");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1095,10 +1130,20 @@ export function HomePage({
     }
   }, [renamingId]);
 
+  useEffect(() => {
+    if (!renameModalCanvas) return;
+    const timer = window.setTimeout(() => {
+      renameModalInputRef.current?.focus();
+      renameModalInputRef.current?.select();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [renameModalCanvas]);
+
   const switchTab = useCallback((next: HomeTab) => {
     setTab(next);
     setQuery("");
     setMenuOpen(false);
+    tabbarMinimizedRef.current = false;
     setTabbarMinimized(false);
     lastScrollTopRef.current = 0;
     window.setTimeout(() => scrollRef.current?.scrollTo({ top: 0 }), 0);
@@ -1153,13 +1198,15 @@ export function HomePage({
       setRenameError("");
       try {
         const res = await api.renameCanvas({ canvasId: canvas.id, title });
-        setCanvases((list) =>
-          list
+        setCanvases((list) => {
+          const next = list
             ? list
                 .map((item) => (item.id === canvas.id ? res.canvas : item))
                 .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-            : list,
-        );
+            : list;
+          if (next) writeHomeCache(next);
+          return next;
+        });
         setRenamingId(null);
       } catch (e) {
         setRenameError(
@@ -1172,15 +1219,58 @@ export function HomePage({
     [renameValue],
   );
 
+  const openRenameModal = useCallback((canvas: CanvasSummary) => {
+    setRenameModalCanvas(canvas);
+    setRenameValue(canvas.title);
+    setRenameError("");
+  }, []);
+
+  const saveRenameModal = useCallback(async () => {
+    if (!renameModalCanvas || renameBusy) return;
+    const title = renameValue.trim();
+    if (!title) {
+      setRenameError("画布名不能为空，写一个名字再保存。");
+      renameModalInputRef.current?.focus();
+      return;
+    }
+    if (title === renameModalCanvas.title) {
+      setRenameModalCanvas(null);
+      return;
+    }
+    setRenameBusy(true);
+    setRenameError("");
+    try {
+      const res = await api.renameCanvas({ canvasId: renameModalCanvas.id, title });
+      setCanvases((list) => {
+        const next = list
+          ? list
+              .map((item) => (item.id === renameModalCanvas.id ? res.canvas : item))
+              .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          : list;
+        if (next) writeHomeCache(next);
+        return next;
+      });
+      setRenameModalCanvas(null);
+    } catch (e) {
+      setRenameError(
+        e instanceof Error ? `改名失败：${e.message}` : "改名失败，再试一次。",
+      );
+    } finally {
+      setRenameBusy(false);
+    }
+  }, [renameBusy, renameModalCanvas, renameValue]);
+
   const confirmDelete = useCallback(async () => {
     if (!deleting || deleteBusy) return;
     setDeleteBusy(true);
     setDeleteError("");
     try {
       await api.deleteCanvas({ canvasId: deleting.id });
-      setCanvases((list) =>
-        list ? list.filter((item) => item.id !== deleting.id) : list,
-      );
+      setCanvases((list) => {
+        const next = list ? list.filter((item) => item.id !== deleting.id) : list;
+        if (next) writeHomeCache(next);
+        return next;
+      });
       setDeleting(null);
       setDetail(null);
     } catch (e) {
@@ -1713,7 +1803,7 @@ export function HomePage({
             setXNeedsUnmute(false);
             setXPrompt(xp);
           }}
-          className="lg-card group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98]"
+          className="lg-card home-media group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98]"
           style={{ aspectRatio: "3 / 4" }}
         >
           <img
@@ -1733,7 +1823,7 @@ export function HomePage({
             </span>
           )}
           <span className="absolute inset-x-0 bottom-0 flex flex-col p-3.5 pb-4">
-            <span className="whitespace-normal break-words text-[15px] font-bold leading-snug text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
+            <span className="whitespace-normal break-words text-[15px] font-bold leading-snug text-white">
               {xp.title}
             </span>
           </span>
@@ -1749,7 +1839,7 @@ export function HomePage({
         aria-label={selected ? `技能已装入输入框：${item.name}` : `用这个技能：${item.name}`}
         aria-pressed={selected}
         onClick={() => pickSkill(item)}
-        className={`lg-card group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98] ${
+        className={`lg-card home-media group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98] ${
           selected ? "glass-active ring-2 ring-cyan-300/50" : ""
         }`}
         style={{ aspectRatio: "3 / 4" }}
@@ -1765,7 +1855,7 @@ export function HomePage({
           className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
         />
         <span className="absolute inset-x-0 bottom-0 h-[72%] bg-gradient-to-t from-black via-black/62 to-transparent" />
-        <span className="absolute left-2.5 top-2.5 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-semibold leading-none text-white/85 backdrop-blur-sm">
+        <span className="absolute left-2.5 top-2.5 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-semibold leading-none text-white/85">
           {item.category}
         </span>
         {selected && (
@@ -1811,14 +1901,14 @@ export function HomePage({
   const renderMineCard = (canvas: CanvasSummary) => (
     <article
       key={canvas.id}
-      className="overflow-hidden rounded-[22px] border border-white/[0.08] bg-white/[0.045] shadow-[0_14px_36px_rgba(0,0,0,0.35)]"
+      className="overflow-hidden rounded-[22px] border border-white/[0.08] bg-white/[0.045] shadow-[0_6px_20px_rgba(15,76,129,0.10)]"
       aria-label={`我的作品：${canvas.title}`}
     >
       <button
         type="button"
         aria-label={`打开画布：${canvas.title}，${canvas.nodeCount} 个节点`}
         onClick={() => openMine(canvas)}
-        className="group relative block aspect-[4/3] w-full text-left"
+        className="home-media group relative block aspect-[4/3] w-full text-left"
       >
         <span className="relative block h-full w-full overflow-hidden bg-[#12141a]">
           {canvas.thumbnailUrl ? (
@@ -1912,7 +2002,7 @@ export function HomePage({
               type="button"
               aria-label={`进入画布：${canvas.title}`}
               onClick={() => openMine(canvas)}
-              className="min-h-10 flex-1 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-3 text-[13px] font-bold text-[#04121d] transition active:scale-[0.98]"
+              className="min-h-10 flex-1 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-3 text-[13px] font-bold text-white transition active:scale-[0.98]"
             >
               打开画布
             </button>
@@ -1965,7 +2055,7 @@ export function HomePage({
   const renderExampleCard = (example: PlazaExample) => (
     <article
       key={example.id}
-      className="overflow-hidden rounded-[22px] border border-white/[0.08] bg-white/[0.045] shadow-[0_14px_36px_rgba(0,0,0,0.35)]"
+      className="overflow-hidden rounded-[22px] border border-white/[0.08] bg-white/[0.045] shadow-[0_6px_20px_rgba(15,76,129,0.10)]"
       aria-label={`推荐案例：${example.title}`}
     >
       <button
@@ -1976,7 +2066,7 @@ export function HomePage({
           setApplyError("");
           setDetail({ kind: "example", example });
         }}
-        className="group relative block aspect-[3/4] w-full text-left"
+        className="home-media group relative block aspect-[3/4] w-full text-left"
       >
         <span className="relative block h-full w-full overflow-hidden bg-[#12141a]">
           <img
@@ -1990,7 +2080,7 @@ export function HomePage({
             className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
           />
           <span className="absolute inset-x-0 bottom-0 h-[72%] bg-gradient-to-t from-black via-black/60 to-transparent" />
-          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-medium leading-none text-amber-200 backdrop-blur-sm">
+          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/55 px-2.5 py-1 text-[10px] font-medium leading-none text-amber-200">
             {example.category}
           </span>
           <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 p-3">
@@ -2014,7 +2104,7 @@ export function HomePage({
           aria-label={`做同款新建画布：${example.title}`}
           disabled={applyingId !== null}
           onClick={() => void applyExample(example)}
-          className="min-h-10 flex-1 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-3 text-[13px] font-bold text-[#04121d] transition active:scale-[0.98] disabled:opacity-60"
+          className="min-h-10 flex-1 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-3 text-[13px] font-bold text-white transition active:scale-[0.98] disabled:opacity-60"
         >
           {applyingId === example.id ? "正在建同款…" : "做同款"}
         </button>
@@ -2049,7 +2139,7 @@ export function HomePage({
           onClick={() => void createBlank()}
           className="group flex w-full flex-col items-center justify-center gap-2.5 rounded-[24px] bg-gradient-to-b from-white/[0.07] to-white/[0.02] px-4 py-6 ring-1 ring-white/[0.07] transition active:scale-[0.99] disabled:opacity-60 sm:py-8"
         >
-          <span className="grid h-14 w-14 place-items-center rounded-[18px] bg-white text-black shadow-[0_12px_34px_rgba(255,255,255,0.22)] transition group-active:scale-95">
+          <span className="grid h-14 w-14 place-items-center rounded-[18px] bg-white text-black shadow-[0_6px_18px_rgba(15,76,129,0.16)] transition group-active:scale-95">
             <IconPlus size={30} />
           </span>
           <span className="text-[17px] font-bold tracking-tight text-white">
@@ -2269,6 +2359,7 @@ export function HomePage({
                             src={item.cover}
                             alt=""
                             loading="lazy"
+                            decoding="async"
                             className="h-9 w-12 shrink-0 rounded-lg object-cover"
                           />
                           <span className="min-w-0 flex-1">
@@ -2358,14 +2449,14 @@ export function HomePage({
                   onChange={setPrompt}
                   showToast={(msg) => setComposerError(msg)}
                   label="语音输入想法"
-                  tone="glass"
+                  tone="paper"
                 />
                 <button
                   type="button"
                   aria-label={sending ? "正在发送并建画布" : "发送，全自动建画布生成"}
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-4 text-[13px] font-bold text-[#04121d] shadow-[0_8px_24px_rgba(34,211,238,0.35)] transition active:scale-[0.97] disabled:opacity-60"
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-4 text-[13px] font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.24)] transition active:scale-[0.97] disabled:opacity-60"
                 >
                   {sending ? "正在建画布…" : "发送"}
                   {!sending && <IconArrowUp size={15} />}
@@ -2399,7 +2490,7 @@ export function HomePage({
       </section>
 
       {/* Recent projects rail */}
-      <section className="mt-5" aria-label="最近项目">
+      <section className="home-defer mt-5" aria-label="最近项目">
         <div className="flex items-end justify-between gap-2">
           <h2 className="text-[17px] font-bold tracking-tight text-white">最近项目</h2>
           {(canvases?.length ?? 0) > 0 && (
@@ -2431,41 +2522,92 @@ export function HomePage({
             </button>
           )}
           {sortedCanvases.slice(0, 10).map((c) => (
-            <button
+            <div
               key={c.id}
-              type="button"
-              aria-label={`打开最近项目：${c.title}`}
-              onClick={() => openMine(c)}
-              className="lg-card relative h-[96px] w-[136px] shrink-0 overflow-hidden rounded-[20px] text-left transition active:scale-[0.97]"
+              className="relative h-[96px] w-[136px] shrink-0"
             >
-              {c.thumbnailUrl ? (
-                <img
-                  src={c.thumbnailUrl}
-                  alt=""
-                  loading="lazy"
-                  className="absolute inset-0 h-full w-full object-cover opacity-70"
-                />
-              ) : (
-                <span
-                  className="absolute inset-0 flex items-center justify-center text-white/25"
-                  style={{
-                    backgroundImage:
-                      "radial-gradient(circle, rgba(148,197,255,0.14) 1px, transparent 1.2px)",
-                    backgroundSize: "18px 18px",
-                  }}
+              <button
+                type="button"
+                aria-label={`打开最近项目：${c.title}`}
+                onClick={() => openMine(c)}
+                className="lg-card home-media relative block h-full w-full overflow-hidden rounded-[20px] p-0 text-left transition active:scale-[0.97]"
+              >
+                {c.thumbnailUrl ? (
+                  <img
+                    src={c.thumbnailUrl}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    className="absolute inset-0 h-full w-full object-cover opacity-70"
+                  />
+                ) : (
+                  <span
+                    className="absolute inset-0 flex items-center justify-center text-white/25"
+                    style={{
+                      backgroundImage:
+                        "radial-gradient(circle, rgba(148,197,255,0.14) 1px, transparent 1.2px)",
+                      backgroundSize: "18px 18px",
+                    }}
+                  >
+                    <IconCanvasTab size={24} />
+                  </span>
+                )}
+                <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2.5 pt-6">
+                  <span className="block truncate text-[13px] font-semibold leading-tight text-white">
+                    {c.title}
+                  </span>
+                  <span className="mt-0.5 block text-[10px] text-white/50">
+                    {c.nodeCount} 节点
+                  </span>
+                </span>
+              </button>
+              <GlassMenu>
+                <GlassMenuTrigger
+                  aria-label={`最近项目操作：${c.title}`}
+                  onClick={(e) => e.stopPropagation()}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="glass absolute right-1.5 top-1.5 z-10 grid h-9 min-h-9 w-9 min-w-9 place-items-center rounded-full p-0 text-[#0a2239] transition active:scale-95"
                 >
-                  <IconCanvasTab size={24} />
-                </span>
-              )}
-              <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent p-2.5 pt-6">
-                <span className="block truncate text-[13px] font-semibold leading-tight text-white">
-                  {c.title}
-                </span>
-                <span className="mt-0.5 block text-[10px] text-white/50">
-                  {c.nodeCount} 节点
-                </span>
-              </span>
-            </button>
+                  <IconMore size={15} />
+                </GlassMenuTrigger>
+                <GlassMenuPopup
+                  aria-label={`最近项目菜单：${c.title}`}
+                  appearance="light"
+                  side="bottom"
+                  align="end"
+                  width={190}
+                  radius={22}
+                  maxHeight={220}
+                >
+                  <GlassMenuHeading>最近项目</GlassMenuHeading>
+                  <GlassMenuItem
+                    icon={<IconCanvasTab size={15} />}
+                    subtitle="进入画布"
+                    onSelect={() => openMine(c)}
+                  >
+                    打开
+                  </GlassMenuItem>
+                  <GlassMenuItem
+                    icon={<IconPencil size={15} />}
+                    subtitle="修改项目名称"
+                    onSelect={() => openRenameModal(c)}
+                  >
+                    重命名 / 编辑
+                  </GlassMenuItem>
+                  <GlassMenuItem
+                    destructive
+                    icon={<IconTrash size={15} />}
+                    subtitle="从本机移除"
+                    onSelect={() => {
+                      setDeleteError("");
+                      setDeleting(c);
+                    }}
+                  >
+                    删除
+                  </GlassMenuItem>
+                </GlassMenuPopup>
+              </GlassMenu>
+            </div>
           ))}
         </div>
         {loadError && (
@@ -2483,7 +2625,7 @@ export function HomePage({
       </section>
 
       {/* 热门模型 */}
-      <section className="mt-6" aria-label="热门模型">
+      <section className="home-defer mt-6" aria-label="热门模型">
         <div className="flex items-end justify-between gap-2">
           <h2 className="text-[17px] font-bold tracking-tight text-white">热门模型</h2>
           <span className="text-[11px] text-white/35">点一下设为画布默认模型</span>
@@ -2520,7 +2662,7 @@ export function HomePage({
                   active ? "glass-active" : ""
                 }`}
               >
-                <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-cyan-400/90 px-2 py-0.5 text-[9px] font-bold leading-none text-[#04121d]">
+                <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-cyan-400/90 px-2 py-0.5 text-[9px] font-bold leading-none text-white">
                   {m.badge}
                 </span>
                 <span
@@ -2554,7 +2696,7 @@ export function HomePage({
       )}
 
       {/* 创作精选 */}
-      <section className="mt-6" aria-label="创作精选">
+      <section className="home-defer mt-6" aria-label="创作精选">
         <div className="flex items-end justify-between gap-2">
           <div>
             <h2 className="text-[17px] font-bold tracking-tight text-white">创作精选</h2>
@@ -2717,7 +2859,7 @@ export function HomePage({
             type="button"
             aria-label="重新加载画布列表"
             onClick={() => void load()}
-            className="mt-4 min-h-11 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-6 py-2.5 text-sm font-bold text-[#04121d]"
+            className="mt-4 min-h-11 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-6 py-2.5 text-sm font-bold text-white"
           >
             重新加载
           </button>
@@ -2753,7 +2895,7 @@ export function HomePage({
                 aria-label="新建第一张空白画布"
                 disabled={creating}
                 onClick={() => void createBlank()}
-                className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-6 py-2.5 text-sm font-bold text-[#04121d] disabled:opacity-60"
+                className="mt-5 inline-flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-6 py-2.5 text-sm font-bold text-white disabled:opacity-60"
               >
                 <IconPlus size={16} />
                 {creating ? "正在新建…" : "新建画布"}
@@ -2842,7 +2984,7 @@ export function HomePage({
   const renderMeView = () => (
     <>
       <section className="mt-5 flex items-center gap-3.5" aria-label="应用信息">
-        <BrandMark size={54} className="shrink-0 rounded-[16px] shadow-[0_10px_30px_rgba(34,211,238,0.25)]" />
+        <BrandMark size={54} className="shrink-0 rounded-[16px] shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[20px] font-bold tracking-tight text-white">Muse无限画布</h2>
           <p className="mt-0.5 text-xs text-white/45">
@@ -2894,7 +3036,7 @@ export function HomePage({
                 aria-label="重新检测 Muse.ai 登录态"
                 disabled={museRefreshing}
                 onClick={refreshMuse}
-                className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-[#04121d] disabled:opacity-60"
+                className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-white disabled:opacity-60"
               >
                 {museRefreshing ? "检测中…" : "重新检测"}
               </button>
@@ -2916,7 +3058,7 @@ export function HomePage({
               aria-label="登录 Muse.ai"
               disabled={museBusy}
               onClick={startMuseLogin}
-              className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-cyan-300 to-violet-300 px-5 text-sm font-bold text-[#04121d] shadow-[0_10px_30px_rgba(34,211,238,0.3)] disabled:opacity-60"
+              className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.22)] disabled:opacity-60"
             >
               <MuseCloudIcon size={16} />
               {museBusy ? "正在打开 Muse.ai 登录…" : "登录 Muse.ai"}
@@ -3043,40 +3185,25 @@ export function HomePage({
       </section>
 
       <p className="mt-5 pb-2 text-center text-[11px] leading-relaxed text-white/25">
-        Muse无限画布 v{versionName} · 深色首页 / Liquid Glass · 数据只保存在本机（或你的 Muse 空间）
+        Muse无限画布 v{versionName} · 浅蓝渐变首页 / 轻量玻璃 · 数据只保存在本机（或你的 Muse 空间）
       </p>
     </>
   );
 
   return (
     <div
-      className="relative h-dvh overflow-hidden text-[#eef1f7]"
+      className="home-light relative h-dvh overflow-hidden text-[#0a2239]"
       data-device-tier={tier}
-      style={{
-        // Luminous deep-slate / aurora backdrop so Liquid Glass pills, rims
-        // and translucent cards sit over a soft glow + dot grid.
-        backgroundColor: "#0d1424",
-        backgroundImage:
-          "radial-gradient(62% 46% at 10% -6%, rgba(8,145,178,0.25) 0%, transparent 64%), radial-gradient(56% 44% at 94% 4%, rgba(79,70,229,0.25) 0%, transparent 66%), radial-gradient(70% 52% at 80% 104%, rgba(147,51,234,0.20) 0%, transparent 64%), radial-gradient(48% 40% at 4% 88%, rgba(8,145,178,0.16) 0%, transparent 62%), linear-gradient(180deg, #0f1830 0%, #0d1424 52%, #0c1222 100%)",
-      }}
     >
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 opacity-80"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle, rgba(148,197,255,0.16) 1px, transparent 1.3px)",
-          backgroundSize: "26px 26px",
-        }}
+        className="home-ambient-grid pointer-events-none absolute inset-0"
       />
 
       <div
         ref={scrollRef}
-        onScroll={onHomeScroll}
-        onClick={() => {
-          if (tabbarMinimized) setTabbarMinimized(false);
-        }}
-        className="relative h-dvh overflow-y-auto overflow-x-hidden"
+        onClick={() => applyTabbarMinimized(false)}
+        className="home-scroll relative h-dvh overflow-y-auto overflow-x-hidden"
       >
         <div className="mx-auto w-full max-w-[1080px] px-4 pb-36 pt-safe-offset-4 sm:px-6">
           {/* Top bar: brand + Muse.ai status pill + ··· menu */}
@@ -3136,6 +3263,7 @@ export function HomePage({
               </GlassMenuTrigger>
               <GlassMenuPopup
                 aria-label="更多设置"
+                appearance="light"
                 side="bottom"
                 align="end"
                 width={272}
@@ -3234,7 +3362,7 @@ export function HomePage({
       {/* ---- X 精选提示词 preview modal ---- */}
       {xPrompt && (
         <div
-          className="fixed inset-0 z-50 grid place-items-end bg-black/70 p-0 backdrop-blur-sm sm:place-items-center sm:p-4"
+          className="fixed inset-0 z-50 grid place-items-end bg-black/70 p-0 sm:place-items-center sm:p-4"
           onClick={() => setXPrompt(null)}
         >
           <div
@@ -3245,7 +3373,7 @@ export function HomePage({
             aria-label={`X 精选提示词：${xPrompt.title}`}
           >
             <div
-              className={`relative w-full shrink-0 overflow-hidden bg-black ${
+              className={`home-media relative w-full shrink-0 overflow-hidden bg-black ${
                 xPrompt.video ? "aspect-[3/4] max-h-[46dvh]" : "aspect-[16/10]"
               }`}
             >
@@ -3268,6 +3396,7 @@ export function HomePage({
                 <img
                   src={xPrompt.cover}
                   alt={xPrompt.coverAlt}
+                  decoding="async"
                   className="h-full w-full object-cover"
                 />
               )}
@@ -3286,7 +3415,7 @@ export function HomePage({
                       /* native controls remain available for a manual tap */
                     });
                   }}
-                  className="absolute left-3 top-3 z-10 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-3.5 text-xs font-bold text-[#04121d] shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition active:scale-[0.97]"
+                  className="absolute left-3 top-3 z-10 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-3.5 text-xs font-bold text-white shadow-[0_4px_12px_rgba(0,0,0,0.28)] transition active:scale-[0.97]"
                 >
                   <IconVolume size={15} /> 点击开启声音
                 </button>
@@ -3295,7 +3424,7 @@ export function HomePage({
                 type="button"
                 aria-label="关闭提示词预览"
                 onClick={() => setXPrompt(null)}
-                className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75"
+                className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white transition hover:bg-black/75"
               >
                 <IconX size={16} />
               </button>
@@ -3333,7 +3462,7 @@ export function HomePage({
                 type="button"
                 aria-label="把提示词装入输入框"
                 onClick={() => loadXPrompt(xPrompt)}
-                className="min-h-11 flex-1 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-4 text-sm font-bold text-[#04121d] transition active:scale-[0.98]"
+                className="min-h-11 flex-1 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-4 text-sm font-bold text-white transition active:scale-[0.98]"
               >
                 装入输入框
               </button>
@@ -3355,7 +3484,7 @@ export function HomePage({
       {/* ---- detail modal (制作过程) ---- */}
       {detail && (
         <div
-          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-3 backdrop-blur-sm sm:p-4"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-3 sm:p-4"
           onClick={() => {
             if (!applyingId) setDetail(null);
           }}
@@ -3373,11 +3502,13 @@ export function HomePage({
           >
             {detail.kind === "mine" && detailCanvas ? (
               <>
-                <div className="relative aspect-[16/8] w-full overflow-hidden bg-[#0a101d]">
+                <div className="home-media relative aspect-[16/8] w-full overflow-hidden bg-[#0a101d]">
                   {detailCanvas.thumbnailUrl ? (
                     <img
                       src={detailCanvas.thumbnailUrl}
                       alt={`${detailCanvas.title} 封面`}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                     />
                   ) : (
@@ -3392,7 +3523,7 @@ export function HomePage({
                     type="button"
                     aria-label="关闭制作过程"
                     onClick={() => setDetail(null)}
-                    className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75"
+                    className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white transition hover:bg-black/75"
                   >
                     <IconX size={16} />
                   </button>
@@ -3478,10 +3609,12 @@ export function HomePage({
               </>
             ) : detail.kind === "example" ? (
               <>
-                <div className="relative aspect-[16/8] w-full overflow-hidden bg-[#14161c]">
+                <div className="home-media relative aspect-[16/8] w-full overflow-hidden bg-[#14161c]">
                   <img
                     src={detail.example.cover}
                     alt={detail.example.coverAlt}
+                    loading="lazy"
+                    decoding="async"
                     onError={(e) => {
                       e.currentTarget.style.visibility = "hidden";
                     }}
@@ -3491,7 +3624,7 @@ export function HomePage({
                     type="button"
                     aria-label="关闭制作过程"
                     onClick={() => setDetail(null)}
-                    className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white backdrop-blur-sm transition hover:bg-black/75"
+                    className="absolute right-3 top-3 grid h-9 w-9 place-items-center rounded-full bg-black/55 text-white transition hover:bg-black/75"
                   >
                     <IconX size={16} />
                   </button>
@@ -3581,10 +3714,72 @@ export function HomePage({
         </div>
       )}
 
+      {/* ---- rename / edit project title modal (recent projects) ---- */}
+      {renameModalCanvas && (
+        <div
+          className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4"
+          onClick={() => {
+            if (!renameBusy) setRenameModalCanvas(null);
+          }}
+        >
+          <div
+            className="glass-strong sheet-up w-full max-w-sm space-y-3 rounded-[28px] p-5"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`重命名项目：${renameModalCanvas.title}`}
+          >
+            <h2 className="text-base font-semibold">重命名 / 编辑项目</h2>
+            <p className="text-xs leading-relaxed text-[var(--dim)]">
+              修改后立即保存到本机；画布里的标题也会同步更新。
+            </p>
+            <input
+              ref={renameModalInputRef}
+              aria-label={`项目新名称：${renameModalCanvas.title}`}
+              value={renameValue}
+              {...FIELDS.renameCanvas.title}
+              disabled={renameBusy}
+              maxLength={120}
+              onChange={(e) => setRenameValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void saveRenameModal();
+                if (e.key === "Escape" && !renameBusy) setRenameModalCanvas(null);
+              }}
+              className="min-h-11 w-full rounded-2xl border border-cyan-300/50 bg-white/85 px-4 text-sm text-[#0a2239] outline-none focus:border-cyan-300"
+            />
+            {renameError && (
+              <p role="alert" className="rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
+                {renameError}
+              </p>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                aria-label="取消重命名"
+                disabled={renameBusy}
+                onClick={() => setRenameModalCanvas(null)}
+                className="min-h-11 flex-1 rounded-full border border-white/10 px-4 py-2.5 text-sm transition hover:bg-white/5 disabled:opacity-60"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                aria-label="保存项目名称"
+                disabled={renameBusy}
+                onClick={() => void saveRenameModal()}
+                className="min-h-11 flex-1 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-4 py-2.5 text-sm font-semibold text-white transition active:scale-[0.98] disabled:opacity-60"
+              >
+                {renameBusy ? "正在保存…" : "保存"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ---- delete confirm ---- */}
       {deleting && (
         <div
-          className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4"
           onClick={() => {
             if (!deleteBusy) setDeleting(null);
           }}
@@ -3633,7 +3828,7 @@ export function HomePage({
       {/* ---- 三端下载 modal ---- */}
       {downloadsOpen && (
         <div
-          className="fixed inset-0 z-50 grid place-items-end bg-black/60 p-3 backdrop-blur-sm sm:place-items-center"
+          className="fixed inset-0 z-50 grid place-items-end bg-black/60 p-3 sm:place-items-center"
           role="dialog"
           aria-modal="true"
           aria-label="三端下载"
@@ -3664,7 +3859,7 @@ export function HomePage({
                 aria-label="下载安卓安装包（GitHub Releases 最新版）"
                 className="flex min-h-14 items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] px-4 py-3 transition hover:bg-white/[0.08] active:scale-[0.99]"
               >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-cyan-300 to-sky-400 text-black">
+                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#33A8FF] to-[#0F7AF5] text-black">
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
@@ -3693,7 +3888,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.9.0</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.9.1</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

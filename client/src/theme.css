@@ -45,20 +45,11 @@ html,
 body {
   height: 100%;
   margin: 0;
-  /* Luminous deep-slate / aurora ambient backdrop (v0.8.2). Liquid Glass
-     needs light to refract: the layered cyan / indigo / violet glows make
-     the backdrop-filter blur, translucent fills and specular rims actually
-     read as glass instead of disappearing into flat black. */
-  background-color: #0d1424;
-  background-image:
-    radial-gradient(circle, rgba(148, 197, 255, 0.16) 1px, transparent 1.3px),
-    radial-gradient(62% 46% at 10% -6%, rgba(8, 145, 178, 0.25) 0%, transparent 64%),
-    radial-gradient(56% 44% at 94% 4%, rgba(79, 70, 229, 0.25) 0%, transparent 66%),
-    radial-gradient(70% 52% at 80% 104%, rgba(147, 51, 234, 0.2) 0%, transparent 64%),
-    radial-gradient(48% 40% at 4% 88%, rgba(8, 145, 178, 0.16) 0%, transparent 62%),
-    linear-gradient(180deg, #0f1830 0%, #0d1424 52%, #0c1222 100%);
-  background-size: 26px 26px, 100% 100%, 100% 100%, 100% 100%, 100% 100%, 100% 100%;
-  background-attachment: fixed;
+  /* v0.9.1: the app opens on the light Home Page, so the document floor is
+     the same airy #EBF7FF to avoid any dark launch/overscroll flash. The
+     canvas workspace paints its own dark --bg surface on top of this. */
+  background-color: #ebf7ff;
+  background-image: linear-gradient(160deg, #ebf7ff 0%, #cfe9ff 45%, #b0daff 100%);
   color: var(--text);
   font-family:
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC",
@@ -820,4 +811,517 @@ button {
   .glass-circle {
     transition: none;
   }
+}
+
+/* ======================================================================
+   v0.9.1 — Android WebView performance mode + light-blue Home Page
+   ====================================================================== */
+
+/* Mobile/touch performance pass: Android WebView composites backdrop blur
+   in software-ish tiles and drops below 20fps when cards, chips, pill bars
+   and menus stack blur layers while scrolling. Replace blur with more
+   opaque translucent fills and one lightweight shadow; keep desktop blur.
+   `[class*="backdrop-blur"]` also disables Tailwind blur utilities in the
+   canvas overrides on small/touch devices. */
+@media (hover: none), (pointer: coarse), (max-width: 900px) {
+  .glass,
+  .glass-strong,
+  .glass-circle,
+  .lg-card,
+  .lg-menu-popup,
+  .lg-glass,
+  .lg-chip-scroll .lg-glass,
+  .lg-tabbar,
+  .lg-tabbar .lg-pill,
+  [class*="backdrop-blur"] {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+  }
+  .glass {
+    background:
+      linear-gradient(135deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.06) 42%, rgba(125, 211, 252, 0.1)) padding-box,
+      linear-gradient(160deg, rgba(18, 26, 46, 0.88), rgba(12, 18, 32, 0.92)) padding-box,
+      linear-gradient(140deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0.12) 32%, rgba(255, 255, 255, 0.06) 68%, rgba(125, 211, 252, 0.42) 100%) border-box;
+    box-shadow: 0 8px 22px rgba(2, 8, 20, 0.36);
+  }
+  .glass-strong {
+    background:
+      linear-gradient(150deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05) 45%, rgba(34, 211, 238, 0.08)) padding-box,
+      linear-gradient(160deg, rgba(14, 22, 40, 0.94), rgba(10, 16, 30, 0.96)) padding-box,
+      linear-gradient(140deg, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0.1) 34%, rgba(255, 255, 255, 0.06) 66%, rgba(125, 211, 252, 0.36) 100%) border-box;
+    box-shadow: 0 10px 28px rgba(2, 8, 20, 0.44);
+  }
+  .glass-circle {
+    background:
+      radial-gradient(120% 120% at 30% 20%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0.06) 55%) padding-box,
+      linear-gradient(165deg, rgba(20, 28, 44, 0.88), rgba(12, 18, 30, 0.9)) padding-box,
+      linear-gradient(140deg, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0.12) 34%, rgba(255, 255, 255, 0.06) 66%, rgba(125, 211, 252, 0.4) 100%) border-box;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36);
+  }
+  .lg-card {
+    background:
+      linear-gradient(150deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.04) 45%, rgba(125, 211, 252, 0.08)) padding-box,
+      linear-gradient(160deg, rgba(20, 28, 48, 0.88), rgba(12, 18, 32, 0.92)) padding-box,
+      linear-gradient(140deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.1) 34%, rgba(255, 255, 255, 0.05) 68%, rgba(125, 211, 252, 0.34) 100%) border-box;
+    box-shadow: 0 6px 18px rgba(2, 8, 20, 0.34);
+  }
+  .lg-menu-popup {
+    background:
+      linear-gradient(140deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.07) 38%, rgba(125, 211, 252, 0.12) 100%) padding-box,
+      linear-gradient(160deg, rgba(22, 34, 58, 0.95), rgba(12, 18, 34, 0.97)) padding-box,
+      linear-gradient(135deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.16) 30%, rgba(255, 255, 255, 0.07) 62%, rgba(125, 211, 252, 0.56) 100%) border-box;
+    box-shadow: 0 12px 34px rgba(2, 8, 20, 0.5);
+  }
+  .lg-glass {
+    background:
+      linear-gradient(135deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.06) 42%, rgba(125, 211, 252, 0.1)) padding-box,
+      linear-gradient(165deg, rgba(20, 30, 52, 0.88), rgba(12, 18, 32, 0.9)) padding-box,
+      linear-gradient(140deg, rgba(255, 255, 255, 0.68) 0%, rgba(255, 255, 255, 0.12) 32%, rgba(255, 255, 255, 0.06) 68%, rgba(125, 211, 252, 0.44) 100%) border-box;
+    box-shadow: 0 8px 22px rgba(2, 8, 20, 0.36);
+  }
+  .lg-chip-scroll .lg-glass {
+    box-shadow: 0 4px 12px rgba(2, 8, 20, 0.28);
+  }
+  .app-tabbar {
+    filter: none !important;
+  }
+  .lg-tabbar .lg-item.lg-active .lg-tab-icon {
+    filter: none !important;
+  }
+  .animate-pulse {
+    animation: none;
+  }
+}
+
+/* ---------- Light-blue Home Page (v0.9.1) ---------- */
+
+.home-light {
+  position: relative;
+  color-scheme: light;
+  color: #0a2239;
+  background-color: #ebf7ff;
+  background-image:
+    radial-gradient(70% 58% at 8% 0%, rgba(255, 255, 255, 0.9) 0%, transparent 62%),
+    radial-gradient(64% 52% at 96% 100%, rgba(122, 212, 255, 0.32) 0%, transparent 66%),
+    linear-gradient(160deg, #ebf7ff 0%, #cfe9ff 45%, #b0daff 100%);
+}
+
+.home-light .home-ambient-grid {
+  background-image: radial-gradient(circle, rgba(15, 106, 214, 0.075) 1px, transparent 1.2px);
+  background-size: 28px 28px;
+  opacity: 0.7;
+}
+
+.home-light .home-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+}
+.home-light .home-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Skip painting/rasterizing sections that are below the fold. */
+.home-light .home-defer {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+/* Keep per-card layout work isolated from the scrolling list. */
+.home-light .lg-card,
+.home-light article {
+  contain: layout style;
+}
+
+/* Fixed dock gets its own small compositor layer; never promote the big
+   scrolling wrapper. */
+.home-light .home-tabbar-dock {
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+.home-light .home-tabbar-dock.is-minimized {
+  transform: translateY(calc(100% + 28px)) translateZ(0);
+}
+
+/* Crisp white-glass surfaces: no backdrop blur anywhere on Home. */
+.home-light [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.home-light .lg-card,
+.home-light .glass {
+  background:
+    linear-gradient(145deg, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0.66)) padding-box;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 6px 20px rgba(15, 76, 129, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.home-light .glass-strong {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.97), rgba(236, 247, 255, 0.93));
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 10px 30px rgba(15, 76, 129, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  color: #0a2239;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+.home-light .glass-active {
+  background: linear-gradient(135deg, #33a8ff 0%, #0f7af5 100%);
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 8px 22px rgba(15, 122, 245, 0.24);
+}
+
+/* Segmented/category glass track: clear white-blue glass + bright sky pill. */
+.home-light .lg-glass {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.88), rgba(238, 248, 255, 0.74));
+  border: 1px solid rgba(255, 255, 255, 0.94);
+  box-shadow: 0 4px 14px rgba(15, 76, 129, 0.08);
+  color: #2e5073;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.home-light .lg-pill {
+  background: linear-gradient(135deg, #33a8ff 0%, #0f7af5 100%);
+  border: 1px solid rgba(255, 255, 255, 0.68);
+  box-shadow: 0 4px 12px rgba(15, 122, 245, 0.24);
+}
+.home-light .lg-item {
+  color: #2e5073;
+}
+.home-light .lg-item.lg-active,
+.home-light .lg-segmented .lg-item.lg-active {
+  color: #ffffff;
+  text-shadow: none;
+}
+
+.home-light .lg-chip-scroll .lg-glass {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9), rgba(238, 248, 255, 0.76));
+  box-shadow: 0 4px 12px rgba(15, 76, 129, 0.07);
+}
+
+/* Bottom GlassTabBar: no frosted blur, sleek light capsule, sky active pill. */
+.home-light .app-tabbar {
+  color: #0a2239;
+  filter: none !important;
+}
+.home-light .lg-tabbar {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(236, 247, 255, 0.84));
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 20px rgba(15, 76, 129, 0.14);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.home-light .lg-tabbar .lg-pill {
+  background: linear-gradient(135deg, #33a8ff 0%, #0f7af5 100%);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  box-shadow: 0 4px 12px rgba(15, 122, 245, 0.24);
+}
+.home-light .lg-tabbar .lg-item {
+  color: #244b70;
+}
+.home-light .lg-tabbar .lg-item.lg-active {
+  color: #ffffff;
+  text-shadow: none;
+}
+.home-light .lg-tabbar .lg-item.lg-active .lg-tab-icon {
+  filter: none;
+}
+
+/* Portalled ··· menu uses data-appearance="light" (outside .home-light). */
+.lg-menu-popup[data-appearance="light"] {
+  color: #0a2239;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(235, 247, 255, 0.95));
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 12px 34px rgba(15, 76, 129, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item {
+  color: #163b5c;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item:hover,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item:focus-visible {
+  background: linear-gradient(135deg, rgba(51, 168, 255, 0.16), rgba(15, 122, 245, 0.1));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-current,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-checked {
+  background: linear-gradient(135deg, rgba(51, 168, 255, 0.22), rgba(15, 122, 245, 0.14));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item-icon {
+  color: #0f6ad6;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item-subtitle,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item-detail,
+.lg-menu-popup[data-appearance="light"] .lg-menu-heading {
+  color: #486b8c;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive .lg-menu-item-icon {
+  color: #be123c;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-separator {
+  background: linear-gradient(90deg, transparent, rgba(15, 106, 214, 0.16), transparent);
+}
+
+/* ---------- Typography: navy ink -> slate blue captions ---------- */
+.home-light [class~="text-white"] {
+  color: #0a2239;
+}
+.home-light [class~="text-white/85"],
+.home-light [class~="text-white/80"],
+.home-light [class~="text-white/75"],
+.home-light [class~="text-white/70"],
+.home-light [class~="text-white/65"] {
+  color: #1f4568;
+}
+.home-light [class~="text-white/60"],
+.home-light [class~="text-white/55"],
+.home-light [class~="text-white/50"],
+.home-light [class~="text-white/45"] {
+  color: #2e5073;
+}
+.home-light [class~="text-white/40"],
+.home-light [class~="text-white/35"],
+.home-light [class~="text-white/30"],
+.home-light [class~="text-white/25"] {
+  color: #45698c;
+}
+.home-light [class~="placeholder:text-white/35"]::placeholder,
+.home-light [class~="placeholder:text-white/30"]::placeholder {
+  color: #5b7a97;
+  opacity: 1;
+}
+.home-light [class~="hover:text-white"]:hover,
+.home-light [class~="hover:text-white/75"]:hover {
+  color: #0a2239;
+}
+.home-light [class~="text-cyan-200"],
+.home-light [class~="text-cyan-200/80"] {
+  color: #0b5a96;
+}
+.home-light [class~="text-cyan-100"] {
+  color: #084c7a;
+}
+.home-light [class~="text-cyan-300"],
+.home-light [class~="text-cyan-300/80"],
+.home-light [class~="text-cyan-300/70"] {
+  color: #0f6ad6;
+}
+.home-light [class~="text-emerald-100"],
+.home-light [class~="text-emerald-200"],
+.home-light [class~="text-emerald-300"] {
+  color: #047857;
+}
+.home-light [class~="text-rose-100"],
+.home-light [class~="text-rose-200"],
+.home-light [class~="text-rose-300"] {
+  color: #9f1239;
+}
+.home-light [class~="text-amber-200"] {
+  color: #92400e;
+}
+.home-light [class~="text-sky-200"] {
+  color: #075985;
+}
+.home-light [class~="text-violet-200"] {
+  color: #5b21b6;
+}
+.home-light [class~="text-[var(--dim)]"],
+.home-light [class~="text-[#8b8f9a]"],
+.home-light [class~="text-[#a7abb8]"] {
+  color: #2e5073;
+}
+.home-light [class~="text-[var(--text)]"] {
+  color: #0a2239;
+}
+.home-light [class~="text-[#e8f4ff]"],
+.home-light [class~="text-[#dbe6fa]"] {
+  color: #163b5c;
+}
+.home-light [class~="text-[#c4b5fd]"] {
+  color: #5b21b6;
+}
+.home-light [class~="text-[#6d7180]"] {
+  color: #45698c;
+}
+.home-light [class~="text-[#c9cdd6]"],
+.home-light [class~="text-[#d5d9e3]"],
+.home-light [class~="text-[#d8d8de]"],
+.home-light [class~="text-[#d8dbe3]"] {
+  color: #163b5c;
+}
+
+/* ---------- Light surfaces, inputs, borders, scrims ---------- */
+.home-light [class~="bg-white/[0.04]"],
+.home-light [class~="bg-white/[0.045]"] {
+  background-color: rgba(255, 255, 255, 0.68);
+}
+.home-light [class~="bg-white/[0.05]"],
+.home-light [class~="bg-white/[0.06]"],
+.home-light [class~="bg-white/[0.07]"] {
+  background-color: rgba(255, 255, 255, 0.58);
+}
+.home-light [class~="bg-white/[0.02]"],
+.home-light [class~="bg-white/[0.03]"] {
+  background-color: rgba(255, 255, 255, 0.48);
+}
+.home-light [class~="bg-white/5"] {
+  background-color: rgba(255, 255, 255, 0.55);
+}
+.home-light [class~="bg-white/10"] {
+  background-color: rgba(15, 106, 214, 0.1);
+}
+.home-light [class~="bg-white/15"] {
+  background-color: rgba(15, 106, 214, 0.14);
+}
+.home-light [class~="bg-white/25"] {
+  background-color: rgba(15, 106, 214, 0.18);
+}
+.home-light [class~="bg-black/20"],
+.home-light [class~="bg-black/25"],
+.home-light [class~="bg-black/30"],
+.home-light [class~="bg-black/35"],
+.home-light [class~="bg-black/40"] {
+  background-color: rgba(255, 255, 255, 0.74);
+}
+.home-light .fixed[class~="bg-black/60"] {
+  background-color: rgba(9, 30, 52, 0.42);
+}
+.home-light [class~="bg-black/70"] {
+  background-color: rgba(9, 30, 52, 0.42);
+}
+.home-light [class~="border-white/10"],
+.home-light [class~="border-white/15"],
+.home-light [class~="border-white/[0.06]"],
+.home-light [class~="border-white/[0.07]"],
+.home-light [class~="border-white/[0.08]"],
+.home-light [class~="border-white/[0.12]"] {
+  border-color: rgba(15, 76, 129, 0.12);
+}
+.home-light [class~="border-cyan-300/20"],
+.home-light [class~="border-cyan-300/25"],
+.home-light [class~="border-cyan-300/50"] {
+  border-color: rgba(15, 106, 214, 0.42);
+}
+.home-light [class~="focus-within:border-cyan-300/50"]:focus-within,
+.home-light [class~="focus:border-cyan-300/50"]:focus,
+.home-light [class~="focus:border-cyan-300"]:focus {
+  border-color: #0f7af5;
+}
+.home-light [class~="hover:bg-white/10"]:hover,
+.home-light [class~="hover:bg-white/[0.04]"]:hover,
+.home-light [class~="hover:bg-white/[0.05]"]:hover,
+.home-light [class~="hover:bg-white/[0.08]"]:hover,
+.home-light [class~="hover:bg-white/5"]:hover {
+  background-color: rgba(15, 106, 214, 0.08);
+}
+.home-light [class~="bg-cyan-300"] {
+  background: linear-gradient(135deg, #33a8ff 0%, #0f7af5 100%);
+  color: #ffffff;
+}
+.home-light [class~="bg-rose-500"] {
+  background-color: #e11d48;
+}
+
+/* Dialog panels were dark #111318; use the same crisp white glass family. */
+.home-light [class~="bg-[#111318]"] {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98), rgba(237, 248, 255, 0.96));
+  border-color: rgba(255, 255, 255, 0.98);
+  color: #0a2239;
+  box-shadow: 0 18px 48px rgba(15, 76, 129, 0.18);
+}
+.home-light .shadow-2xl {
+  box-shadow: 0 18px 48px rgba(15, 76, 129, 0.18);
+}
+.home-light .shadow-lg {
+  box-shadow: 0 8px 22px rgba(15, 76, 129, 0.14);
+}
+
+/* Hero card + account/settings sections */
+.home-light section[aria-label="新建画布创作"] > button {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.62), rgba(224, 243, 255, 0.38));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+}
+.home-light section[aria-label="Muse.ai 账号"] {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.86), rgba(231, 246, 255, 0.7));
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 6px 20px rgba(15, 76, 129, 0.08);
+}
+.home-light section[aria-label="连接与设置"] {
+  background-color: rgba(255, 255, 255, 0.7);
+  border-color: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 6px 20px rgba(15, 76, 129, 0.08);
+}
+
+/* ---------- Restore media overlays and colored pills ----------
+   Cover cards, video headers and dark action pills keep white text. */
+.home-light .home-media [class~="text-white"] {
+  color: #ffffff;
+}
+.home-light .home-media [class~="text-white/85"],
+.home-light .home-media [class~="text-white/70"],
+.home-light .home-media [class~="text-white/60"],
+.home-light .home-media [class~="text-white/50"],
+.home-light .home-media [class~="text-white/45"] {
+  color: rgba(255, 255, 255, 0.84);
+}
+.home-light .home-media [class~="text-amber-200"] {
+  color: #fde68a;
+}
+.home-light .home-media [class~="text-cyan-300/70"] {
+  color: rgba(125, 211, 252, 0.85);
+}
+.home-light .home-media [class~="bg-white/10"],
+.home-light .home-media [class~="bg-white/15"] {
+  background-color: rgba(255, 255, 255, 0.18);
+}
+.home-light .home-media .glass {
+  background: rgba(8, 20, 38, 0.58);
+  border-color: rgba(255, 255, 255, 0.28);
+  box-shadow: none;
+  color: #ffffff;
+}
+
+/* Selected model card and primary/solid colored buttons keep white ink. */
+.home-light .glass-active [class~="text-white"],
+.home-light .glass-active [class~="text-cyan-200"] {
+  color: #ffffff;
+}
+.home-light .glass-active [class~="text-white/45"] {
+  color: rgba(255, 255, 255, 0.84);
+}
+.home-light .glass-active [class~="bg-black/40"] {
+  background-color: rgba(5, 45, 100, 0.26);
+}
+.home-light [class~="from-[#33A8FF]"][class~="text-white"],
+.home-light [class~="bg-gradient-to-r"][class~="text-white"],
+.home-light [class~="bg-gradient-to-br"][class~="text-white"],
+.home-light [class~="bg-rose-500"][class~="text-white"] {
+  color: #ffffff;
+}
+.home-light [class~="bg-cyan-300"][class~="text-black"] {
+  color: #ffffff;
+}
+
+.home-light input,
+.home-light textarea {
+  caret-color: #0f7af5;
+}
+
+.home-light input::placeholder,
+.home-light textarea::placeholder {
+  color: #5b7a97;
+  opacity: 1;
 }

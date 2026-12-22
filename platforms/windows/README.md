@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.0（原项目独立版）
+# Muse无限画布 Windows 版 v0.9.1（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,5 +37,6 @@
 
 ## 版本记录
 
+- **v0.9.1（2026-12-22）**：首页改为通透浅蓝渐变与高对比白玻璃卡片，移除滚动卡片/菜单 backdrop-filter 与重阴影，安卓端修复 WebView 滚动卡顿。
 - **v0.9.0（2026-12-22）**：重构为原项目独立架构：直接加载 `client/` 独立构建，删除 `muse.ai` webview 套壳与 `PROBE` 模拟点击；清理旧版 `shell.html` / `index.html` / `app.js`；新增「后端 / 流量池地址」设置窗口。
 - v0.8.5–v0.8.2：旧版套壳进原空间（已被 v0.9.0 取代）。

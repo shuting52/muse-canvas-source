@@ -1,21 +1,21 @@
 <!doctype html>
-<html lang="zh-CN" style="background: #05070d; color-scheme: dark">
+<html lang="zh-CN" style="background: #ebf7ff; color-scheme: light">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#05070d" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#ebf7ff" />
     <script>
-      document.write('<div id="boot-overlay" style="position:fixed;inset:0;z-index:2147483647;background:#05070d;color:#f2f5fa;display:grid;place-items:center;text-align:center;font-family:sans-serif"><div><div style="width:34px;height:34px;margin:0 auto 16px;border-radius:50%;border:3px solid rgba(125,211,252,.22);border-top-color:#22d3ee"></div><p style="margin:0 0 10px;font-size:20px;font-weight:700">Muse无限画布</p><p style="margin:0;font-size:14px;color:#9aa7bd">正在打开…</p></div></div>');
+      document.write('<div id="boot-overlay" style="position:fixed;inset:0;z-index:2147483647;background:linear-gradient(160deg,#ebf7ff 0%,#cfe9ff 45%,#b0daff 100%);color:#0a2239;display:grid;place-items:center;text-align:center;font-family:sans-serif"><div><div style="width:34px;height:34px;margin:0 auto 16px;border-radius:50%;border:3px solid rgba(15,106,214,.18);border-top-color:#0f7af5"></div><p style="margin:0 0 10px;font-size:20px;font-weight:700">Muse无限画布</p><p style="margin:0;font-size:14px;color:#2e5073">正在打开…</p></div></div>');
       window.setTimeout(function(){var o=document.getElementById('boot-overlay');if(o)o.remove();},15000);
     </script>
     <style>
       html,
       body {
         margin: 0;
-        background: #05070d;
-        color: #f2f5fa;
-        color-scheme: dark;
+        background: linear-gradient(160deg, #ebf7ff 0%, #cfe9ff 45%, #b0daff 100%);
+        color: #0a2239;
+        color-scheme: light;
         font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
           "Noto Sans SC", system-ui, sans-serif;
       }
@@ -40,8 +40,8 @@
         height: 34px;
         margin: 0 auto 16px;
         border-radius: 50%;
-        border: 3px solid rgba(125, 211, 252, 0.22);
-        border-top-color: #22d3ee;
+        border: 3px solid rgba(15, 106, 214, 0.18);
+        border-top-color: #0f7af5;
         animation: boot-spin 0.9s linear infinite;
       }
       @media (prefers-reduced-motion: reduce) {
@@ -145,7 +145,7 @@
     <title>Muse无限画布</title>
     <script src="./src/main.tsx" type="module"></script>
   </head>
-  <body style="margin: 0; background: #05070d">
+  <body style="margin: 0; background: #ebf7ff">
     <div data-generated-space-root="">
       <div
         data-boot-shell=""
@@ -155,19 +155,19 @@
           height: 100dvh;
           padding: 0 24px;
           text-align: center;
-          background: #05070d;
-          color: #f2f5fa;
+          background: linear-gradient(160deg, #ebf7ff 0%, #cfe9ff 45%, #b0daff 100%);
+          color: #0a2239;
           font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
             'Noto Sans SC', system-ui, sans-serif;
         "
       >
         <div>
           <div data-boot-spinner="" aria-hidden="true"></div>
-          <div aria-hidden="true" style="width:180px;height:4px;margin:0 auto 18px;border-radius:999px;background:rgba(125,211,252,0.18);overflow:hidden"><div style="height:100%;width:40%;border-radius:999px;background:#22d3ee;animation:boot-bar 1.2s ease-in-out infinite alternate"></div></div>
+          <div aria-hidden="true" style="width:180px;height:4px;margin:0 auto 18px;border-radius:999px;background:rgba(15,106,214,0.16);overflow:hidden"><div style="height:100%;width:40%;border-radius:999px;background:#0f7af5;animation:boot-bar 1.2s ease-in-out infinite alternate"></div></div>
           <p style="margin: 0 0 10px; font-size: 20px; font-weight: 700">
             Muse无限画布
           </p>
-          <p data-boot-text="" style="margin: 0 0 20px; font-size: 14px; color: #9aa7bd">
+          <p data-boot-text="" style="margin: 0 0 20px; font-size: 14px; color: #2e5073">
             正在打开…
           </p>
           <button

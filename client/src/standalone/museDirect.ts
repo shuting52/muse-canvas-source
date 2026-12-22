@@ -417,7 +417,7 @@ function noiseNonce(n: bigint): Uint8Array {
   return out;
 }
 
-class CipherState {
+export class CipherState {
   nonce = 0n;
   private readonly key: Uint8Array;
 
@@ -426,16 +426,31 @@ class CipherState {
     this.key = key;
   }
 
-  encrypt(pt: Uint8Array): Uint8Array {
-    const ct = gcm(this.key, noiseNonce(this.nonce), new Uint8Array()).encrypt(pt);
+  // Noise "EncryptWithAd(k, n, ad, plaintext)" — pass the current handshake
+  // hash `h` as AAD during the handshake (muse-ai-api/noise passes `this.h`);
+  // transport frames pass an empty AAD. v0.9.1 fixes this: v0.9.0 used an
+  // empty AAD here, which made every real msg2 fail with
+  // "aes/gcm: invalid ghash tag".
+  encrypt(ad: Uint8Array, pt: Uint8Array): Uint8Array {
+    const ct = gcm(this.key, noiseNonce(this.nonce), ad).encrypt(pt);
     this.nonce += 1n;
     return ct;
   }
 
-  decrypt(ct: Uint8Array): Uint8Array {
-    const pt = gcm(this.key, noiseNonce(this.nonce), new Uint8Array()).decrypt(ct);
+  decrypt(ad: Uint8Array, ct: Uint8Array): Uint8Array {
+    const pt = gcm(this.key, noiseNonce(this.nonce), ad).decrypt(ct);
     this.nonce += 1n;
     return pt;
+  }
+}
+
+class NoiseHandshakeError extends Error {
+  readonly stage: "length" | "enc_s" | "enc_payload";
+  readonly hasKey: boolean;
+  constructor(stage: "length" | "enc_s" | "enc_payload", hasKey: boolean, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.stage = stage;
+    this.hasKey = hasKey;
   }
 }
 
@@ -473,13 +488,13 @@ class SymmetricState {
   }
 
   encryptAndHash(pt: Uint8Array): Uint8Array {
-    const out = this.cipher ? this.cipher.encrypt(pt) : pt;
+    const out = this.cipher ? this.cipher.encrypt(this.h, pt) : pt;
     this.mixHash(out);
     return out;
   }
 
   decryptAndHash(ct: Uint8Array): Uint8Array {
-    const pt = this.cipher ? this.cipher.decrypt(ct) : ct;
+    const pt = this.cipher ? this.cipher.decrypt(this.h, ct) : ct;
     this.mixHash(ct);
     return pt;
   }
@@ -490,7 +505,7 @@ class SymmetricState {
   }
 }
 
-class XxInitiator {
+export class XxInitiator {
   private readonly ss: SymmetricState;
   private readonly s: KeyPair;
   private e: KeyPair | null = null;
@@ -519,16 +534,28 @@ class XxInitiator {
 
   readMessage2(msg: Uint8Array): Uint8Array {
     if (this.phase !== 2) throw new Error("readMessage2 called in wrong phase");
-    if (msg.length < 96) throw new Error(`Noise msg2 too short: ${msg.length} < 96`);
     if (this.e === null) throw new Error("ephemeral key missing");
+    if (msg.length < 96) {
+      throw new NoiseHandshakeError("length", this.ss.cipher !== null, `Noise msg2 too short: ${msg.length} < 96`);
+    }
     const re = msg.slice(0, 32);
     this.re = re;
     this.ss.mixHash(re);
     this.ss.mixKey(dh(this.e.priv, re));
-    const rs = this.ss.decryptAndHash(msg.slice(32, 80));
+    let rs: Uint8Array;
+    try {
+      rs = this.ss.decryptAndHash(msg.slice(32, 80)); // enc_s: 48 bytes → 32 plaintext
+    } catch (e) {
+      throw new NoiseHandshakeError("enc_s", this.ss.cipher !== null, e);
+    }
     this.rs = rs;
     this.ss.mixKey(dh(this.e.priv, rs));
-    const payload = this.ss.decryptAndHash(msg.slice(80));
+    let payload: Uint8Array;
+    try {
+      payload = this.ss.decryptAndHash(msg.slice(80));
+    } catch (e) {
+      throw new NoiseHandshakeError("enc_payload", this.ss.cipher !== null, e);
+    }
     this.phase = 3;
     return payload;
   }
@@ -1052,12 +1079,12 @@ class DirectGateway {
     const sf = encodeServiceFrameRequest(streamId, appReq);
     const sr = encodeServiceRequest(service, sf);
     for (const frame of encodeTransportFrames(chunkId, sr)) {
-      this.sendRaw(this.sendCipher.encrypt(frame));
+      this.sendRaw(this.sendCipher.encrypt(new Uint8Array(), frame));
     }
   }
 
   private handleIncoming(cipherBytes: Uint8Array): void {
-    const plain = this.recvCipher.decrypt(cipherBytes);
+    const plain = this.recvCipher.decrypt(new Uint8Array(), cipherBytes);
     const ntf = decodeTransportFrame(plain);
     const total = Math.max(1, ntf.totalChunks);
     const idx = ntf.chunkIndex;
@@ -1376,7 +1403,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.0",
+          version: "0.9.1",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1778,7 +1805,7 @@ function openNoiseWebSocket(
         clearTimeout(openTimer);
         void (async () => {
           try {
-            const result = await runNoiseHandshake(ws);
+            const result = await runNoiseHandshake(ws, usingNotary);
             if (settled) return;
             settled = true;
             resolve({ ws, ...result });
@@ -1800,7 +1827,10 @@ function openNoiseWebSocket(
   });
 }
 
-function runNoiseHandshake(ws: MuseWsLike): Promise<{
+function runNoiseHandshake(
+  ws: MuseWsLike,
+  hasNotary = false,
+): Promise<{
   send: CipherState;
   recv: CipherState;
   remoteStatic: Uint8Array;
@@ -1817,6 +1847,7 @@ function runNoiseHandshake(ws: MuseWsLike): Promise<{
       reject(new Error("Noise 握手等待服务端 msg2 超时（15s）"));
     }, 15000);
 
+    let msg2Bytes: Uint8Array | null = null;
     const onMessage = (ev: MessageEvent): void => {
       try {
         const data = ev.data;
@@ -1827,6 +1858,7 @@ function runNoiseHandshake(ws: MuseWsLike): Promise<{
               ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
               : null;
         if (!bytes) return;
+        msg2Bytes = bytes;
         clearTimeout(timer);
         ws.removeEventListener("message", onMessage);
         const msg2Payload = hs.readMessage2(bytes);
@@ -1841,9 +1873,17 @@ function runNoiseHandshake(ws: MuseWsLike): Promise<{
       } catch (e) {
         clearTimeout(timer);
         ws.removeEventListener("message", onMessage);
+        const firstByte =
+          msg2Bytes && msg2Bytes.length > 0
+            ? `0x${msg2Bytes[0]!.toString(16).padStart(2, "0")}`
+            : "none";
+        const msg2Len = msg2Bytes?.length ?? 0;
+        const stage = e instanceof NoiseHandshakeError ? e.stage : "frame";
+        const hasKey = e instanceof NoiseHandshakeError ? String(e.hasKey) : "false";
+        const core = e instanceof Error ? e.message : String(e);
         reject(
           new Error(
-            `Noise msg2 解析失败：${e instanceof Error ? e.message : String(e)}`,
+            `Noise msg2 解析失败：${core}（msg2Len=${msg2Len} firstByte=${firstByte} hasKey=${hasKey} stage=${stage} hasNotary=${hasNotary}）`,
           ),
         );
       }
