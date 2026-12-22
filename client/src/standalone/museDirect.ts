@@ -1506,7 +1506,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.11.3",
+          version: "0.11.4",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2750,6 +2750,8 @@ type AskMuseOptions = {
 type AskMuseResult = {
   text: string;
   messageId: string;
+  /** v0.11.4: assistant reply message ids seen in this turn (attribution). */
+  assistantMessageIds?: string[];
   media: DirectMediaRef[];
   durationMs: number;
   followUps: string[];
@@ -2866,6 +2868,10 @@ export async function askMuseDirect(
       const replyTo = obj.reply_to_message_id ?? payload.reply_to_message_id;
       const hasReplyTo = typeof replyTo === "string" && replyTo.trim().length > 0;
       if (ev === "delta.presentation" || ev === "widget.state_updated" || ev === "task.status") {
+        // v0.11.4: another parallel job's presentation carries its own
+        // reply_to_message_id — never attach it to this turn.
+        const target = eventReplyTarget(obj);
+        if (target && messageId && target !== messageId && !seenMessageIds.has(target)) return;
         registerMedia(payload);
         if (opts.stopWhen?.(media)) {
           finishEarly = true;
@@ -2995,6 +3001,7 @@ export async function askMuseDirect(
       return {
         text: replyText,
         messageId: messageId || randomUuid(),
+        assistantMessageIds: Array.from(seenMessageIds),
         media,
         durationMs: Date.now() - started,
         followUps,
@@ -3238,6 +3245,7 @@ const BLUEPRINT_INSTRUCTION = [
   "【画布蓝图协议】请在回复里额外附一个 ```muse-canvas 代码块，里面是合法 JSON（不要注释、不要在代码块前后加解释）：",
   '{"title":"作品标题","nodes":[{"id":"n1","type":"script","title":"脚本","text":"..."},{"id":"n2","type":"image","title":"主图","prompt":"可直接用于生成的完整提示词","aspect":"9:16"}],"edges":[{"from":"n1","to":"n2"}]}',
   "节点 type 只能用 text/script/image/video/audio/compose（角色、场景都用 image）；prompt 写清主体/场景/光线/风格/镜头与时长；文字说明写在代码块外面。",
+  "多个独立镜头视频（如 段1、段2…）请并列排布，不要把视频首尾连成依赖链——视频之间不需要互相等待，可以同时生成；只有需要参考上游角色图/场景图/分镜图时才把图片连到视频，需要把镜头拼成成片时再建一个 compose 节点把视频都连进去。",
   "蓝图里的节点会直接建到我的画布上；需要生成的图片/视频，生成好后请直接把文件发我（或先发文字，生成好了再发给我）。",
 ].join("\n");
 
@@ -3293,6 +3301,55 @@ const DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS = 20 * 1000;
 const DEFAULT_DIRECT_HISTORY_POLL_MS = 4500;
 /** v0.10.4: 2s → 4s → 6s → 8s → 10s → 10s backoff while reconnecting. */
 const DEFAULT_DIRECT_RECONNECT_DELAYS_MS = [2000, 4000, 6000, 8000, 10000, 10000];
+
+/**
+ * v0.11.4: faster initial /chat/history poll cadence while a fresh generation
+ * is starting up: 2s for the first 30s, 3s up to 90s, then the steady 4.5s.
+ * Live /chat/subscribe push events stay instant (the listener wakes the wait
+ * immediately, independent of this cadence).
+ */
+export function historyPollDelayMs(elapsedMs: number): number {
+  if (elapsedMs < 30_000) return 2000;
+  if (elapsedMs < 90_000) return 3000;
+  return DEFAULT_DIRECT_HISTORY_POLL_MS;
+}
+
+/**
+ * v0.11.4: several jobs can wait for Muse's async media in parallel now
+ * (maxConcurrent = 4). These registries keep their results from crossing over:
+ *   - `claimedAsyncMediaPaths`: a media rawPath already delivered to one job
+ *     is never handed to another waiting job;
+ *   - `activeAsyncWaits`: the oldest active wait may claim media events that
+ *     carry no reply_to_message_id; events WITH reply_to_message_id are
+ *     matched exactly to the requesting turn (messageId / assistant ids).
+ */
+const claimedAsyncMediaPaths = new Set<string>();
+let asyncWaitSeq = 0;
+type ActiveAsyncWait = { seq: number; startedAt: number; messageId: string };
+const activeAsyncWaits = new Map<string, ActiveAsyncWait>();
+
+function isOldestActiveAsyncWait(waitId: string): boolean {
+  const me = activeAsyncWaits.get(waitId);
+  if (!me) return true;
+  for (const [id, w] of activeAsyncWaits) {
+    if (id === waitId) continue;
+    if (w.startedAt < me.startedAt || (w.startedAt === me.startedAt && w.seq < me.seq)) return false;
+  }
+  return true;
+}
+
+/** reply_to_message_id of a chat/history or live event (payload or top level). */
+function eventReplyTarget(obj: Record<string, unknown>): string {
+  const direct = obj.reply_to_message_id ?? obj.replyToMessageId ?? obj.reply_to;
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
+  const payload = obj.payload;
+  if (payload && typeof payload === "object") {
+    const p = payload as Record<string, unknown>;
+    const nested = p.reply_to_message_id ?? p.replyToMessageId ?? p.reply_to;
+    if (typeof nested === "string" && nested.trim()) return nested.trim();
+  }
+  return "";
+}
 
 async function reconnectDirectGateway(): Promise<DirectGateway | null> {
   const override = directTurnDriverOverride?.reconnect;
@@ -4139,14 +4196,20 @@ function refreshStaleJobs(jobs: DirectJob[]): boolean {
 }
 
 // v0.9.4: per-kind direct generation timings (test hook can shrink them).
+// v0.11.4: the in-turn settle wait used to hold the chat-turn lock for 45s
+// (video) / 30s (image/audio) AFTER Muse's text ack — with parallel jobs that
+// delayed every following node's request by 45s even though the real file
+// arrives minutes later as a follow-up message. The async wait below takes
+// over immediately (live listener + history poll), so 3s is plenty to catch a
+// file delivered together with the reply while releasing the lock fast.
 const DEFAULT_GENERATION_TIMINGS = {
   textMs: 90000,
   imageMs: 180000,
-  imageSettleMs: 30000,
+  imageSettleMs: 3000,
   videoMs: 480000,
-  videoSettleMs: 45000,
+  videoSettleMs: 3000,
   audioMs: 180000,
-  audioSettleMs: 30000,
+  audioSettleMs: 3000,
 };
 let generationTimings = { ...DEFAULT_GENERATION_TIMINGS };
 
@@ -4343,6 +4406,7 @@ function extractTurnFromHistory(
   events: Array<Record<string, unknown>>,
   messageId: string,
   startedAt: number,
+  opts?: { turnIds?: Set<string>; allowUnattributed?: boolean },
 ): { refs: DirectMediaRef[]; texts: string[] } {
   const needle = messageId.trim();
   let startIdx = -1;
@@ -4358,11 +4422,22 @@ function extractTurnFromHistory(
       return ts > 0 && ts >= startedAt - 5000;
     });
   }
+  const turnIds = opts?.turnIds ?? (needle ? new Set([needle]) : new Set<string>());
+  const allowUnattributed = opts?.allowUnattributed !== false;
   const refs: DirectMediaRef[] = [];
   const texts: string[] = [];
   for (const e of candidates) {
     const evName = String(e.event_name ?? e.event ?? "");
     if (evName === "message.user" || evName === "delta.user") continue;
+    // v0.11.4: with several generation jobs waiting on the same chat, a
+    // follow-up that carries reply_to_message_id belongs to exactly one turn.
+    // Events without reply target are only claimable by the oldest wait.
+    const target = eventReplyTarget(e);
+    if (target && turnIds.size > 0) {
+      if (!turnIds.has(target)) continue;
+    } else if (!target && !allowUnattributed) {
+      continue;
+    }
     extractMediaRefs(e, refs);
     if (evName === "message.assistant") {
       const t =
@@ -4404,6 +4479,8 @@ type AsyncGenerationWaitResult = {
 async function waitForAsyncGenerationMedia(params: {
   nodeType: string;
   messageId: string;
+  /** v0.11.4: assistant reply ids of this turn (reply_to attribution). */
+  assistantMessageIds?: string[];
   initialText: string;
   startedAt: number;
   signal?: AbortSignal;
@@ -4420,6 +4497,21 @@ async function waitForAsyncGenerationMedia(params: {
   const deadline = Math.max(Date.now() + 1000, params.startedAt + Math.max(50, waitMs));
   const pollMs = Math.max(10, driver.pollMs || 1000);
   const historyPollMs = Math.max(10, driver.historyPollMs || DEFAULT_DIRECT_HISTORY_POLL_MS);
+  // v0.11.4: register this wait so parallel jobs don't steal each other's
+  // media, and match reply_to_message_id against this turn's message ids.
+  const waitId = `async-wait-${(asyncWaitSeq += 1)}`;
+  activeAsyncWaits.set(waitId, { seq: asyncWaitSeq, startedAt: params.startedAt, messageId: params.messageId });
+  const turnIds = new Set<string>(
+    [params.messageId, ...(params.assistantMessageIds ?? [])]
+      .map((v) => (typeof v === "string" ? v.trim() : ""))
+      .filter(Boolean),
+  );
+  const attributionOf = (obj: Record<string, unknown>): "yes" | "no" | "unknown" => {
+    const target = eventReplyTarget(obj);
+    if (!target || turnIds.size === 0) return "unknown";
+    return turnIds.has(target) ? "yes" : "no";
+  };
+  const canClaimUnattributed = (): boolean => isOldestActiveAsyncWait(waitId);
   const reconnectDelays = (
     driver.reconnectDelaysMs && driver.reconnectDelaysMs.length
       ? driver.reconnectDelaysMs
@@ -4443,6 +4535,8 @@ async function waitForAsyncGenerationMedia(params: {
   const addRefs = (found: DirectMediaRef[]): void => {
     for (const ref of found) {
       if (!ref.rawPath || refs.some((x) => x.rawPath === ref.rawPath)) continue;
+      // v0.11.4: never re-deliver media another waiting job already claimed.
+      if (claimedAsyncMediaPaths.has(ref.rawPath)) continue;
       refs.push(ref);
     }
   };
@@ -4471,6 +4565,11 @@ async function waitForAsyncGenerationMedia(params: {
   const listener = (obj: Record<string, unknown>): void => {
     const tsMs = typeof obj.ts_ms === "number" ? obj.ts_ms : 0;
     if (tsMs > 0 && tsMs < params.startedAt - 5000) return;
+    // v0.11.4: only accept events that belong to this turn — exact match via
+    // reply_to_message_id, or (when unattributed) only the oldest active wait.
+    const attribution = attributionOf(obj);
+    if (attribution === "no") return;
+    if (attribution === "unknown" && !canClaimUnattributed()) return;
     const ev = typeof obj.event === "string" ? obj.event : "";
     const payload =
       obj.payload && typeof obj.payload === "object"
@@ -4598,7 +4697,9 @@ async function waitForAsyncGenerationMedia(params: {
 
       const now = Date.now();
       if (now >= nextHistoryPollAt) {
-        nextHistoryPollAt = now + historyPollMs;
+        // v0.11.4: 2s for the first 30s → 3s up to 90s → 4.5s afterward
+        // (a test driver with a smaller historyPollMs keeps its fast cadence).
+        nextHistoryPollAt = now + Math.min(historyPollMs, historyPollDelayMs(now - params.startedAt));
         try {
           const res = await activeGw.request(
             "GET",
@@ -4614,7 +4715,10 @@ async function waitForAsyncGenerationMedia(params: {
             const events = Array.isArray(data?.result?.chat_events)
               ? data.result!.chat_events!
               : [];
-            const turn = extractTurnFromHistory(events, params.messageId, params.startedAt);
+            const turn = extractTurnFromHistory(events, params.messageId, params.startedAt, {
+              turnIds,
+              allowUnattributed: canClaimUnattributed(),
+            });
             addRefs(turn.refs);
             for (const t of turn.texts) addText(t);
           }
@@ -4656,8 +4760,13 @@ async function waitForAsyncGenerationMedia(params: {
     } catch {
       /* ignore */
     }
+    activeAsyncWaits.delete(waitId);
   }
   const matched = mediaMatchesNodeType(refs, params.nodeType);
+  // v0.11.4: claim this job's media so parallel waits never re-deliver it.
+  for (const m of matched) {
+    if (m.rawPath) claimedAsyncMediaPaths.add(m.rawPath);
+  }
   return {
     media: matched.length > 0 ? refs : [],
     lastText,
@@ -4801,6 +4910,7 @@ async function directEnqueueGeneration(
         const waited = await waitForAsyncGenerationMedia({
           nodeType,
           messageId: r.messageId || "",
+          assistantMessageIds: r.assistantMessageIds ?? [],
           initialText: replyText,
           startedAt: askStartedAt,
           signal: controller.signal,
@@ -5126,6 +5236,12 @@ export const __museDirectTestHooks = {
   },
   clearJobMediaOverlay(): void {
     jobMediaOverlay.clear();
+  },
+  /* v0.11.4: reset parallel async-wait attribution registries between tests. */
+  resetAsyncWaitState(): void {
+    claimedAsyncMediaPaths.clear();
+    activeAsyncWaits.clear();
+    asyncWaitSeq = 0;
   },
 };
 

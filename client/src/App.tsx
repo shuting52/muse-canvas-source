@@ -34,7 +34,12 @@ import {
   serverGenerationSnapshotIsStale,
   type MergeJobLike,
 } from "./standalone/jobMerge";
-import { externalizeLargeMediaInNodes } from "./standalone/mediaStore";
+import {
+  externalizeLargeMediaInNodes,
+  externalizeMediaUrl,
+  isIdbMediaRef,
+  resolveMediaUrl,
+} from "./standalone/mediaStore";
 import { MediaAudio, MediaImg, MediaLink, MediaVideo, useMediaSrc } from "./standalone/mediaView";
 import {
   ackDirectCanvasOps,
@@ -1652,15 +1657,20 @@ function VideoNodePlayer({
           className="absolute inset-0 h-full w-full object-cover"
         />
       )}
+      {/* v0.11.4: compact no-poster backdrop — the old centered column (40px
+          icon + 2 lines + button + pb-10) overflowed short 16:9 cards and
+          collided with the centered play button. Icon stays top-center, the
+          caption + retry chip sit in a slim bottom strip, and the middle is
+          left free for the play button. */}
       {!showPoster && !player.hasPlayed && (
-        <div className="absolute inset-0 grid place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)] px-5 text-center">
-          <div className="space-y-2 pb-10">
-            <div className="flex justify-center text-[#55555f]">
-              <IconVideo size={40} />
-            </div>
-            <p className="text-xs text-[var(--dim)]">
-              {posterFailed ? "封面没加载出来，点播放键直接看视频" : "封面生成中…点播放键也能直接看"}
-            </p>
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(120%_120%_at_50%_0%,#23232b_0%,#141419_70%)]">
+          <span className="absolute left-1/2 top-[14%] -translate-x-1/2 text-[#55555f]">
+            <IconVideo size={24} />
+          </span>
+          <div className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-between gap-1.5">
+            <span className="min-w-0 truncate text-[10px] leading-tight text-[var(--dim)]">
+              {posterFailed ? "封面没加载出来 · 点播放直接看" : "封面生成中 · 点播放直接看"}
+            </span>
             <button
               type="button"
               aria-label={`重新生成封面：${node.title}`}
@@ -1669,7 +1679,7 @@ function VideoNodePlayer({
                 setPosterFailed(false);
                 onRetryPoster();
               }}
-              className="rounded-full border border-white/15 px-3 py-1 text-xs text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
+              className="pointer-events-auto shrink-0 rounded-full border border-white/15 bg-black/45 px-2 py-0.5 text-[10px] leading-tight text-[#d8d8de] transition hover:bg-white/10 active:scale-[0.98]"
             >
               重新生成封面
             </button>
@@ -8378,10 +8388,13 @@ export function CanvasWorkspace({
 
   // v0.10.2: direct-mode end-to-end autopilot scheduler. Once a blueprint's
   // nodes are registered, this effect watches node/edge state and triggers
-  // the next dependency-complete nodes automatically (max 2 concurrent in
-  // dependency order). The persisted per-run+node `triggered` guard prevents
-  // duplicate / loop triggers; `blocked` nodes (user 停止生成 / failure) never
-  // auto-restart; the toggle in the status pill pauses the whole scheduler.
+  // the next dependency-complete nodes automatically in dependency order.
+  // v0.11.4: up to 4 independent image/video nodes at once (was 2) and
+  // video → video ordering edges no longer serialize shots (see
+  // planAutopilotTick / isAutopilotBlockingParent). The persisted per-run+node
+  // `triggered` guard prevents duplicate / loop triggers; `blocked` nodes
+  // (user 停止生成 / failure) never auto-restart; the toggle in the status pill
+  // pauses the whole scheduler.
   useEffect(() => {
     if (!loaded) return;
     if (autopilotBusyRef.current) return;
@@ -8402,8 +8415,8 @@ export function CanvasWorkspace({
       nodes: stateRef.current.nodes,
       edges: stateRef.current.edges,
       state,
-      maxConcurrent: 2,
-      maxPerTick: 2,
+      maxConcurrent: 4,
+      maxPerTick: 4,
     });
     if (!plan.trigger.length) return;
     autopilotBusyRef.current = true;
@@ -9495,18 +9508,39 @@ export function CanvasWorkspace({
         );
         if (!next) return;
         posterAttemptedRef.current.add(`${next.id}|${next.mediaUrl}`);
-        const blob = await extractPosterJpeg(next.mediaUrl).catch(() => null);
+        // v0.11.4: direct-mode videos are stored as `idb-media://…` refs in
+        // IndexedDB (mediaStore.ts). A <video> element cannot load that scheme,
+        // so the poster extraction silently failed for EVERY direct video and
+        // the node kept showing the「封面生成中…」empty frame forever. Resolve
+        // the ref to its blob: URL first.
+        let playable = next.mediaUrl;
+        if (isIdbMediaRef(playable)) {
+          const resolved = await resolveMediaUrl(playable).catch(() => playable);
+          if (resolved) playable = resolved;
+        }
+        const blob = await extractPosterJpeg(playable).catch(() => null);
         if (!blob) continue;
         try {
-          const res = await api.uploadMedia({
-            dataBase64: await blobToBase64(blob),
-            mimeType: "image/jpeg",
-            filename: "poster.jpg",
-          });
-          await api.setNodePoster({ canvasId, nodeId: next.id, posterUrl: res.url, mediaUrl: next.mediaUrl });
+          const dataBase64 = await blobToBase64(blob);
+          let posterUrl = `data:image/jpeg;base64,${dataBase64}`;
+          try {
+            const res = await api.uploadMedia({
+              dataBase64,
+              mimeType: "image/jpeg",
+              filename: "poster.jpg",
+            });
+            if (res?.url) posterUrl = res.url;
+          } catch {
+            /* standalone/offline keeps the local data URL */
+          }
+          // v0.11.4: keep the poster as a tiny idb-media:// ref (forced into
+          // IndexedDB) so it never blows localStorage or gets truncated on
+          // reload; useMediaSrc() resolves it for the poster <img>.
+          const storedPosterUrl = await externalizeMediaUrl(posterUrl, { force: true });
+          await api.setNodePoster({ canvasId, nodeId: next.id, posterUrl: storedPosterUrl, mediaUrl: next.mediaUrl });
           setNodes((list) =>
             list.map((n) =>
-              n.id === next.id && n.mediaUrl === next.mediaUrl ? { ...n, posterUrl: res.url } : n,
+              n.id === next.id && n.mediaUrl === next.mediaUrl ? { ...n, posterUrl: storedPosterUrl } : n,
             ),
           );
         } catch {
@@ -9549,7 +9583,9 @@ export function CanvasWorkspace({
     if (fresh.length) {
       void api.ensureVideoPosters({ canvasId, force: false }).catch(() => {});
     }
-    schedulePosterExtractor(15000);
+    // v0.11.4: direct-mode videos have no server backfill agent — start the
+    // local extractor quickly instead of leaving 段1–段4 on「封面生成中」.
+    schedulePosterExtractor(3000);
     // Merge posters as the backfill agent writes them, without
     // touching anything the user is editing.
     let polls = 0;

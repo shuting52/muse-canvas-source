@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.11.3（原项目独立版）
+# Muse无限画布 Windows 版 v0.11.4（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.11.4（2026-12-22）**：同步安卓 v0.11.4：我的画布卡片排版修复（打开画布全宽单行、操作按钮独立一行、空画布缩略图零重叠、搜索独占一行 + 导出/导入并排、分类条边框不再被裁）；创作精选只收视频/图片提示词（技能模板移到「技能」页单独分区）；视频生成提速——视频→视频顺序连线不再阻塞、并发 2→4、自适应历史轮询（2s→3s→4.5s）、settle 45s/30s→3s 立即释放对话锁、并行异步媒体归属匹配；修复直连 idb-media:// 视频封面提取与无封面占位重叠。
 
 - **v0.11.3（2026-12-22）**：同步安卓 v0.11.3：修复打开画布即崩（CanvasWorkspace hooks 顺序错误）并把 ErrorBoundary 升级为脱敏真实错误 + 复制报错/重新打开画布；手绘可爱风（Sketchbook）全界面主题（暖奶油画纸 #FFFDF7 + 点阵纸纹、#FFFEF9 卡片 + 2px #2D2A26 手绘描边 + 不对称圆角 + 硬投影、粉彩天蓝 #7CC4FA / 奶油黄 #FFE58F 按钮与激活贴纸、1.8px #2D2A26 胶囊 #D9F0FF / #FFF0B3、浮空暖奶油底部导航、深色画布编辑区保持不动）；锁入真实 Ed25519 公钥严格验签（LICENSE_ED25519_PUBLIC_KEY_B64 = MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic=；携带 token 的响应必须通过 Ed25519 签名 + exp > now + mh === machineHash 校验，被篡改立即拒绝）；新增 LICENSE_REQUIRE_ED25519_TOKEN = false 兼容开关（旧服务器无 token 不误锁，加固 Worker 上线后翻 true）；保留 v0.11.2 全部安全加固与功能；版本号 0.11.3，Windows UA 更新为 MuseCanvasWindows/0.11.3。
 

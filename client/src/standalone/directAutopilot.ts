@@ -25,6 +25,15 @@
 export const AUTOPILOT_STORE_KEY = "muse-canvas-direct-autopilot-v1";
 export const AUTOPILOT_EVENT = "muse-canvas-direct-autopilot";
 
+/**
+ * v0.11.4: default concurrency for independent image / video nodes. Previously
+ * capped at 2 and, worse, video shots chained 段1 → 段2 → … were serialized by
+ * their `video → video` ordering edges (Screenshot 3: 段5 generating while
+ * 段6–段8 sit idle). 4 keeps Muse happy while letting independent shots render
+ * together.
+ */
+export const AUTOPILOT_MAX_CONCURRENT = 4;
+
 export type AutopilotCanvasState = {
   enabled: boolean;
   /** runId → canvas node ids created by that blueprint run. */
@@ -340,6 +349,24 @@ export function retryAutopilotNodes(
   return saveAutopilotState(canvasId, { ...cur, blocked, triggered });
 }
 
+/**
+ * v0.11.4: a `video → video` edge only records shot order on the canvas; it is
+ * NOT a data dependency for rendering. Direct mode never feeds a previous
+ * clip back into Muse as an input, and waiting for 段1 to finish before 段2
+ * even starts turned an 8-shot film into 8 sequential renders.
+ *
+ * Only real upstream inputs (script / image / asset / text / audio) block a
+ * video node. `compose` and all other node types keep every parent edge as a
+ * hard dependency (the final compose really needs every clip).
+ */
+export function isAutopilotBlockingParent(
+  node: AutopilotNode,
+  parent: AutopilotNode,
+): boolean {
+  if (node.type === "video" && parent.type === "video") return false;
+  return true;
+}
+
 /** Upstream node is finished enough for dependents to start. */
 function upstreamReady(node: AutopilotNode): boolean {
   if (node.type === "text") return true;
@@ -385,6 +412,9 @@ function titleCompare(a: AutopilotNode, b: AutopilotNode): number {
  *   - at most maxConcurrent active jobs and maxPerTick triggers per tick, in
  *     dependency order (script → assets → other images → video → audio →
  *     compose).
+ *   - v0.11.4: `video → video` ordering edges do NOT block a video node, so
+ *     independent shots (段1…段8) render in parallel instead of one-by-one;
+ *     default maxConcurrent rose from 2 to AUTOPILOT_MAX_CONCURRENT (4).
  */
 export function planAutopilotTick(args: {
   nodes: AutopilotNode[];
@@ -393,7 +423,7 @@ export function planAutopilotTick(args: {
   maxConcurrent?: number;
   maxPerTick?: number;
 }): AutopilotTickPlan {
-  const maxConcurrent = Math.max(1, args.maxConcurrent ?? 2);
+  const maxConcurrent = Math.max(1, args.maxConcurrent ?? AUTOPILOT_MAX_CONCURRENT);
   const maxPerTick = Math.max(1, Math.min(maxConcurrent, args.maxPerTick ?? maxConcurrent));
   const { nodes, edges, state } = args;
   const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -432,7 +462,10 @@ export function planAutopilotTick(args: {
     if (node.locked) continue;
     if (node.status === "generating" || node.status === "done" || node.status === "failed") continue;
     if (node.status && node.status !== "draft" && node.status !== "pending") continue;
-    const parents = parentsOf.get(node.id) ?? [];
+    const allParents = parentsOf.get(node.id) ?? [];
+    // v0.11.4: video → video ordering edges are non-blocking (see
+    // isAutopilotBlockingParent); script/image/asset/text parents still gate.
+    const parents = allParents.filter((p) => isAutopilotBlockingParent(node, p));
     if (node.type === "compose") {
       const clips = parents.filter(
         (p) => p.type === "video" || p.type === "compose" || p.type === "audio",

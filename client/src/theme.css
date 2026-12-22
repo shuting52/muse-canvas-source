@@ -496,8 +496,12 @@ button {
   overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  padding: 2px;
-  margin: -2px;
+  /* v0.11.4: keep room for the 1.8px hand-drawn border + 2px 2.5px hard
+     offset shadow on the right / bottom edge so the rounded end of the
+     category bar is never clipped by the horizontal scroller. */
+  padding: 4px 8px 6px 4px;
+  margin: -4px -8px -6px -4px;
+  scroll-padding-inline: 4px 8px;
 }
 .lg-chip-scroll::-webkit-scrollbar {
   display: none;
@@ -826,6 +830,8 @@ button {
   background: #fffef9;
   border: 1.8px solid #2d2a26;
   box-shadow: 2px 2.5px 0 #2d2a26;
+  /* v0.11.4: keep the rounded right border fully visible inside the scroller */
+  margin-right: 2px;
 }
 
 /* Bottom tab bar: floating warm-cream sketchbook pill bar, butter active tab. */

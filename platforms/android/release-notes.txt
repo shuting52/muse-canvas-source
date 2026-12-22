@@ -1,10 +1,13 @@
-v0.11.3：手绘可爱风全界面主题 + 锁入真实 Ed25519 公钥严格验签
+v0.11.4：我的画布排版修复 + 创作精选只收视频/图片提示词 + 视频并发生成提速
 
-- 🎨 手绘可爱风（Sketchbook）全界面主题：首页与设置页改为暖奶油画纸 #FFFDF7 + 轻量点阵纸纹（radial-gradient(#E7E1D3 1px, transparent 1px)，22px 间距，纯 CSS 零卡顿）；卡片 #FFFEF9 / #FFFFFF 填充 + 2px #2D2A26 炭黑手绘描边 + 俏皮不对称圆角 + 3px 3.5px 0 #2D2A26 硬投影；主按钮/CTA 粉彩天蓝 #7CC4FA（或奶油黄 #FFE58F）药丸 + 2px 墨线描边 + 按下回弹；分类/状态胶囊 1.8px #2D2A26 描边，激活态 #D9F0FF / #FFF0B3；底部导航浮空暖奶油药丸（#FFFDF7 + 2.5px #2D2A26 + 3px 4px 0 硬投影，激活贴纸 #FFE58F）；主墨色 #2D2A26 / 次墨色 #6E665C / 危险珊瑚 #FFD9CF·#B42318 / 成功薄荷 #D1FADF·#067647；深色无限画布编辑区与彩色流光连线保持不动，弹窗/菜单/提示同步可爱化。
-- 🛠️ 修复打开画布即崩（#2430）：CanvasWorkspace 的 Android 保活 useEffect 原本写在 `if (!loaded)` 早返回之后，首次加载完成时 hooks 数量变化触发 React “Rendered more hooks than during the previous render” → 顶层 ErrorBoundary「画布没打开」；现已将全部 hooks 移到早返回之前。同步加固启动/渲染路径：MuseAndroid 桥同步方法异常兜底、TextEncoder/TextDecoder/atob/btoa 纯 JS 回退、file:// 样式表 cssRules 读取保护。ErrorBoundary 升级：在 componentDidCatch 中保存真实错误 name/message 与顶部 2–3 帧堆栈（经 redactLicenseSecrets 脱敏），以手绘可爱风奶油卡片展示并提供「复制报错」「重新打开画布」按钮。
-- 📱 安卓原生更新/安装弹窗（GlassDialogs.kt）同步手绘可爱风：#FFFDF7 奶油卡片 + 2.5dp #2D2A26 手绘描边 + 不对称圆角 + 硬投影，#7CC4FA 天蓝主按钮 + #FFFFFF 次按钮（均 #2D2A26 墨线/墨字 + 按下回弹），奶油底 + 墨线进度条；冷启动启动页 themes.xml / MainActivity / index.html 同步改为 #FFFDF7。
-- 🔏 内置真实 Ed25519 公钥：LICENSE_ED25519_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic="（SPKI DER Base64，仅公钥，可安全随客户端发布）；所有携带 token 字段的服务器响应都会严格校验 Ed25519 签名、exp > now 与 mh === sha256("license-machine:v1:" + machineId)，签名/载荷被篡改、令牌过期或设备不匹配立即拒绝解锁。
-- 🧩 兼容过渡开关：新增 LICENSE_REQUIRE_ED25519_TOKEN = false —— 现网旧服务器尚未返回 token 时不会提前锁死付费用户；待加固版 Cloudflare Worker 部署上线并签发 token 后，把该开关翻为 true 即可拒绝所有无签名旧响应。
-- 🔐 保留 v0.11.2 全部加固：APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM 加密存储、连续 /activate 失败 3s→10s→30s→60s→300s 退避冷却、**** 脱敏、手绘可爱卡密弹窗、界面不显示服务器域名、R8 混淆与资源压缩、音画同步、KeepAliveService 后台保活。
-- 版本号 0.11.3（versionCode 42），继续使用同一永久发布签名证书（v1+v2+v3）。
-- Windows 安装包同步升级到 v0.11.3。
+- 🖼️ 我的画布（#2479 图一）：卡片底部「打开画布」改为独占一行的全宽单行药丸按钮（永不折成竖排），预览/重命名/导出/删除 4 个圆形图标按钮在下一行等宽排开；空画布缩略图去掉与统计文字重叠的「空白画布」标签，把「+」徽章居中放在上方、标题与「节点 · 连线 · 时间」清晰排布零重叠；工具栏改为「搜索我的画布」独占一行全宽，下方「导出备份 / 导入备份」两列等宽并排；创作精选横向分类条右侧补足边距，圆角描边与硬投影不再被横向滚动容器裁掉。
+- 💡 创作精选（#2479 图二）：「创作精选」现在只出现视频提示词与图片提示词（2 张 Muse Video 视频提示词 + 7 张精选图片提示词），分类胶囊为「全部 / 视频 / 图片」，计数与「查看全部 N 张」只统计提示词；原有的技能/工作流模板一件没删，整齐分到「技能」页的「技能模板」分区（带自己的 全部/短剧/口播/动画/电商/科普/影视 分类），不再与视频提示词混在一起。
+- ⚡ 视频生成提速（#2479 图三）：
+  · 自动调度把「视频 → 视频」顺序连线视为非阻塞的排序边（只有脚本/图片/资产/文本这些真实上游才阻塞），段1→段2→…→段8 不再一个接一个排队等待；并发上限从 2 提升到 4（独立图片/视频节点同时跑）；同时更新蓝图提示词，建议独立镜头并列排布而不是串成依赖链。
+  · 直连异步等待的 /chat/history 轮询改为自适应节奏：前 30 秒 2 秒一次、30–90 秒 3 秒一次、之后 4.5 秒一次；/chat/subscribe 实时推送依旧即时唤醒。图片/视频/音频的同步 settle 等待从 45s/30s 缩短到 3s，收到受理文字后立即释放对话轮转锁，让下一个节点马上开始，同时异步等待仍以实时监听 + 历史轮询接力。
+  · 并行等待的媒体归属按 reply_to_message_id 精确匹配本轮的 messageId / 助手消息 id，并加全局已认领 rawPath 去重与「最旧等待优先」兜底，避免多个任务互相拿到对方的视频。
+  · 直连连接已复用同一条 Noise 通道（ensureDirectGateway 复用 activeConnection，connectInFlight 防止并发重复握手），不会为每个节点重新 session → wake → hatch token → Noise XX 握手。
+- 🎬 视频节点封面（#2479 图三）：修复直连视频（内存/IndexedDB 的 idb-media:// 引用）无法提取封面导致 段1–段4 一直是黑灰空框 + ▶ 的原因——封面提取前先把 idb-media:// 解析成可播放的 blob URL，成功抽帧后把海报以 idb-media:// 引用存入 IndexedDB 并写回节点 posterUrl；没有封面时的占位层改为顶部图标 + 底部一行提示 + 重生成封面小按钮，不再与居中播放键重叠。
+- 🔐 保留 v0.11.3 全部特性与加固：手绘可爱风主题（#FFFDF7 / #2D2A26 / #7CC4FA / #FFE58F）、LICENSE_ED25519_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic="（LICENSE_REQUIRE_ED25519_TOKEN = false）、**** 脱敏、手绘 LicenseGateModal、升级版 ErrorBoundary、APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆与资源压缩、音画同步、KeepAliveService 后台保活。
+- 版本号 0.11.4（versionCode 43），继续使用同一永久发布签名证书（v1+v2+v3）。
+- Windows 安装包同步升级到 v0.11.4。

@@ -157,8 +157,12 @@ const externalizedByDataUrl = new Map<string, string>();
  * reference. Returns the original URL unchanged when it is small enough for
  * localStorage or when IndexedDB is unavailable / the write fails.
  */
-export async function externalizeMediaUrl(url: string): Promise<string> {
-  if (!shouldExternalizeMediaUrl(url)) return url;
+export async function externalizeMediaUrl(
+  url: string,
+  opts?: { force?: boolean },
+): Promise<string> {
+  if (!url.startsWith("data:")) return url;
+  if (!opts?.force && !shouldExternalizeMediaUrl(url)) return url;
   const already = externalizedByDataUrl.get(url);
   if (already) return already;
   const adapter = await getAdapter();
