@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.6（原项目独立版）
+# Muse无限画布 Windows 版 v0.9.7（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.9.7（2026-12-22）**：同步安卓 v0.9.7：修复直连异步视频/图片「生成失败」误判（识别受理回复并等待文件返回，超时诚实报错）；左上角 × 返回首页即时切换；彻底移除 LiquidGlass 液态玻璃主题（清爽扁平底部 Tab 栏 / 分段控件 / 菜单 / 白卡片，零 backdrop-filter）；版本号 0.9.7。
 
 - **v0.9.6（2026-12-22）**：同步安卓 v0.9.6：删除冗余「本空间画布（自动识别）」卡片；底部 Tab 栏背景透明化（原生 AGSL 底栏 8%→2%→5% 通透玻璃，DOM 回退底栏同步透明）；新增多账号 Muse 账号池 + 视频额度不足自动切换下一个号（账号池管理、登录新账号/粘贴 Cookie 新增、自动重试与失效提示）；版本号 0.9.6。
 

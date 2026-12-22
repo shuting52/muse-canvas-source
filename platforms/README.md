@@ -4,8 +4,9 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.6 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 原生 AGSL 真液态玻璃底栏（Backdrop 折射+色散，真实采样底下的页面像素）/ 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.6 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 2026-12-22 | 安卓 | v0.9.7 | 修复异步视频/图片误判「生成失败」（识别「已经开始生成…」等受理回复，等待期间同时监听 subscribe 流 + 轮询 chat/history，视频/合成最长 8 分钟、图片/音频最长 3 分钟，收到文件自动回填；超时诚实报错并附最后回复；额度不足仍立即切号）；左上角 × 返回首页即时切换（保存转后台异步）；彻底移除 LiquidGlass 主题（删除原生 NativeLiquidTabBar.kt 的 AGSL 折射/色散/PixelCopy/弹簧物理，更新弹窗改为扁平白卡片，网页/Windows 底栏与分段控件/卡片/菜单全部改为清爽扁平样式，零 backdrop-filter）；versionCode 30 |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.7 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 清爽扁平底部 Tab 栏与白卡片（已彻底移除液态玻璃主题）/ 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.7 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`（独立后端）或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面；独立部署可在首页「后端」填 action 网关/流量池地址。说明 [`web/`](web/) |
 
 ## 后端 / 流量池怎么接

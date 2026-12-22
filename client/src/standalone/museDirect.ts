@@ -1432,7 +1432,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.6",
+          version: "0.9.7",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1577,6 +1577,60 @@ export function isAuthInvalidError(errText: string): boolean {
   const text = String(errText ?? "");
   if (!text) return false;
   return AUTH_INVALID_PATTERNS.some((re) => re.test(text));
+}
+
+// v0.9.7: Muse often acknowledges a generation request immediately with text
+// (「已经开始生成了：9:16 竖屏…」) and delivers the actual .mp4 / image /
+// audio later as an async follow-up. These phrases mean "accepted, working on
+// it" — NOT an immediate failure.
+const ASYNC_ACCEPTED_HINTS = [
+  "已经开始生成",
+  "已开始生成",
+  "开始生成",
+  "正在生成",
+  "正在制作",
+  "正在渲染",
+  "生成中",
+  "稍等",
+  "稍后发你",
+  "好了发你",
+  "生成好后",
+  "生成完成后",
+  "我先去生成",
+  "working on it",
+  "started generating",
+  "generating now",
+  "is generating",
+  "rendering",
+  "i'll send",
+  "i’ll send",
+  "will send",
+];
+
+/** True when Muse's text reply is an "accepted — generating in background" acknowledgement. */
+export function isAsyncAcceptedReply(text: string): boolean {
+  const t = String(text ?? "").toLowerCase();
+  if (!t.trim()) return false;
+  return ASYNC_ACCEPTED_HINTS.some((hint) => t.includes(hint));
+}
+
+// Explicit refusals / errors — fail fast instead of waiting out the async window.
+const EXPLICIT_REFUSAL_PATTERNS: RegExp[] = [
+  /无法(?:生成|制作|渲染|创建|完成)/,
+  /不能(?:生成|制作|渲染|创建)/,
+  /生成失败/,
+  /内容(?:违规|不符合|被拒)/,
+  /违反(?:了)?(?:内容|安全|社区)/,
+  /(?:can't|cannot|unable to|not able to|failed to)\s+(?:generate|create|produce|render|make)/i,
+  /(?:generation|render(?:ing)?)\s+failed/i,
+  /content\s+policy|violates?\s+(?:our\s+)?(?:policy|guidelines)|blocked by safety|safety\s+filter/i,
+];
+
+/** True when Muse's text reply is an explicit refusal / error (not an async ack). */
+export function isExplicitGenerationRefusal(text: string): boolean {
+  const t = String(text ?? "");
+  if (!t.trim()) return false;
+  return EXPLICIT_REFUSAL_PATTERNS.some((re) => re.test(t));
 }
 
 function failoverErrorText(e: unknown): string {
@@ -2833,6 +2887,7 @@ type DirectTurnDriver = {
   asyncWaitMs: number;
   quietAfterMediaMs: number;
   pollMs: number;
+  historyPollMs: number;
   /* test hooks */
   useBlueprintPrompt?: boolean;
 };
@@ -2841,6 +2896,7 @@ let directTurnDriverOverride: Partial<DirectTurnDriver> | null = null;
 
 const DEFAULT_DIRECT_ASYNC_WAIT_MS = 5 * 60 * 1000;
 const DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS = 20 * 1000;
+const DEFAULT_DIRECT_HISTORY_POLL_MS = 4500;
 
 function getDirectTurnDriver(): DirectTurnDriver {
   const def: DirectTurnDriver = {
@@ -2850,6 +2906,7 @@ function getDirectTurnDriver(): DirectTurnDriver {
     asyncWaitMs: DEFAULT_DIRECT_ASYNC_WAIT_MS,
     quietAfterMediaMs: DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS,
     pollMs: 1000,
+    historyPollMs: DEFAULT_DIRECT_HISTORY_POLL_MS,
   };
   return { ...def, ...(directTurnDriverOverride ?? {}) };
 }
@@ -3515,6 +3572,8 @@ type DirectJob = {
   params: Record<string, unknown>;
   referenceMedia: unknown[];
   status: "queued" | "running" | "done" | "failed" | "cancelled" | "awaiting-backfill";
+  /** v0.9.7: honest live note while waiting for an async generation file. */
+  progress?: string;
   agentRunId: string | null;
   resultMediaUrl: string;
   resultPosterUrl: string;
@@ -3740,6 +3799,241 @@ function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): Direct
   return media.filter((m) => m.kind === "image" || m.kind === "video" || m.kind === "audio");
 }
 
+function mediaLabelOfNodeType(nodeType: string): string {
+  return nodeType === "image" ? "图片" : nodeType === "video" || nodeType === "compose" ? "视频" : "音频";
+}
+
+function historyEventTsMs(e: Record<string, unknown>): number {
+  if (typeof e.ts_ms === "number") return e.ts_ms;
+  const raw = e.created_at ?? e.createdAt ?? e.ts ?? e.timestamp;
+  if (typeof raw === "number") return raw < 1e12 ? raw * 1000 : raw;
+  if (typeof raw === "string" && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+}
+
+function historyEventMessageId(e: Record<string, unknown>): string {
+  const direct = pickString(e, ["message_id", "messageId", "id"]);
+  if (direct) return direct;
+  const payload = e.payload;
+  if (payload && typeof payload === "object") {
+    return pickString(payload as Record<string, unknown>, ["message_id", "messageId", "id"]);
+  }
+  return "";
+}
+
+/**
+ * v0.9.7: start reading Muse's chat history for THIS turn only — events after
+ * our sent message (matched by message id) or, when the id isn't stored in
+ * history, events timestamped around/after the request. Old assistant messages
+ * before our turn are never re-matched as media.
+ */
+function extractTurnFromHistory(
+  events: Array<Record<string, unknown>>,
+  messageId: string,
+  startedAt: number,
+): { refs: DirectMediaRef[]; texts: string[] } {
+  const needle = messageId.trim();
+  let startIdx = -1;
+  if (needle) {
+    startIdx = events.findIndex((e) => historyEventMessageId(e) === needle);
+  }
+  let candidates: Array<Record<string, unknown>>;
+  if (startIdx >= 0) {
+    candidates = events.slice(startIdx + 1);
+  } else {
+    candidates = events.filter((e) => {
+      const ts = historyEventTsMs(e);
+      return ts > 0 && ts >= startedAt - 5000;
+    });
+  }
+  const refs: DirectMediaRef[] = [];
+  const texts: string[] = [];
+  for (const e of candidates) {
+    const evName = String(e.event_name ?? e.event ?? "");
+    if (evName === "message.user" || evName === "delta.user") continue;
+    extractMediaRefs(e, refs);
+    if (evName === "message.assistant") {
+      const t =
+        typeof e.display_text === "string"
+          ? e.display_text
+          : typeof e.content === "string"
+            ? e.content
+            : typeof e.text === "string"
+              ? e.text
+              : "";
+      if (t.trim()) texts.push(t.trim());
+    }
+  }
+  return { refs, texts };
+}
+
+type AsyncGenerationWaitResult = {
+  media: DirectMediaRef[];
+  lastText: string;
+  followUps: string[];
+  timedOut: boolean;
+};
+
+/**
+ * v0.9.7: after Muse accepts a generation request and replies with text only,
+ * keep listening on the live /chat/subscribe stream AND poll /chat/history
+ * periodically until the generated file arrives or the generous window expires.
+ *
+ *   - video / compose: wait up to timings.videoMs (default 8 min)
+ *   - image / audio:   wait up to timings.imageMs / audioMs (default 3 min)
+ */
+async function waitForAsyncGenerationMedia(params: {
+  nodeType: string;
+  messageId: string;
+  initialText: string;
+  startedAt: number;
+  signal?: AbortSignal;
+  onProgress?: (note: string) => void;
+}): Promise<AsyncGenerationWaitResult> {
+  const driver = getDirectTurnDriver();
+  const gw = driver.getGateway();
+  const timings = generationTimings;
+  const waitMs =
+    params.nodeType === "video" || params.nodeType === "compose"
+      ? timings.videoMs
+      : params.nodeType === "image"
+        ? timings.imageMs
+        : timings.audioMs;
+  const deadline = Math.max(Date.now() + 1000, params.startedAt + Math.max(50, waitMs));
+  const pollMs = Math.max(10, driver.pollMs || 1000);
+  const historyPollMs = Math.max(10, driver.historyPollMs || DEFAULT_DIRECT_HISTORY_POLL_MS);
+  const refs: DirectMediaRef[] = [];
+  const followUps: string[] = [];
+  const seenTexts = new Set<string>();
+  const initial = params.initialText.trim();
+  if (initial) seenTexts.add(initial);
+  let lastText = initial;
+  let wake: (() => void) | null = null;
+  const notify = (): void => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+  const addRefs = (found: DirectMediaRef[]): void => {
+    for (const ref of found) {
+      if (!ref.rawPath || refs.some((x) => x.rawPath === ref.rawPath)) continue;
+      refs.push(ref);
+    }
+  };
+  const addText = (t: string): void => {
+    const cleaned = t.trim();
+    if (!cleaned || seenTexts.has(cleaned)) return;
+    seenTexts.add(cleaned);
+    followUps.push(cleaned);
+    lastText = cleaned;
+  };
+
+  try {
+    params.onProgress?.("Muse 已开始生成，正在等待文件返回…");
+  } catch {
+    /* ignore */
+  }
+
+  // Live stream listener: delta.presentation / widget.state_updated /
+  // task.status carry async presentations; message.assistant carries the
+  // follow-up "video is ready" message.
+  const listener = (obj: Record<string, unknown>): void => {
+    const tsMs = typeof obj.ts_ms === "number" ? obj.ts_ms : 0;
+    if (tsMs > 0 && tsMs < params.startedAt - 5000) return;
+    const ev = typeof obj.event === "string" ? obj.event : "";
+    const payload =
+      obj.payload && typeof obj.payload === "object"
+        ? (obj.payload as Record<string, unknown>)
+        : {};
+    const found: DirectMediaRef[] = [];
+    extractMediaRefs(payload, found);
+    if (found.length) {
+      const before = refs.length;
+      addRefs(found);
+      if (refs.length !== before) notify();
+    }
+    if (ev === "message.assistant" || ev === "delta.message_done") {
+      const t =
+        ev === "message.assistant"
+          ? typeof payload.display_text === "string"
+            ? payload.display_text
+            : typeof payload.content === "string"
+              ? payload.content
+              : typeof payload.text === "string"
+                ? payload.text
+                : ""
+          : extractTranscriptText(payload);
+      if (t.trim()) {
+        addText(t);
+        notify();
+      }
+    }
+  };
+  const removeListener = gw ? gw.addChatListener(listener) : () => undefined;
+
+  let nextHistoryPollAt = 0;
+  try {
+    while (Date.now() < deadline) {
+      if (params.signal?.aborted) break;
+      if (mediaMatchesNodeType(refs, params.nodeType).length > 0) break;
+      // Connection gone: neither the live stream nor history can deliver the file.
+      if (!gw || gw.isClosed) break;
+      const now = Date.now();
+      if (gw && !gw.isClosed && now >= nextHistoryPollAt) {
+        nextHistoryPollAt = now + historyPollMs;
+        try {
+          const res = await gw.request(
+            "GET",
+            "/chat/history?limit=40&transcript_mode=messages",
+            undefined,
+            undefined,
+            15000,
+          );
+          if (res.status >= 200 && res.status < 300 && res.bodyText) {
+            const data = JSON.parse(res.bodyText) as {
+              result?: { chat_events?: Array<Record<string, unknown>> };
+            };
+            const events = Array.isArray(data?.result?.chat_events)
+              ? data.result!.chat_events!
+              : [];
+            const turn = extractTurnFromHistory(events, params.messageId, params.startedAt);
+            addRefs(turn.refs);
+            for (const t of turn.texts) addText(t);
+          }
+        } catch {
+          /* keep waiting through transient history errors */
+        }
+      }
+      if (mediaMatchesNodeType(refs, params.nodeType).length > 0) break;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const sleepMs = Math.min(pollMs, Math.max(10, remaining));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          if (wake === resolve) wake = null;
+          resolve();
+        }, sleepMs);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+  } finally {
+    removeListener();
+  }
+  const matched = mediaMatchesNodeType(refs, params.nodeType);
+  return {
+    media: matched.length > 0 ? refs : [],
+    lastText,
+    followUps,
+    timedOut: matched.length === 0,
+  };
+}
+
 async function directEnqueueGeneration(
   args: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
@@ -3823,6 +4117,7 @@ async function directEnqueueGeneration(
               ? timings.audioMs
               : timings.textMs;
       const res = await runWithAccountFailover(async () => {
+        const askStartedAt = Date.now();
         const r = await getDirectTurnDriver().ask(instruction, {
           timeoutMs,
           // Generated media arrives as a separate assistant presentation after
@@ -3844,21 +4139,52 @@ async function directEnqueueGeneration(
           },
           signal: controller.signal,
         });
+        if (!isMedia) return r;
+        const matchedNow = mediaMatchesNodeType(r.media ?? [], nodeType);
+        if (matchedNow.length > 0) return r;
+        const replyText = (r.text || "").trim();
         // v0.9.6: a quota / auth error may come back as a plain text reply
         // with no media (e.g. "You've reached your weekly limit"). Throw so
         // the pool can switch accounts and retry.
-        if (isMedia && (!r.media || r.media.length === 0) && r.text) {
-          if (isQuotaExhaustedError(r.text) || isAuthInvalidError(r.text)) {
-            throw new Error(r.text);
-          }
+        if (replyText && (isQuotaExhaustedError(replyText) || isAuthInvalidError(replyText))) {
+          throw new Error(replyText);
         }
-        return r;
+        if (!replyText) return r;
+        // Explicit refusal / generation error → fail honestly without waiting.
+        if (isExplicitGenerationRefusal(replyText) && !isAsyncAcceptedReply(replyText)) return r;
+        // v0.9.7: Muse accepted the generation request in text and sends the
+        // real file asynchronously later (「已经开始生成了：9:16 竖屏…」). Wait
+        // for the follow-up media instead of failing immediately. Video/image
+        // jobs treat any non-error acknowledgement as accepted; other kinds
+        // wait when the reply clearly says it's generating.
+        const wantsAsyncWait =
+          isAsyncAcceptedReply(replyText) ||
+          nodeType === "video" ||
+          nodeType === "compose" ||
+          nodeType === "image";
+        if (!wantsAsyncWait) return r;
+        const waited = await waitForAsyncGenerationMedia({
+          nodeType,
+          messageId: r.messageId || "",
+          initialText: replyText,
+          startedAt: askStartedAt,
+          signal: controller.signal,
+          onProgress: (note) => updateJob({ progress: note }),
+        });
+        if (controller.signal.aborted) return r;
+        return {
+          ...r,
+          text: waited.lastText || r.text,
+          followUps: [...(r.followUps ?? []), ...waited.followUps],
+          media: [...(r.media ?? []), ...waited.media],
+        };
       });
 
       if (controller.signal.aborted) {
         updateJob({
           status: "cancelled",
           error: "已停止生成",
+          progress: "",
           finishedAt: new Date().toISOString(),
         });
         return;
@@ -3884,6 +4210,7 @@ async function directEnqueueGeneration(
           // Script nodes render a storyboard table: parse rows from the text
           // (falls back to one shot carrying the whole reply).
           resultShots: nodeType === "script" ? parseScriptShotsFromText(textOut) : [],
+          progress: "",
           finishedAt: new Date().toISOString(),
           error: "",
         });
@@ -3895,9 +4222,10 @@ async function directEnqueueGeneration(
         updateJob({
           status: "failed",
           error:
-            `直连模式下 Muse 没有返回可下载的${nodeType === "image" ? "图片" : nodeType === "video" || nodeType === "compose" ? "视频" : "音频"}文件` +
+            `直连模式下 Muse 没有返回可下载的${mediaLabelOfNodeType(nodeType)}文件` +
             (res.text ? `（只回复了文字：「${excerpt(res.text, 80)}」）` : "（没有收到回复）") +
-            "。可以到 muse.ai 网页版查看，或在「··· → 后端」配置有权限的 Muse 空间 / 自定义后端。",
+            "。Muse 可能还在后台生成，可以稍后到 muse.ai 网页版查看，或重新点生成再试；也可以在「··· → 后端」配置有权限的 Muse 空间 / 自定义后端。",
+          progress: "",
           finishedAt: new Date().toISOString(),
         });
         return;
@@ -3922,6 +4250,7 @@ async function directEnqueueGeneration(
         resultPosterUrl: nodeType === "image" ? "" : posterOrThumb,
         resultThumbUrl: nodeType === "image" ? first : "",
         resultText: res.text || "",
+        progress: "",
         finishedAt: new Date().toISOString(),
       });
     } catch (e) {
@@ -3937,6 +4266,7 @@ async function directEnqueueGeneration(
         updateJob({
           status: "failed",
           error: `直连生成失败：${message}`,
+          progress: "",
           finishedAt: new Date().toISOString(),
         });
       }
@@ -3987,6 +4317,7 @@ function directCancelGeneration(args: Record<string, unknown>): Record<string, u
   }
   job.status = "cancelled";
   job.error = "已停止生成";
+  job.progress = "";
   job.finishedAt = new Date().toISOString();
   job.updatedAt = job.finishedAt;
   writeJobs(jobs);

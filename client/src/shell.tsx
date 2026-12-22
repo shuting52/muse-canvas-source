@@ -166,30 +166,26 @@ export function App() {
     [pushHistory],
   );
 
-  // 返回主页 button: the workspace has already flushed autosave
-  // before calling this. Prefer a real history back so the browser
-  // back/forward stack stays truthful; fall back to plain state.
+  // 返回主页 button: v0.9.7 — switch to Home IMMEDIATELY on tap so the very
+  // next frame paints the Home Page. History bookkeeping and any pending
+  // autosave flush run afterwards in the background (the workspace also
+  // flushes from its unmount effect).
   const backHome = useCallback(async (): Promise<boolean> => {
     rememberCurrentCanvas(null);
-    const state = window.history.state as HistoryState;
-    if (state?.museCanvasScreen?.kind === "canvas") {
-      const leavingCanvasId =
-        screenRef.current.kind === "canvas" ? screenRef.current.canvasId : null;
-      window.history.back();
-      // popstate flips the screen; if the shell swallows it, the
-      // timeout below still lands the user on the home page (only
-      // if they have not already opened another canvas meanwhile).
-      window.setTimeout(() => {
-        if (
-          screenRef.current.kind === "canvas" &&
-          screenRef.current.canvasId === leavingCanvasId
-        ) {
-          setScreen({ kind: "home" });
-        }
-      }, 350);
-      return true;
-    }
     setScreen({ kind: "home" });
+    try {
+      const state = window.history.state as HistoryState;
+      if (state?.museCanvasScreen?.kind === "canvas") {
+        // Fire-and-forget: popstate lands us on the previous (home) entry.
+        // We already switched React state, so even if popstate is swallowed
+        // the UI is Home right now.
+        window.history.back();
+      } else {
+        window.history.replaceState({ museCanvasScreen: { kind: "home" } }, "");
+      }
+    } catch {
+      /* history unavailable in this shell: in-page state still works */
+    }
     return true;
   }, []);
 
@@ -221,12 +217,13 @@ export function App() {
         setScreen(target);
         return;
       }
-      // Back to home: flush any pending canvas edits in the
-      // background (the workspace also flushes on unmount), then
-      // show the project list.
+      // Back to home: show the project list right away, then flush any
+      // pending canvas edits in the background (deferred one macrotask so
+      // the Home Page paints first).
       rememberCurrentCanvas(null);
-      void flushRef.current?.();
       setScreen({ kind: "home" });
+      const runFlush = flushRef.current;
+      if (runFlush) window.setTimeout(() => void runFlush(), 0);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);

@@ -68,8 +68,6 @@ class MainActivity : Activity() {
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS.
     private var nativeWs: NativeWsBridge? = null
-    // v0.9.5: native AGSL Liquid Glass bottom tab bar (Home Page only).
-    private var nativeTabBar: NativeLiquidTabBarController? = null
 
     // WebView methods may ONLY be called on the UI thread. @JavascriptInterface
     // methods run on the background "JavaBridge" thread, and touching
@@ -176,10 +174,6 @@ class MainActivity : Activity() {
         cachedUserAgent = webView.settings.userAgentString
         val wsBridge = NativeWsBridge(webView) { cachedUserAgent }
         nativeWs = wsBridge
-        // v0.9.5: native AGSL Liquid Glass bottom tab bar. Constructed now,
-        // attached in root.post AFTER setContentView (v0.9.1/v0.9.2 crash lesson).
-        val liquidTabBar = NativeLiquidTabBarController(this, root, webView)
-        nativeTabBar = liquidTabBar
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -423,38 +417,6 @@ class MainActivity : Activity() {
                 runOnUiThread { toast(msg) }
             }
 
-            // ---- v0.9.5 native AGSL Liquid Glass bottom tab bar ----
-            @android.webkit.JavascriptInterface
-            fun hasNativeLiquidTabBar(): Boolean = liquidTabBar.isAvailable()
-
-            @android.webkit.JavascriptInterface
-            fun setLiquidTabBarVisible(visible: Boolean) {
-                runOnUiThread {
-                    runCatching { liquidTabBar.setVisible(visible) }
-                }
-            }
-
-            @android.webkit.JavascriptInterface
-            fun setLiquidTabBarSelected(index: Int) {
-                runOnUiThread {
-                    runCatching { liquidTabBar.setSelectedIndex(index) }
-                }
-            }
-
-            @android.webkit.JavascriptInterface
-            fun setLiquidTabBarItems(json: String) {
-                runOnUiThread {
-                    runCatching { liquidTabBar.setItemsJson(json) }
-                }
-            }
-
-            @android.webkit.JavascriptInterface
-            fun notifyLiquidTabBarScroll() {
-                runOnUiThread {
-                    runCatching { liquidTabBar.notifyScroll() }
-                }
-            }
-
             // ---- v0.9.0 native OkHttp WebSocket bridge (Noise WS) ----
             // Lets the page open wss://hatch.metaaivm.com/v1/noise with a
             // real browser Origin / clean Chrome UA / cookies and report the
@@ -563,7 +525,6 @@ class MainActivity : Activity() {
         // never let an OEM system-bar quirk crash launch.
         root.post {
             runCatching { applyLightSystemBars() }
-            runCatching { liquidTabBar.attach() }
         }
         webView.loadUrl(entryUrl())
         checkUpdate(manual = false)
@@ -571,7 +532,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        runCatching { nativeTabBar?.onHostResume() }
         val pending = pendingInstall
         if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstall = null
@@ -580,7 +540,6 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        runCatching { nativeTabBar?.onHostPause() }
         super.onPause()
     }
 
@@ -596,8 +555,6 @@ class MainActivity : Activity() {
             /* ignore */
         }
         nativeWs = null
-        runCatching { nativeTabBar?.destroy() }
-        nativeTabBar = null
         super.onDestroy()
     }
 
@@ -790,7 +747,7 @@ class MainActivity : Activity() {
             }
             append("点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。")
         }
-        // v0.8.9: light-blue gradient liquid-glass dialog (GlassDialogs.kt).
+        // Clean flat light-blue/white update dialog (GlassDialogs.kt; Liquid Glass removed in v0.9.7).
         GlassDialogs.showUpdateDialog(
             context = this,
             versionName = name,

@@ -813,6 +813,13 @@ function formatElapsed(startedAt: string | null, now: number): string {
   return m > 0 ? `已等 ${m} 分 ${String(rest).padStart(2, "0")} 秒` : `已等 ${rest} 秒`;
 }
 
+/** v0.9.7: honest live note from a direct job (e.g. 「Muse 已开始生成，正在等待文件返回…」). */
+function jobProgressNote(job: GenJob | null): string {
+  if (!job) return "";
+  const p = (job as unknown as { progress?: unknown }).progress;
+  return typeof p === "string" ? p.trim() : "";
+}
+
 /* ------------------------------------------------------------------ */
 /* 生成配置 hub: input counts + assembled prompt                        */
 /*                                                                    */
@@ -2702,9 +2709,11 @@ function ConfigCard({
           <span aria-hidden="true" className="h-3 w-3 animate-spin rounded-full border-2 border-cyan-300/25 border-t-cyan-300" />
           {genJob?.error?.startsWith("验字未通过")
             ? "验字发现错字，正在自动修字/重生成…"
-            : genJob?.status === "queued" || queueAhead > 0
-              ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个生成任务` : ""}`
-              : "生成中"}
+            : jobProgressNote(genJob)
+              ? jobProgressNote(genJob)
+              : genJob?.status === "queued" || queueAhead > 0
+                ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个生成任务` : ""}`
+                : "生成中"}
           <span className="text-[var(--dim)]">
             {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)} · 好了自动填回下游节点
           </span>
@@ -3559,8 +3568,7 @@ function NodeCard({
             top: TITLE_H,
             width: w,
             height: h,
-            background: "rgba(10,10,14,0.72)",
-            backdropFilter: "blur(2px)",
+            background: "rgba(10,10,14,0.82)",
           }}
         >
           <span
@@ -3570,9 +3578,11 @@ function NodeCard({
           <p className="text-sm font-medium text-cyan-100">
             {genJob?.error?.startsWith("验字未通过")
               ? "验字发现错字，正在自动修字/重生成…"
-              : genJob?.status === "queued" || queueAhead > 0
-                ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个` : "，马上开始生成…"}`
-                : "生成中…"}
+              : jobProgressNote(genJob)
+                ? jobProgressNote(genJob)
+                : genJob?.status === "queued" || queueAhead > 0
+                  ? `排队中${queueAhead > 0 ? ` · 前面还有 ${queueAhead} 个` : "，马上开始生成…"}`
+                  : "生成中…"}
           </p>
           <p className="text-xs text-[#b9b9c2]">
             {formatElapsed(node.generationStartedAt ?? genJob?.createdAt ?? null, now)}
@@ -3979,9 +3989,7 @@ function Seg<T extends string | number>({
   options: Array<{ value: T; label: string }>;
   onChange: (v: T) => void;
 }) {
-  // Liquid Glass Segmented (@moerat/liquid-glass): draggable spring pill with
-  // WebGL2 refraction; falls back to a frosted capsule when the engine can't
-  // start (e.g. a WebView without WebGL2).
+  // v0.9.7: flat clean segmented control (Liquid Glass theme removed).
   const current = options.find((opt) => opt.value === value) ?? options[0];
   return (
     <div className="flex items-center gap-1" role="group" aria-label={label}>
@@ -6142,21 +6150,27 @@ export function CanvasWorkspace({
   // Browser/phone back or a canvas switch unmounts the workspace:
   // fire the pending save from the still-live refs so the last
   // edits land server-side even without the 返回主页 button.
+  // v0.9.7: defer the full-document save to the next macrotask so
+  // unmounting the canvas never blocks the Home Page paint.
   useEffect(
     () => () => {
-      if (dirtyRef.current) void flushSaveRef.current();
+      if (dirtyRef.current) {
+        const run = flushSaveRef.current;
+        window.setTimeout(() => void run(), 0);
+      }
     },
     [],
   );
 
-  const handleBackHome = useCallback(async () => {
-    const saved = await flushSave();
-    if (!saved) {
-      showToast("还没保存成功，先点顶部保存状态重试，再返回主页");
-      return;
-    }
-    await onBackHome();
-  }, [flushSave, onBackHome, showToast]);
+  // v0.9.7: tapping the top-left × returns Home instantly. The view
+  // switch happens synchronously (next frame paints Home); the pending
+  // save (which serializes the whole canvas document) is flushed in the
+  // background afterwards.
+  const handleBackHome = useCallback(() => {
+    const run = flushSaveRef.current;
+    void onBackHome();
+    window.setTimeout(() => void run(), 0);
+  }, [onBackHome]);
 
   useEffect(() => {
     if (!loaded || !dirtyRef.current) return;

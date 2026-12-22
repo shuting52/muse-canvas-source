@@ -1,7 +1,7 @@
 // Home page = airy light-blue creation desk (v0.9.3).
 //
 // Fresh sky-blue gradient background (#EBF7FF → #CFE9FF → #B0DAFF) with
-// crisp deep-navy typography and translucent white glass cards & menus,
+// crisp deep-navy typography and crisp white cards & menus,
 // compact top bar (brand + Muse.ai connection pill + ··· GlassMenu), a
 // prominent「+ 新建画布创作」hero card with a quick prompt input that expands
 // to the full composer, a horizontal rail of recent projects, a 热门模型
@@ -17,17 +17,15 @@
 // v0.8.7: X prompt cards keep only cover/play/title; preview video plays
 // unmuted with a tap-to-unmute fallback if autoplay with sound is blocked.
 // (GlassTabBar / GlassTab, GlassSegmented / GlassSegmentedItem, GlassMenu
-// family) for the whole Home Page. The @moerat/liquid-glass WebGL2 <GlassScene>
-// / OffscreenCanvas worker glitched on Android WebView (solid white boxes over
-// media thumbnails, flickering tab bar, vanishing icons), so it is no longer
-// imported anywhere in the app. The bottom tab bar is a crystal-clear
-// transparent capsule (no frosted blur) with the sliding pill under crisp
-// icons/labels, pointer drag-to-switch, rubber-band stretch and scroll-dock.
+// family) for the whole Home Page. v0.9.7 removed the Liquid Glass theme
+// completely: no WebGL / no AGSL / no backdrop-filter — the components are now
+// clean flat rounded controls, and the bottom tab bar is a crisp white capsule
+// with a sky-blue active pill (#E6F2FF / #0F7AF5) that docks away on scroll.
 //
-// Bottom navigation is the Liquid Glass Tab Bar (pure CSS, ./liquidGlass):
+// Bottom navigation (./liquidGlass):
 // 首页 / 作品 / 技能 / 我的 — every tab is a real view:
 //   • 首页: hero, recent projects, hot models, featured picks
-//   • 作品: 我的作品 / 推荐案例 (Liquid Glass Segmented) + backup + 待发布
+//   • 作品: 我的作品 / 推荐案例 (flat segmented control) + backup + 待发布
 //   • 技能: full 创作精选 grid with category pills + search
 //   • 我的: Muse.ai account (login / auto-detected status / logout), backend,
 //           API key, 三端下载, 检查更新, storage stats
@@ -779,17 +777,6 @@ type PlazaCard =
 
 type HomeTab = "home" | "works" | "skills" | "me";
 
-// v0.9.5: native Android AGSL Liquid Glass bottom tab bar order. The native
-// bar mirrors the same four tabs (index -> id) and calls back
-// `window.__museSelectHomeTab(id)` when tapped or dragged.
-const HOME_TAB_ORDER = ["home", "works", "skills", "me"] as const;
-const HOME_TAB_ITEMS = [
-  { id: "home", label: "首页", icon: "home" },
-  { id: "works", label: "作品", icon: "works" },
-  { id: "skills", label: "技能", icon: "skills" },
-  { id: "me", label: "我的", icon: "me" },
-] as const;
-
 /* 顶部打字机标语: kept from the creation desk (「淑婷画布」只要你有想法，
    我都能帮你搞定。), restyled for the dark LibTV home. */
 const SLOGAN = "「淑婷画布」只要你有想法，我都能帮你搞定。";
@@ -942,20 +929,8 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.9.6");
+  const [versionName, setVersionName] = useState("0.9.7");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
-  // v0.9.5: true on Android builds that draw the native AGSL liquid glass
-  // bottom tab bar. When true the duplicate DOM GlassTabBar is hidden.
-  // Initialised lazily so the DOM bar never flashes for a frame on Android.
-  const [nativeTabBar, setNativeTabBar] = useState(() => {
-    try {
-      return Boolean(window.MuseAndroid?.hasNativeLiquidTabBar?.());
-    } catch {
-      return false;
-    }
-  });
-  // Keyboard open (WebView resized by IME) -> hide the native bar.
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
     if (tabbarMinimizedRef.current === next) return;
@@ -970,12 +945,6 @@ export function HomePage({
   const handleHomeScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    // v0.9.5: let the native AGSL tab bar re-capture the pixels behind it.
-    try {
-      window.MuseAndroid?.notifyLiquidTabBarScroll?.();
-    } catch {
-      /* not android */
-    }
     const top = el.scrollTop;
     const last = lastScrollTopRef.current;
     const delta = top - last;
@@ -1103,13 +1072,11 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.9.6");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.9.7");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
-      setNativeTabBar(Boolean(window.MuseAndroid?.hasNativeLiquidTabBar?.()));
     } catch {
       /* not android */
-      setNativeTabBar(false);
     }
   }, []);
 
@@ -1194,111 +1161,8 @@ export function HomePage({
     lastScrollTopRef.current = 0;
     window.setTimeout(() => {
       scrollRef.current?.scrollTo({ top: 0 });
-      try {
-        window.MuseAndroid?.notifyLiquidTabBarScroll?.();
-      } catch {
-        /* not android */
-      }
     }, 0);
   }, []);
-
-  // v0.9.5: native Android AGSL Liquid Glass bottom tab bar. When the native
-  // bar is present we hide the DOM GlassTabBar and keep the two sides in sync:
-  // JS pushes selected index + visibility (hidden inside modals/drawers/keyboard),
-  // native calls `window.__museSelectHomeTab(id)` for taps and spring drags.
-  const nativeTabBarVisible =
-    nativeTabBar &&
-    !xPrompt &&
-    !detail &&
-    !renameModalCanvas &&
-    !deleting &&
-    !downloadsOpen &&
-    !apiKeysOpen &&
-    !backendOpen &&
-    !menuOpen &&
-    !keyboardOpen;
-
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    window.__museSelectHomeTab = (id: string) => {
-      if (id === "home" || id === "works" || id === "skills" || id === "me") {
-        switchTab(id);
-      }
-    };
-    return () => {
-      if (window.__museSelectHomeTab) window.__museSelectHomeTab = undefined;
-    };
-  }, [nativeTabBar, switchTab]);
-
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    try {
-      window.MuseAndroid?.setLiquidTabBarItems?.(JSON.stringify(HOME_TAB_ITEMS));
-    } catch {
-      /* ignore */
-    }
-  }, [nativeTabBar]);
-
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    try {
-      const index = HOME_TAB_ORDER.indexOf(tab);
-      window.MuseAndroid?.setLiquidTabBarSelected?.(index < 0 ? 0 : index);
-    } catch {
-      /* ignore */
-    }
-  }, [nativeTabBar, tab]);
-
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    try {
-      window.MuseAndroid?.setLiquidTabBarVisible?.(nativeTabBarVisible);
-    } catch {
-      /* ignore */
-    }
-  }, [nativeTabBar, nativeTabBarVisible]);
-
-  // Leaving the Home Page (entering the infinite canvas editor) unmounts this
-  // component -> hide the native bar right away.
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    return () => {
-      try {
-        window.MuseAndroid?.setLiquidTabBarVisible?.(false);
-      } catch {
-        /* ignore */
-      }
-    };
-  }, [nativeTabBar]);
-
-  // Keyboard (IME) open detection: WebView resizes (adjustResize), so
-  // window.innerHeight drops sharply. Track the tallest height seen so far
-  // and re-baseline after an orientation flip.
-  useEffect(() => {
-    if (!nativeTabBar) return;
-    let stableHeight = window.innerHeight;
-    const measure = () => {
-      const h = window.innerHeight;
-      if (h > stableHeight) stableHeight = h;
-      setKeyboardOpen(stableHeight - h > 140);
-    };
-    const resetOrientation = () => {
-      window.setTimeout(() => {
-        stableHeight = window.innerHeight;
-        setKeyboardOpen(false);
-      }, 350);
-    };
-    const mql = window.matchMedia?.("(orientation: portrait)");
-    window.addEventListener("resize", measure);
-    window.visualViewport?.addEventListener("resize", measure);
-    mql?.addEventListener?.("change", resetOrientation);
-    measure();
-    return () => {
-      window.removeEventListener("resize", measure);
-      window.visualViewport?.removeEventListener("resize", measure);
-      mql?.removeEventListener?.("change", resetOrientation);
-    };
-  }, [nativeTabBar]);
 
   const startMuseLogin = useCallback(() => {
     if (museBusy) return;
@@ -3401,7 +3265,7 @@ export function HomePage({
       </section>
 
       <p className="mt-5 pb-2 text-center text-[11px] leading-relaxed text-white/25">
-        Muse无限画布 v{versionName} · 浅蓝渐变首页 / 轻量玻璃 · 数据只保存在本机（或你的 Muse 空间）
+        Muse无限画布 v{versionName} · 浅蓝渐变首页 / 清爽扁平 · 数据只保存在本机（或你的 Muse 空间）
       </p>
     </>
   );
@@ -3551,35 +3415,30 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Pure-CSS Liquid Glass bottom tab bar (zero WebGL → no white flash).
-          Crystal-clear transparent capsule, no frosted blur. Docks away while
-          scrolling down, springs back on scroll-up / tap.
-          v0.9.5: on Android builds with the native AGSL Liquid Glass tab bar
-          (NativeLiquidTabBar.kt) this DOM bar is hidden; the native overlay
-          draws the same four tabs and the scroll container keeps pb-36 so
-          content still clears the floating bar. */}
-      {!nativeTabBar && (
-        <div
-          className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
-        >
-          <div className="app-tabbar pointer-events-auto">
-            <GlassTabBar
-              value={tab}
-              onValueChange={(v) => {
-                if (v === "home" || v === "works" || v === "skills" || v === "me") {
-                  switchTab(v);
-                }
-              }}
-              aria-label="主导航"
-            >
-              <GlassTab value="home" icon={<IconHome size={26} />} label="首页" />
-              <GlassTab value="works" icon={<IconCanvasTab size={26} />} label="作品" />
-              <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
-              <GlassTab value="me" icon={<IconUser size={26} />} label="我的" />
-            </GlassTabBar>
-          </div>
+      {/* Clean flat DOM bottom tab bar (v0.9.7): white capsule, sky-blue
+          active pill (#E6F2FF / #0F7AF5), subtle border, zero backdrop-filter,
+          zero liquid-glass rim / spring gimmicks. Docks away while scrolling
+          down and comes back on scroll-up / tap. */}
+      <div
+        className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
+      >
+        <div className="app-tabbar pointer-events-auto">
+          <GlassTabBar
+            value={tab}
+            onValueChange={(v) => {
+              if (v === "home" || v === "works" || v === "skills" || v === "me") {
+                switchTab(v);
+              }
+            }}
+            aria-label="主导航"
+          >
+            <GlassTab value="home" icon={<IconHome size={26} />} label="首页" />
+            <GlassTab value="works" icon={<IconCanvasTab size={26} />} label="作品" />
+            <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
+            <GlassTab value="me" icon={<IconUser size={26} />} label="我的" />
+          </GlassTabBar>
         </div>
-      )}
+      </div>
 
       {/* v0.9.6: account-pool notice banner (quota auto-switch etc.) */}
       {poolNotice && (
@@ -4122,7 +3981,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.9.6</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.9.7</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
