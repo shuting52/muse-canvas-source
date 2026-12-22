@@ -13469,7 +13469,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {selectedIds.length > 1 && !dragActive && (
-          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-20 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+94px)] max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-30 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+94px)] max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
