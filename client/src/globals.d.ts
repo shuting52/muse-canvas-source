@@ -43,6 +43,20 @@ interface MuseNativeBridge {
   wsSendBinary?: (connId: string, base64Data: string) => void;
   wsSendText?: (connId: string, text: string) => void;
   wsClose?: (connId: string, code: number, reason: string) => void;
+  /**
+   * v0.9.5 Android native AGSL Liquid Glass bottom tab bar (MainActivity,
+   * NativeLiquidTabBar.kt). `hasNativeLiquidTabBar()` is true on Android
+   * builds that draw the bottom tabs natively, so the DOM GlassTabBar is hidden.
+   */
+  hasNativeLiquidTabBar?: () => boolean;
+  /** Show/hide the native bar (hidden inside modals, drawers, and by native IME). */
+  setLiquidTabBarVisible?: (visible: boolean) => void;
+  /** Selected tab index (0=home, 1=works, 2=skills, 3=me). */
+  setLiquidTabBarSelected?: (index: number) => void;
+  /** JSON array of { id, label } items for the native bar. */
+  setLiquidTabBarItems?: (json: string) => void;
+  /** Ask the native bar to re-capture the WebView pixels behind the glass. */
+  notifyLiquidTabBarScroll?: () => void;
 }
 
 interface Window {
@@ -51,6 +65,8 @@ interface Window {
   __museAuthChanged?: () => void;
   /** Native WebSocket bridge -> JS event hook: (connId, type, payloadJson). */
   __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;
+  /** Native AGSL tab bar -> JS tab selection callback (home|works|skills|me). */
+  __museSelectHomeTab?: (tabId: string) => void;
 }
 
 declare module "*.css";

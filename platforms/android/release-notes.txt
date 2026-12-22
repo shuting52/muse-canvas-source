@@ -1,9 +1,13 @@
-v0.9.4 修复剧本填回死循环 + 解锁图片视频生成 + 清理空间地址 UI + Liquid Glass 交互升级
+v0.9.5 安卓原生 AGSL 真液态玻璃底栏（Kyant Backdrop 折射+色散） + 首页玻璃卡片彩虹高光边
 
-- 修复「第1集剧本」填回死循环：完成后节点立即结束生成中并清空 generationJobId（不再一直转圈），已填回通知按 (jobId, nodeId) 全局去重只弹一次；并修复直连模式完成后状态没写回本机画布、被画布轮询用旧快照改回「生成中」导致反复弹出「生成好了，已填回节点」的根因
-- 解锁图片 / 视频生成：直连模式生成任务向 Muse 发送明确的出图 / 出视频指令（不要只回文字计划），监听并下载 delta.presentation / 工作区媒体回填节点；图片 / 视频 / 音频各有清晰超时，超时或只回文字时诚实失败并给出原因，不再无限转圈，也不会永远卡住后续节点
-- 剧本节点直连生成自动把回复解析成分镜表（镜号 / 时长 / 景别 / 画面提示词 / 台词）填回节点；停止生成立即中止当前直连任务并清除节点转圈
-- 移除用不到的「Muse 空间地址 / Slug」设置界面（当前空间 / 收起空间地址 / 空间链接输入框），只保留干净的 Muse 直连与可选自定义后端地址
-- Liquid Glass 交互物理升级（纯 CSS，无 WebGL2、无 backdrop-filter 叠加）：GlassSegmented 支持指针拖拽跟手、速度拉伸、边缘橡皮筋、松手弹簧回弹；GlassTabBar 拖拽切换加放大液态镜头与图标回弹；GlassMenu 以触发器边角为原点弹性展开 / 收起，悬停滑动的共享液态高亮胶囊与按压缩放反馈
-- Windows 安装包同步升级到 v0.9.4
-- 版本号 0.9.4（versionCode 27），继续使用同一永久发布签名证书（v1+v2+v3）
+- 全新安卓原生 AGSL 液态玻璃底部 Tab 栏（API 33+ 硬件 RuntimeShader）：
+  - 移植 Kyant Backdrop 2.0.1 的 RoundedRectRefractionWithDispersion 着色器（圆角矩形 SDF 折射 + 7 通道红橙黄绿青蓝紫色散 / 彩虹边缘），无磨砂、通透清晰，符合「底部 tab 背景不要磨砂」偏好
+  - 真实背景采样：用 PixelCopy 实时抓取底栏正下方 WebView 的页面像素（滚动时节流刷新），通过 BitmapShader 作为 AGSL `content` 输入，真实折射底下的卡片 / 图片 / 文字
+  - 选中胶囊按压时放大镜折射 + 色散（lens 10dp→14dp，pressedScale 78/56，速度拉伸），DampedDragAnimation 同款弹簧物理：value 1000/1.0、press 1000/1.0、scaleX 250/0.6、scaleY 250/0.7、velocity 300/0.5、面板偏移 300/1.0（EaseOut 4dp）
+  - 触摸按住有方向性高光（AGSL Highlight 45° 镜面高光 + 径向按压高光）、彩虹色散镜面细边、清晰白色玻璃描边与柔和投影；点按 / 拖拽切换 4 个 Tab（首页 / 作品 / 技能 / 我的），带图标 / 文字 1.2x 按压放大与弹性回弹
+  - 与网页双向桥接：window.MuseAndroid.hasNativeLiquidTabBar / setLiquidTabBarVisible / setLiquidTabBarSelected / setLiquidTabBarItems / notifyLiquidTabBarScroll；原生通过 window.__museSelectHomeTab(tabId) 切页
+  - 仅在首页显示：进入画布编辑器、打开弹窗 / 菜单 / 抽屉、键盘弹出（IME）时自动隐藏；Android 端页面隐藏重复的 DOM 底栏并保留下方留白，Windows / 网页端保持原 CSS 底栏
+  - API < 33 或设备不支持 AGSL 时自动降级为通透玻璃胶囊 + 同样弹簧拖拽，不崩溃（RuntimeShader 全部 runCatching 保护，attach 放在 setContentView 之后）
+- 首页浅蓝玻璃卡片新增柔和彩虹高光边（纯 CSS 双层背景 padding-box/border-box，无 backdrop-filter 叠加）
+- 版本号 0.9.5（versionCode 28），继续使用同一永久发布签名证书（v1+v2+v3）
+- Windows 安装包同步升级到 v0.9.5
