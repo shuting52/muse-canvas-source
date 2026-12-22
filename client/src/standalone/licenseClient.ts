@@ -1,4 +1,5 @@
-// v0.11.0 — Card-key licensing + single-machine binding (卡密验证 + 绑定机器).
+// v0.11.1 — Card-key licensing + single-machine binding (卡密验证 + 绑定机器).
+// v0.11.1: card keys and device codes are always masked as **** in UI text.
 //
 // PROTOCOL (inspected read-only from shuting52/kami-admin-build admin.py and
 // shuting52/hunjian license_core.py + cloud_config.json — not guessed):
@@ -40,6 +41,46 @@ export const LICENSE_ALLOWED_HOSTS = [
 export const LICENSE_REVERIFY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const LICENSE_CHECK_TICK_MS = 5 * 60 * 1000;
 export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
+
+export const LICENSE_MASK = "****";
+
+/**
+ * UI display helper for 卡密 / 设备码 / device ids. Always returns the fixed
+ * mask with zero plaintext characters (not even prefix/suffix length hints).
+ */
+export function maskSecret(_value: string): string {
+  return LICENSE_MASK;
+}
+
+/**
+ * Defensive redaction for server/native error strings that might echo a card
+ * key, hashed machine id, or short device code. UI cards still call
+ * maskSecret() directly; this keeps accidental echoes out of error bubbles.
+ */
+export function redactLicenseSecrets(
+  text: string,
+  secrets: Array<string | null | undefined>,
+): string {
+  let out = String(text ?? "");
+  const needles = new Set<string>();
+  for (const secret of secrets) {
+    const raw = String(secret ?? "").trim();
+    if (raw.length < 3) continue;
+    needles.add(raw);
+    needles.add(raw.toUpperCase());
+    needles.add(raw.toLowerCase());
+    const compact = raw.replace(/-/g, "");
+    if (compact.length >= 3 && compact !== raw) {
+      needles.add(compact);
+      needles.add(compact.toUpperCase());
+      needles.add(compact.toLowerCase());
+    }
+  }
+  for (const needle of [...needles].sort((a, b) => b.length - a.length)) {
+    if (needle.length >= 3) out = out.split(needle).join(LICENSE_MASK);
+  }
+  return out;
+}
 
 export const LICENSE_REASON = {
   none: "请先输入卡密，激活本机授权后继续使用",
@@ -542,6 +583,18 @@ export class LicenseManager {
     this.reason = "";
   }
 
+  private redactMessage(
+    message: string,
+    extraSecrets: Array<string | null | undefined> = [],
+  ): string {
+    return redactLicenseSecrets(message, [
+      ...extraSecrets,
+      this.license?.key,
+      this.machineId,
+      this.machineLabel,
+    ]);
+  }
+
   private reasonForStatus(status: LicenseStoredStatus, fallback: string): string {
     switch (status) {
       case "expired":
@@ -557,7 +610,7 @@ export class LicenseManager {
       case "invalid":
         return LICENSE_REASON.invalid;
       default:
-        return fallback || "卡密验证失败";
+        return this.redactMessage(fallback || "卡密验证失败");
     }
   }
 
@@ -645,7 +698,7 @@ export class LicenseManager {
   private applyServerResult(key: string, res: LicenseTransportResult): boolean {
     const now = this.now();
     if (res.networkError) {
-      this.lastError = res.error || LICENSE_REASON.network;
+      this.lastError = this.redactMessage(res.error || LICENSE_REASON.network, [key]);
       // Offline grace: cached, same-machine, unexpired license keeps working.
       if (this.license && isLicenseLocallyValid(this.license, this.machineId, now)) {
         this.needsGate = false;
@@ -694,7 +747,7 @@ export class LicenseManager {
             : classified.kind === "bound-other"
               ? "bound-other"
               : "invalid";
-    this.failWith(key, status, classified.reason);
+    this.failWith(key, status, this.redactMessage(classified.reason, [key]));
     return false;
   }
 
@@ -713,8 +766,8 @@ export class LicenseManager {
     };
     this.license = cleared;
     this.needsGate = true;
-    this.reason = reason;
-    this.lastError = reason;
+    this.reason = this.redactMessage(reason, [key]);
+    this.lastError = this.reason;
     writeStoredLicense(this.storage, cleared);
     // Keep `now` referenced for parity with other state transitions.
     void now;
@@ -744,7 +797,10 @@ export class LicenseManager {
       this.applyServerResult(key, res);
     } catch (e) {
       this.verifying = false;
-      this.lastError = e instanceof Error ? e.message : "卡密验证失败";
+      this.lastError = this.redactMessage(
+        e instanceof Error ? e.message : "卡密验证失败",
+        [key],
+      );
       this.applyServerResult(key, {
         networkError: true,
         status: 0,
@@ -779,11 +835,16 @@ export class LicenseManager {
     try {
       const res = await this.postWithFallback("/check", key);
       this.verifying = false;
-      this.lastError = res.networkError ? res.error || LICENSE_REASON.network : "";
+      this.lastError = res.networkError
+        ? this.redactMessage(res.error || LICENSE_REASON.network, [key])
+        : "";
       this.applyServerResult(key, res);
     } catch (e) {
       this.verifying = false;
-      this.lastError = e instanceof Error ? e.message : "卡密验证失败";
+      this.lastError = this.redactMessage(
+        e instanceof Error ? e.message : "卡密验证失败",
+        [key],
+      );
       this.applyServerResult(key, {
         networkError: true,
         status: 0,
