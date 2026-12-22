@@ -28,11 +28,14 @@ const SOURCE_TABS: Array<{ kind: StudioSourceKind; label: string; hint: string }
 // 热门短剧 / AI 视频题材库（44 个，可多选最多 6 个）
 const GENRES = [
   "重生", "逆袭", "霸总", "甜宠", "悬疑", "年代", "都市", "古风",
-  "科幻", "搞笑", "家庭", "职场", "玄幻", "乡村",
-  "复仇", "穿书", "系统", "末世", "校园", "民国", "宫斗", "宅斗",
-  "修仙", "灵异", "战神", "神医", "萌宝", "真假千金", "先婚后爱", "破镜重圆",
-  "双强", "无限流", "赛博朋克", "武侠", "权谋", "美食", "奇幻治愈", "谍战",
-  "豪门", "娱乐圈", "团宠", "赘婿", "青春", "马甲",
+  "科幻", "搞笑", "家庭", "职场", "玄幻", "乡村", "穿越", "系统",
+  "战神", "赘婿", "豪门", "婆媳", "亲情", "励志", "创业", "农村致富",
+  "军旅", "警匪", "谍战", "武侠", "仙侠", "末世", "复仇", "闪婚",
+  "萌宝", "团宠", "马甲", "读心", "异能", "怪谈", "治愈", "美食",
+  "校园", "青春", "体育", "医疗", "律师", "消防", "非遗", "赶海",
+  "种田", "直播带货", "认亲", "真假千金", "先婚后爱", "破镜重圆",
+  "穿书", "民国", "宫斗", "宅斗", "修仙", "灵异", "神医", "双强",
+  "无限流", "赛博朋克", "权谋", "奇幻治愈", "娱乐圈",
 ];
 const STYLES = ["真人写实", "3D动画", "2D漫剧", "国风", "赛博朋克", "电影感"];
 const ASPECTS = ["9:16", "16:9", "1:1", "3:4"] as const;
@@ -62,6 +65,9 @@ export function StudioPanel({
   const [sellingPoints, setSellingPoints] = useState("");
   const [episodes, setEpisodes] = useState(1);
   const [genres, setGenres] = useState<string[]>([]);
+  const [customGenres, setCustomGenres] = useState<string[]>([]);
+  const [customGenreInput, setCustomGenreInput] = useState("");
+  const [genreError, setGenreError] = useState("");
   const [style, setStyle] = useState("真人写实");
   const [aspect, setAspect] = useState<(typeof ASPECTS)[number]>("9:16");
   const [market, setMarket] = useState<"domestic" | "overseas">("domestic");
@@ -73,10 +79,47 @@ export function StudioPanel({
 
   if (!open) return null;
 
-  const toggleGenre = (genre: string) =>
-    setGenres((list) =>
-      list.includes(genre) ? list.filter((g) => g !== genre) : [...list, genre].slice(0, 6),
-    );
+  const toggleGenre = (genre: string) => {
+    setGenreError("");
+    setGenres((list) => {
+      if (list.includes(genre)) return list.filter((g) => g !== genre);
+      if (list.length >= 6) {
+        setGenreError("题材最多选 6 个，先取消一个再选");
+        return list;
+      }
+      return [...list, genre];
+    });
+  };
+
+  // 自定义题材： no chip fits -> type your own, it becomes a
+  // selected chip (counts toward the 6) and can be removed.
+  const addCustomGenre = () => {
+    const value = customGenreInput.trim().replace(/\s+/g, "");
+    if (!value) {
+      setGenreError("先输入自定义题材，比如「海岛民宿创业」");
+      return;
+    }
+    if (value.length > 12) {
+      setGenreError("自定义题材最多 12 个字，写短一点");
+      return;
+    }
+    if (genres.includes(value) || GENRES.includes(value)) {
+      setGenreError(`「${value}」已经在题材里了`);
+      return;
+    }
+    if (genres.length >= 6) {
+      setGenreError("题材最多选 6 个，先取消一个再添加自定义题材");
+      return;
+    }
+    setCustomGenres((list) => [...list, value]);
+    setGenres((list) => [...list, value]);
+    setCustomGenreInput("");
+    setGenreError("");
+  };
+  const removeCustomGenre = (genre: string) => {
+    setCustomGenres((list) => list.filter((g) => g !== genre));
+    setGenres((list) => list.filter((g) => g !== genre));
+  };
 
   const readUpload = async (file: File) => {
     if (!/\.(txt|md)$/i.test(file.name) && !file.type.startsWith("text/")) {
@@ -139,6 +182,9 @@ export function StudioPanel({
       body,
       ``,
       `短剧设置：${episodes} 集 · 题材 ${genres.length ? genres.join("、") : "按内容自选"} · 风格 ${style} · 画幅 ${aspect} · ${market === "overseas" ? "出海（英文台词）" : "国内市场"} · 单集约 ${episodeDuration} 秒`,
+      style === "真人写实"
+        ? `风格硬锁：真人写实=现实生活写实。人物场景严格按现实生活的样子生成（普通长相、真实皮肤纹理、日常服装、真实生活空间、自然光、手机直出感），禁止混入动漫/3D/插画/赛博朋克等任何其它风格，禁止 AI 感油腻味（塑料磨皮、网红脸、油光、CG 感、样板间场景）。`
+        : `风格锁定：全片统一「${style}」一种风格，不混入其它风格。`,
       episodes > 1
         ? `额度保护：第 1 集完整做（三视图/场景资产+分镜表+分镜图+前 2 镜视频+配音+时间线），其余集先建大纲与分镜结构。`
         : `先做第 1 集全链路试跑。`,
@@ -359,12 +405,7 @@ export function StudioPanel({
           </div>
 
           <div>
-            <span className={`${label} flex items-center justify-between gap-2`}>
-              <span>题材（可多选，最多 6 个）</span>
-              <span className={genres.length >= 6 ? "text-amber-300" : "text-[var(--dim)]"}>
-                已选 {genres.length}/6
-              </span>
-            </span>
+            <span className={label}>题材（可多选，最多 6 个，已选 {genres.length}/6；没有合适的就自定义输入）</span>
             <div className="flex flex-wrap gap-1.5">
               {GENRES.map((genre) => (
                 <button
@@ -378,11 +419,59 @@ export function StudioPanel({
                   {genre}
                 </button>
               ))}
+              {customGenres.map((genre) => (
+                <span
+                  key={`custom-${genre}`}
+                  className="flex items-center gap-1 rounded-full bg-cyan-300 py-1.5 pl-3 pr-1.5 text-[13px] font-semibold text-black"
+                >
+                  {genre}
+                  <button
+                    type="button"
+                    aria-label={`删除自定义题材 ${genre}`}
+                    onClick={() => removeCustomGenre(genre)}
+                    className="grid h-5 w-5 place-items-center rounded-full bg-black/15 text-[11px] leading-none"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
             </div>
+            <div className="mt-2 flex items-center gap-2">
+              <input
+                aria-label="自定义题材输入框"
+                value={customGenreInput}
+                maxLength={12}
+                placeholder="没有合适的题材？自己输入，如：海岛民宿创业"
+                onChange={(e) => {
+                  setCustomGenreInput(e.target.value);
+                  if (genreError) setGenreError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addCustomGenre();
+                  }
+                }}
+                className="min-h-10 min-w-0 flex-1 rounded-full border border-white/10 bg-black/40 px-3.5 text-sm outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
+              />
+              <button
+                type="button"
+                aria-label="添加自定义题材"
+                onClick={addCustomGenre}
+                className="min-h-10 shrink-0 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+              >
+                添加题材
+              </button>
+            </div>
+            {genreError && (
+              <p role="alert" className="mt-1.5 text-xs leading-relaxed text-rose-300">
+                {genreError}
+              </p>
+            )}
           </div>
 
           <div>
-            <span className={label}>风格</span>
+            <span className={label}>风格（只选一种，全片统一不混搭）</span>
             <div className="flex flex-wrap gap-1.5">
               {STYLES.map((s) => (
                 <button
@@ -398,6 +487,12 @@ export function StudioPanel({
               ))}
             </div>
           </div>
+
+          {style === "真人写实" && (
+            <p className="rounded-2xl bg-emerald-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200 ring-1 ring-emerald-300/20">
+              真人写实硬锁：严格按现实生活的场景人物生成——普通长相、真实皮肤纹理、日常服装、真实生活空间、自然光；禁止混入动漫/3D/插画等其它风格，禁止 AI 感油腻味（塑料磨皮、网红脸、油光、样板间）。
+            </p>
+          )}
 
           <div className="grid grid-cols-2 gap-4">
             <div>

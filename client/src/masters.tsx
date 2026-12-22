@@ -851,6 +851,9 @@ const MASTER_GENRES = [
   "重生", "逆袭", "霸总", "甜宠", "悬疑", "复仇", "穿书", "系统",
   "年代", "古风", "宫斗", "宅斗", "修仙", "先婚后爱", "真假千金", "萌宝",
   "战神", "神医", "无限流", "末世", "校园", "民国", "娱乐圈", "豪门",
+  "都市", "穿越", "赘婿", "婆媳", "创业", "农村致富", "军旅", "警匪",
+  "武侠", "仙侠", "闪婚", "团宠", "马甲", "读心", "怪谈", "治愈",
+  "美食", "医疗", "非遗", "赶海", "种田", "直播带货",
 ];
 
 export function DramaMasterPanel({
@@ -1084,9 +1087,9 @@ export function DramaMasterPanel({
               className={`${inputCls} resize-none`}
             />
             <input
-              aria-label="题材（可空）"
+              aria-label="题材（可空，可自定义输入）"
               value={genre}
-              placeholder="题材（可空）：重生 / 逆袭 / 霸总 / 甜宠 / 悬疑…"
+              placeholder="题材（可空）：点下面题材添加，或自己输入自定义题材，如 海岛民宿创业"
               onChange={(e) => setGenre(e.target.value)}
               className={inputCls}
             />

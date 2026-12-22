@@ -182,6 +182,9 @@ const nodeSchema = z.object({
   // generation, or by the Agent — until the user unlocks it. Redoing
   // one asset therefore leaves every locked asset untouched.
   locked: z.boolean().default(false),
+  // Card scale from 编组缩放 (group scale): members' positions and
+  // card sizes scale together around the group centre. 1 = normal.
+  scale: z.number().min(0.35).max(2.5).default(1),
   // 参考语义： what downstream generation may take from this node.
   refSemantics: refSemanticsSchema,
   // A/B old takes kept on regeneration (see nodeVersionSchema).
@@ -394,6 +397,7 @@ function node(partial: Partial<CanvasNode> & Pick<CanvasNode, "id" | "type" | "t
     },
     versions: [],
     ...partial,
+    scale: partial.scale ?? 1,
   };
 }
 
@@ -517,7 +521,35 @@ const generationParamsSchema = z.object({
   // Callers may pass it explicitly （艺术字/海报/封面）; enqueue also
   // extracts it from 逐字锁定 wording in the prompt as a backstop.
   textLock: textLockSchema.nullable().default(null),
+  // Chosen style name when the caller has one （真人写实/3D动画…):
+  // drives the realistic-life hard lock in enqueueGeneration.
+  style: z.string().max(40).default(""),
 });
+
+/* 真人写实 = 现实生活写实硬锁 (2026-12-22 用户对接）：选了写实就
+   严格按现实生活的场景人物生成，禁止混入任何其它风格，禁止
+   AI 感/油腻味（塑料磨皮、网红脸、过度精修、CG 渲染感）。 */
+const REALISTIC_LIFE_LOCK =
+  "真人写实硬锁（最高优先级，覆盖提示词里任何冲突的风格词）：这是现实生活写实，不是插画/动漫/3D/CG/电影海报。人物必须是现实生活中真实存在感的人：普通长相、真实年龄感、自然五官比例、真实皮肤纹理与毛孔、细纹/痘印/肤色不均等生活痕迹保留，头发自然略带毛躁，服装是日常能买到的普通衣服（有褶皱、旧痕、合身程度真实），表情和姿态像生活中被抓拍的一瞬，不摆拍、不凹造型。场景必须是现实生活里真实的空间：普通住宅/街道/店铺/办公室/乡村院落等，家具物品有使用痕迹、摆放略显随意，墙面地面有真实污渍与磨损，光线是自然光或普通室内灯的真实光影，色彩克制接近手机/相机直出，不加滤镜感。严禁：动漫/二次元/3D动画/2D漫剧/国风插画/赛博朋克/油画水彩/像素/手绘等任何其它风格元素混入；严禁 AI 感与油腻味——塑料皮肤、过度磨皮、网红脸/蛇精脸、夸张大眼、假睫毛浓妆、油光满面、CG 渲染质感、过度锐化、HDR 过饱和、梦幻光晕、完美无瑕的样板间场景。年代/地域/职业按题材写实还原（如八十年代就按八十年代真实生活样貌，不现代化、不美化）。";
+const REALISTIC_STYLE_RE = /真人写实|生活写实|现实写实|写实风格|欧美写实/;
+const CONFLICT_STYLE_RE =
+  /3D动画|2D漫剧|二次元|动漫风|赛博朋克|国风插画|水墨国潮|油画风|水彩风|像素风|手绘风|插画风|CG渲染|游戏CG|电影海报感|梦幻滤镜/g;
+function isRealisticLifeStyle(style: string, text: string): boolean {
+  if (/写实CG|电影级写实CG/.test(text) && !REALISTIC_STYLE_RE.test(style)) return false;
+  return (
+    REALISTIC_STYLE_RE.test(style) ||
+    style.trim() === "写实" ||
+    REALISTIC_STYLE_RE.test(text)
+  );
+}
+function applyRealisticLifeLock(prompt: string): string {
+  const cleaned = prompt.replace(CONFLICT_STYLE_RE, "");
+  return cleaned.includes("真人写实硬锁")
+    ? cleaned
+    : `${cleaned}
+
+${REALISTIC_LIFE_LOCK}`;
+}
 
 // Pull the locked wording out of a prompt that already declares it
 // （主标题（逐字锁定）：「…」 from the 艺术字助手 brief/prompt, the
@@ -686,6 +718,7 @@ function toJob(row: JobRow): GenerationJob {
       duration: 10,
       count: 1,
       textLock: null,
+      style: "",
     }),
     referenceMedia: parseJson(row.referenceMediaJson, []),
     status: row.status,
@@ -1234,6 +1267,9 @@ function generationTaskMessage(job: GenerationJob): string {
     refs,
     storyboardLock,
     semanticsLock,
+    job.prompt.includes("真人写实硬锁")
+      ? "真人写实硬锁（最高优先级）：本任务选的是写实风格，必须严格按现实生活的场景人物生成——真实普通人、真实皮肤纹理、日常服装、真实生活空间、自然光、手机/相机直出感。生成提示词里只写现实生活描述，绝不写动漫/3D/插画/赛博朋克/电影海报等任何其它风格词，也不要为了好看加滤镜、磨皮、美颜。交付前必须用 muse.read 打开生成结果真实查看自检：出现塑料皮肤、过度磨皮、网红脸、油光、CG 感、场景像样板间、或混入其它风格元素，任何一项都不能回填，改提示词（点名去掉哪种 AI 感、强调普通长相/真实纹理/生活痕迹）重新生成，最多自动重生成 2 次；仍不合格就 failGeneration 写清「真人写实自检未通过：<具体问题>」，绝不把油腻 AI 感的图交付。"
+      : "",
     textLock ? textLockPromptBlock(textLock) : "",
     ``,
     `执行步骤：`,
@@ -1996,6 +2032,9 @@ function studioPipelineGuide(settings: AgentSettings): string {
       ? `【短剧大师流水线 — 本次运行按这个执行】`
       : `【短剧工作室流水线 — 本次运行按这个执行】`,
     `参数：起点=${sourceLabel}；集数=${st.episodes}；题材=${st.genres.length ? st.genres.join("、") : "按内容自选"}；风格=${settings.style || "真人写实"}；画幅=${aspect}；市场=${st.market === "overseas" ? `出海${st.region ? `（${st.region}）` : ""}（台词用${st.language || "英文"}，画面避免中文招牌文字）` : "国内（中文台词）"}；单集时长目标≈${st.episodeDuration}秒${st.durationBand ? `（每集 ${st.durationBand}）` : ""}（每集 ${shotsPerEpisode} 个镜头，每镜 5-10 秒）。`,
+    isRealisticLifeStyle(settings.style || "真人写实", "")
+      ? `风格硬锁（真人写实）：${REALISTIC_LIFE_LOCK} 资产三视图、场景图、分镜图、镜头视频、封面的每一条提示词都必须带这条硬锁的要点（现实生活人物场景、真实纹理、日常服装、自然光、无 AI 感油腻、禁止其它风格混入），写分镜 visual 时也按现实生活写（具体的生活空间、普通人的动作表情、真实光线），不要写电影感/大片感/梦幻/精致妆容等词。`
+      : `风格锁定：全片统一「${settings.style}」一种风格，资产/分镜/镜头/封面提示词都写明该风格，不混入其它风格。`,
     `通用规则：所有新建节点 review="pending"（待确认）、version="R01"；资产节点 asset=true。applyCanvasOps 的 nodes 每项可带 groupId/asset/review/version/studioRole/episode，groups 参数可新建分组 [{id,title,locked}]（整理/编组完成时 locked=true 锁定防误触，正在搭建的分组 locked=false）。分阶段执行：每完成一个阶段，先 postAgentReply 进度「阶段X/7 <阶段名>：<做了什么>」，再 applyCanvasOps 建该阶段节点（可多次调用，一次最多 60 节点）。布局：先 getCanvas 找空白区，整体左→右：剧本组 → 资产区（三视图/场景/道具）→ 第1集组（组内左→右：分镜表 → 分镜图列 → 镜头视频列 → 配音/时间线）→（第2集组在第1集组下方，依次向下）。节点间距横向≥90、纵向≥50，不重叠。`,
     `阶段一 剧本：建分组「剧本」，内含 2 个文本节点（studioRole=outline）：「故事梗概与人物关系」（梗概、主角/反派/配角人设、人物关系、核心冲突与反转、题材钩子）和「分集大纲」（逐集一行：第N集 标题｜本集冲突｜集尾钩子；集数多时每集一行写满 ${st.episodes} 集）。内容直接写好，不用生成。`,
     `阶段二 资产：建分组「资产区」。自动提取主要角色（最多 4 个）、主要场景（最多 3 个）、关键道具（最多 2 个），各建图片节点：角色=「角色卡-<名字>」studioRole=character、aspect=3:4，提示词锁脸写死：「同一角色三视图：正面/侧面/背面全身并排，纯色背景；长相（脸型/五官/发型发色）、服装、体型三面完全一致；<具体长相服装描述>；${settings.style || "真人写实"}风格，角色设定图」；场景=「场景-<名字>」studioRole=scene、aspect=${aspect}，空镜无人物；道具=「道具-<名字>」studioRole=prop、aspect=1:1，设定板。`,
@@ -2078,6 +2117,11 @@ function agentTaskMessage(args: {
           : "确认模式（只建节点和提示词，不自动生成，等用户在画布上点生成）"
     }`,
     `创作设置：类型 ${s.mediaKind === "video" ? "视频" : s.mediaKind === "image" ? "图片" : "3D模型（以 3D 风格渲染图片节点呈现）"}，模型 ${s.model}，比例 ${s.aspect}，清晰度 ${s.resolution}，时长 ${s.duration}s，风格 ${s.style || "（未指定）"}，生成数量 ${s.count}，配音音色 ${s.voice || "智能音色"}（有配音/旁白/口播音频节点时按这个声线写进音频提示词）`,
+    isRealisticLifeStyle(s.style, args.content)
+      ? `风格硬锁（真人写实）：${REALISTIC_LIFE_LOCK} 本次所有图片/视频节点的提示词都必须按现实生活写并带硬锁要点，enqueueGeneration 时 params.style 传「真人写实」；绝不混入其它风格。`
+      : s.style
+        ? `风格锁定：本次统一「${s.style}」一种风格，所有媒体节点提示词写明该风格，enqueueGeneration 时 params.style 传「${s.style}」，不混入其它风格。`
+        : "",
     args.skillName ? `用户选的技能：/${args.skillName}` : `用户没选技能，按普通创作需求处理。`,
     skillGuide ? `技能行为定义：${skillGuide}` : "",
     CREATION_FLOW_GUIDE,
@@ -3335,6 +3379,17 @@ export const Actions = {
             extractTextLock(`${args.prompt}\n${args.content}`, args.title))
           : null;
       const params = { ...args.params, textLock };
+      // 真人写实硬锁： image/video jobs whose style/prompt says
+      // 写实 get the realistic-life lock spliced in and conflicting
+      // style words stripped, whoever enqueued them.
+      if (
+        !isComposeJob &&
+        (args.nodeType === "image" || args.nodeType === "video") &&
+        isRealisticLifeStyle(args.params.style ?? "", `${args.prompt}
+${args.content}`)
+      ) {
+        prompt = applyRealisticLifeLock(prompt);
+      }
       if (textLock && !prompt.includes("文字验字铁律")) {
         prompt += `\n\n${textLockPromptBlock(textLock)}`;
       }

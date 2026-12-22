@@ -109,3 +109,18 @@ Toolbox tab-strip horizontal slide (2026-12-19, user screenshot of the toolbox t
 - 三端入口最新：主页「三端下载」弹窗实测可开，安卓 v0.5.5（https://github.com/shuting52/muse-canvas-android/releases/download/v0.5.5/muse-canvas.apk）与 Windows v0.8.5（https://github.com/shuting52/muse-canvas-windows/releases/download/v0.8.5/MuseCanvasWindows.exe）直链与父级最新发版一致，文案为全屏直进原空间、无壳子无 Tab；网页端为当前空间。本构建未改三端链接（已是最新）。
 - 科幻导演台/Nana导演台保持已删除：源码仅剩删除拦截（skillCenter retired 集 + 服务端 RETIRED_ENTRY_TITLES 拒绝重建），无入口回潮。不要账号池结论不变。
 - 仓库同步：2026-12-22 已按用户选择合并进 muse-canvas-source（保留仓库 standalone v0.9.0 演进，只挑空间自检增量：启动转圈动画、构建标记、多选批量条层级、本条记录；首页顶栏收紧在仓库版已重构无对应顶栏、bun.lock 的 space-sdk 哈希因仓库已去 space-sdk 依赖均未带入）。三端 Releases 发版不在本次合并内。
+
+## 仓库新版更新进来（2026-12-22，用户：「仓库新版更新进来」）
+- 来源：公开源码仓库 https://github.com/shuting52/muse-canvas-source 最新 main（v0.9.2 hotfix，含 v0.9.1 浅蓝首页、v0.9.0/0.8.9 Muse 直连、后端设置、凭据导入、最近项目编辑/删除）。仓库独立版代码未整包搬入空间（standalone 运行时与空间 SDK 不兼容且会改道生成）；按功能在空间内重新实现适配版。
+- Liquid Glass 首页：天蓝渐变（#EBF7FF→#CFE9FF→#B0DAFF）+ 深海军蓝字 + 半透明白玻璃卡（theme.css .home-sky/.lg-*，纯 CSS 无 WebGL），作品页签换玻璃滑动分段控件（client/src/liquidGlass.tsx），新增「最近项目」横排（封面/节点数/更新时间，打开/改名/删除直达，复用既有 rename/delete 流程）。未加底部 Tab 壳（用户此前明确拒绝 App 壳形式）；画布深色主题、节点与生成链路零改动。
+- 连接与后端（client/src/backendSettings.tsx，首页顶栏「连接」）：打开即真测空间连接（listCanvases 往返耗时+画布数）；空间 slug / 后端流量池地址 / Bearer Token 保存到本机 localStorage（键名与独立版一致 muse-canvas-space-slug / muse-canvas-api-base / muse-canvas-api-token），明确标注只对安卓/Windows/独立网页版生效，空间内不改道、不影响生成。
+- 凭据导入适配：空间内已是登录态，不收集、不存储、不发送 Cookie/Token；面板内只做本地格式识别（Cookie-Editor JSON / Cookie 头 / Bearer，报类型与条数）并指引到独立版 App 内绑定，避免凭证进空间数据库或聊天。
+- 三端同步：三端下载与连接面板直链更新为仓库最新独立版——安卓 https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk ，Windows https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe （README 原文直链）；旧套壳版安卓 v0.5.5 / Windows v0.8.5 文案标注已被独立版替代。
+
+## 编组移动缩放 + 题材扩充/自定义 + 真人写实硬锁（2026-12-22，用户对接）
+- 编组单独移动：拖组标题整组移动（锁定与否都可以，锁只防组内节点单独拖动/删除/解组；资产锁定节点不动）。编组单独缩放：组头「＋/−」按钮、组框右下角 ⤡ 手柄拖动、组右键菜单放大/缩小整组；成员位置绕组中心等比缩放 + 节点新增 scale 字段（0.35–2.5，schema 默认 1）卡片同步缩放，其它组不动， autosave 持久化。
+- 题材：短剧工作室题材由 14 个扩到 50 个（穿越/系统/战神/赘婿/豪门/婆媳/创业/农村致富/军旅/警匪/武侠/仙侠/末世/闪婚/萌宝/团宠/马甲/读心/怪谈/美食/校园/医疗/非遗/赶海/种田/直播带货/真假千金/先婚后爱等），仍最多选 6 个并明示已选数；新增自定义题材输入（≤12 字、去重、计入 6 个上限，添加后成青色芯片可删除）。短剧大师题材框同步加 38 个常用题材芯片点选拼接，仍可自由输入自定义。
+- 真人写实硬锁（服务端）：REALISTIC_LIFE_LOCK——现实生活人物场景、普通长相、真实皮肤纹理、日常服装、真实生活空间、自然光直出感；禁止动漫/3D/2D/国风插画/赛博朋克/油画水彩/像素/CG 等任何其它风格混入，禁止 AI 感油腻（塑料磨皮/网红脸/油光/CG 渲染/样板间/HDR 过饱和）。落点四处：enqueueGeneration 检测风格/提示词为写实（真人写实/生活写实/现实写实/写实风格/欧美写实，写实CG 技能除外）时剔除冲突风格词并拼硬锁块；generationTaskMessage 要求生成后真实看图自检、不合格自动重生成≤2 次仍不行 fail 不交付；agentTaskMessage 按 settings.style 下硬锁并要求 params.style 传真人写实；短剧流水线 guide 资产/分镜/镜头/封面每条提示词带硬锁。generationParams 新增 style 字段。短剧工作室选真人写实时面板明示硬锁且发送内容带硬锁句。
+
+## 仓库合并同步（2026-12-22）
+- 空间最新更新已合并推送到 muse-canvas-source（保留 standalone 演进）：编组单独移动/缩放（App.tsx）、题材扩充 50 + 自定义（studioPanel.tsx，masters.tsx 题材芯片扩充）、真人写实硬锁（server/src/actions.ts）、Liquid Glass 样式补充（theme.css .home-sky/.lg-*）、构建标记更新。homePage/backendSettings/liquidGlass/bun.lock/index.html 保留仓库 standalone 版（空间版为空间适配，仓库版更新），未覆盖。

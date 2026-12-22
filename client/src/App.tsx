@@ -658,7 +658,10 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function nodeW(node: CanvasNode): number {
+function nodeScale(node: CanvasNode): number {
+  return clamp(node.scale ?? 1, 0.35, 2.5);
+}
+function baseNodeW(node: CanvasNode): number {
   if (node.type === "sequence") return 360;
   if (node.type === "config") return 340;
   if (node.type === "script") return 420;
@@ -671,6 +674,10 @@ function nodeW(node: CanvasNode): number {
   if (node.aspect === "1:1") return 300;
   if (node.aspect === "4:3") return 320;
   return 340;
+}
+
+function nodeW(node: CanvasNode): number {
+  return Math.round(baseNodeW(node) * nodeScale(node));
 }
 
 function shotRowH(shot: Shot): number {
@@ -700,7 +707,7 @@ function cardH(node: CanvasNode): number {
     return preview + COMPOSE_STRIP_H;
   }
   if (node.type === "image" || node.type === "video") {
-    const w = nodeW(node);
+    const w = baseNodeW(node);
     if (node.aspect === "16:9") return Math.round((w * 9) / 16);
     if (node.aspect === "4:3") return Math.round((w * 3) / 4);
     if (node.aspect === "9:16") return 380;
@@ -722,11 +729,14 @@ function nodeHeight(node: CanvasNode): number {
   const composeBar = node.type === "compose" ? 46 : 0;
   // 样片/正片 action bar under image/video cards.
   const stageBar = node.type === "image" || node.type === "video" ? 42 : 0;
-  return TITLE_H + cardH(node) + caption + reviewBar + composeBar + refBar + stageBar;
+  return Math.round(
+    (TITLE_H + cardH(node) + caption + reviewBar + composeBar + refBar + stageBar) *
+      nodeScale(node),
+  );
 }
 
 function portY(node: CanvasNode): number {
-  return TITLE_H + cardH(node) / 2;
+  return (TITLE_H + cardH(node) / 2) * nodeScale(node);
 }
 
 function edgePath(x1: number, y1: number, x2: number, y2: number): string {
@@ -776,6 +786,7 @@ function blankNode(type: NodeType, x: number, y: number, patch?: Partial<CanvasN
     genStage: "none",
     sampleNodeId: "",
     locked: false,
+    scale: 1,
     refSemantics: {
       product: true,
       person: true,
@@ -2867,13 +2878,14 @@ function NodeCard({
   const meta = TYPE_META[node.type];
   const Icon = meta.icon;
   const status = STATUS_META[node.status];
-  const w = nodeW(node);
+  const w = baseNodeW(node);
   const h = cardH(node);
+  const cardScale = nodeScale(node);
   // Port dot stays ~14px on screen at any zoom; the invisible hit
   // area around it stays ~30px so touch still works zoomed out.
   const dot = clamp(16 / k, 8, 34);
   const hit = clamp(46 / k, 30, 76);
-  const py = portY(node);
+  const py = TITLE_H + cardH(node) / 2;
 
   const port = (side: "in" | "out") => (
     <div
@@ -2949,6 +2961,10 @@ function NodeCard({
         // dark overlay was stuck over it.
         opacity: dimmed ? 0.38 : 1,
         transition: "opacity 0.2s",
+        // 编组缩放： card scales around its top-left; nodeW/nodeHeight
+        // already report the scaled size for bounds/edges.
+        transform: cardScale !== 1 ? `scale(${cardScale})` : undefined,
+        transformOrigin: "0 0",
       }}
     >
       {toolbar}
@@ -4737,7 +4753,15 @@ type Gesture =
     }
   | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out"; seq: number }
   | { kind: "marquee"; pointerId: number; startX: number; startY: number }
-  | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport };
+  | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport }
+  | {
+      kind: "group-scale";
+      pointerId: number;
+      groupId: string;
+      center: { x: number; y: number };
+      startDist: number;
+      orig: Map<string, { x: number; y: number; scale: number }>;
+    };
 
 type SaveState = "saved" | "dirty" | "saving" | "error";
 type RailPanel = "workflow" | "assets" | "history" | "files" | "library" | null;
@@ -4798,6 +4822,7 @@ function sanitizeImport(raw: unknown): {
             : "draft",
       x: typeof n.x === "number" && Number.isFinite(n.x) ? n.x : 0,
       y: typeof n.y === "number" && Number.isFinite(n.y) ? n.y : 0,
+      scale: typeof n.scale === "number" && Number.isFinite(n.scale) ? clamp(n.scale, 0.35, 2.5) : 1,
       aspect: ASPECTS.includes(n.aspect as Aspect) ? (n.aspect as Aspect) : "16:9",
       duration: typeof n.duration === "number" ? clamp(n.duration, 1, 60) : 10,
       count: typeof n.count === "number" ? clamp(Math.round(n.count), 1, 8) : 1,
@@ -5432,8 +5457,9 @@ export function CanvasWorkspace({
   );
 
   // 编组锁定（防误触）: distinct from the asset lock above. A
-  // locked group's members cannot be dragged (singly or by the
-  // group title), deleted or ungrouped — the accidents that wreck
+  // locked group's members cannot be dragged singly, deleted or
+  // ungrouped (dragging the group title still moves the whole
+  // group as one unit, and the group can be scaled) — the accidents that wreck
   // a tidy board — while clicking a member still opens its detail
   // and explicit buttons （整组生成/确认、单个生成） still work.
   // 一键整理 auto-groups + locks; manual 打组 locks too. Unlock
@@ -5456,8 +5482,62 @@ export function CanvasWorkspace({
       );
       showToast(
         locked
-          ? `「${group.title}」已锁定防误触：组内节点拖不动、删不掉，点节点看详情`
-          : `「${group.title}」已解锁：现在可以拖动、解组了`,
+          ? `「${group.title}」已锁定防误触：组内节点单独拖不动、删不掉；拖组标题可整组移动，组头按钮/右下角手柄可整组缩放`
+          : `「${group.title}」已解锁：现在可以单独拖动组内节点、解组了`,
+      );
+    },
+    [markDirty, showToast],
+  );
+
+  // 编组单独缩放： scale every member's position (around the group
+  // centre) and card scale together, so the whole group grows /
+  // shrinks as one unit without touching other groups. Works
+  // locked or not (explicit button/handle); per-node asset-locked
+  // members stay put.
+  const scaleGroup = useCallback(
+    (groupId: string, factor: number) => {
+      const s = stateRef.current;
+      const group = s.groups.find((g) => g.id === groupId);
+      const members = s.nodes.filter((n) => n.groupId === groupId && !n.locked);
+      if (!group || !members.length) return;
+      const minX = Math.min(...members.map((n) => n.x));
+      const minY = Math.min(...members.map((n) => n.y));
+      const maxX = Math.max(...members.map((n) => n.x + nodeW(n)));
+      const maxY = Math.max(...members.map((n) => n.y + nodeHeight(n)));
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      // Clamp the factor so no member leaves the 0.35–2.5 scale band.
+      let f = factor;
+      for (const n of members) {
+        const cur = nodeScale(n);
+        f = Math.min(f, 2.5 / cur);
+        f = Math.max(f, Math.min(factor, 0.35 / cur));
+      }
+      if (Math.abs(f - 1) < 0.01) {
+        showToast(
+          factor > 1
+            ? `「${group.title}」已经放到最大了`
+            : `「${group.title}」已经缩到最小了`,
+        );
+        return;
+      }
+      markDirty();
+      const ids = new Set(members.map((n) => n.id));
+      setNodes((list) =>
+        list.map((n) =>
+          ids.has(n.id)
+            ? {
+                ...n,
+                x: Math.round(cx + (n.x - cx) * f),
+                y: Math.round(cy + (n.y - cy) * f),
+                scale: clamp(nodeScale(n) * f, 0.35, 2.5),
+              }
+            : n,
+        ),
+      );
+      setSelectedGroupId(groupId);
+      showToast(
+        `「${group.title}」已${f > 1 ? "放大" : "缩小"}（整组 ${members.length} 个节点一起${f > 1 ? "放大" : "缩小"}，其它组不动）`,
       );
     },
     [markDirty, showToast],
@@ -11242,6 +11322,37 @@ export function CanvasWorkspace({
       return;
     }
 
+    const groupScaleEl = target.closest<HTMLElement>("[data-group-scale]");
+    if (groupScaleEl?.dataset.groupScale) {
+      const groupId = groupScaleEl.dataset.groupScale;
+      const members = s.nodes.filter((n) => n.groupId === groupId && !n.locked);
+      if (members.length) {
+        capture();
+        setDragActive(true);
+        setSelectedGroupId(groupId);
+        setSelectedIds(members.map((n) => n.id));
+        setSelectedEdgeId(null);
+        closeMenus();
+        const minX = Math.min(...members.map((n) => n.x));
+        const minY = Math.min(...members.map((n) => n.y));
+        const maxX = Math.max(...members.map((n) => n.x + nodeW(n)));
+        const maxY = Math.max(...members.map((n) => n.y + nodeHeight(n)));
+        const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+        const world = toWorld(e.clientX, e.clientY);
+        gestureRef.current = {
+          kind: "group-scale",
+          pointerId: e.pointerId,
+          groupId,
+          center,
+          startDist: Math.max(40, Math.hypot(world.x - center.x, world.y - center.y)),
+          orig: new Map(
+            members.map((n) => [n.id, { x: n.x, y: n.y, scale: nodeScale(n) }]),
+          ),
+        };
+        return;
+      }
+    }
+
     const groupTitleEl = target.closest<HTMLElement>("[data-group-title]");
     const nodeEl = target.closest<HTMLElement>("[data-node]");
     const nodeId = nodeEl?.dataset.node;
@@ -11257,24 +11368,22 @@ export function CanvasWorkspace({
       setSelectedEdgeId(null);
       closeMenus();
       const world = toWorld(e.clientX, e.clientY);
-      const group = s.groups.find((g) => g.id === groupId);
       gestureRef.current = {
         kind: "node",
         pointerId: e.pointerId,
         ids: memberIds,
         startWorld: world,
         startClient: { x: e.clientX, y: e.clientY },
-        // Locked assets stay put while the group moves; a locked
-        // group （编组锁定防误触） does not move at all.
-        orig: group?.locked
-          ? new Map()
-          : new Map(
-              s.nodes
-                .filter((n) => memberIds.includes(n.id) && !n.locked)
-                .map((n) => [n.id, { x: n.x, y: n.y }]),
-            ),
+        // 编组单独移动： dragging the group title moves the whole
+        // group as one unit, locked or not — the lock only stops
+        // members being dragged/deleted individually （防误触）.
+        // Per-node asset-locked members stay put.
+        orig: new Map(
+          s.nodes
+            .filter((n) => memberIds.includes(n.id) && !n.locked)
+            .map((n) => [n.id, { x: n.x, y: n.y }]),
+        ),
         tapNodeId: null,
-        lockedGroupTitle: group?.locked ? group.title : undefined,
       };
       return;
     }
@@ -11394,6 +11503,28 @@ export function CanvasWorkspace({
           return orig ? { ...n, x: orig.x + dx, y: orig.y + dy } : n;
         }),
       );
+    } else if (gesture.kind === "group-scale") {
+      const world = toWorld(e.clientX, e.clientY);
+      const dist = Math.hypot(world.x - gesture.center.x, world.y - gesture.center.y);
+      let f = clamp(dist / gesture.startDist, 0.4, 2.2);
+      for (const orig of gesture.orig.values()) {
+        f = Math.min(f, 2.5 / orig.scale);
+        f = Math.max(f, Math.min(clamp(dist / gesture.startDist, 0.4, 2.2), 0.35 / orig.scale));
+      }
+      if (Math.abs(f - 1) > 0.005) markDirty();
+      setNodes((list) =>
+        list.map((n) => {
+          const orig = gesture.orig.get(n.id);
+          return orig
+            ? {
+                ...n,
+                x: Math.round(gesture.center.x + (orig.x - gesture.center.x) * f),
+                y: Math.round(gesture.center.y + (orig.y - gesture.center.y) * f),
+                scale: clamp(orig.scale * f, 0.35, 2.5),
+              }
+            : n;
+        }),
+      );
     } else if (gesture.kind === "connect") {
       const world = toWorld(e.clientX, e.clientY);
       setConnecting({
@@ -11437,12 +11568,7 @@ export function CanvasWorkspace({
         e.clientX - gesture.startClient.x,
         e.clientY - gesture.startClient.y,
       );
-      if (gesture.lockedGroupTitle && movedPx >= 6) {
-        // Tried to drag a locked group: refuse + teach the unlock.
-        showToast(
-          `「${gesture.lockedGroupTitle}」已锁定防误触，拖不动；点组标题的锁图标解锁后可整组拖动`,
-        );
-      } else if (gesture.tapNodeId && movedPx < 6) {
+      if (gesture.tapNodeId && movedPx < 6) {
         // 点节点打开详情： a tap (not a drag) on a single node.
         // Locked-group members open detail too — the lock only
         // stops dragging/deleting, never looking.
@@ -12489,11 +12615,11 @@ export function CanvasWorkspace({
                 >
                   <div
                     data-group-title={group.id}
-                    className={`flex items-center gap-2 px-3 pt-2 ${group.locked ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
+                    className="flex cursor-grab items-center gap-2 px-3 pt-2 active:cursor-grabbing"
                     title={
                       group.locked
-                        ? "已锁定防误触：组内节点拖不动、删不掉，点节点看详情，点锁图标解锁"
-                        : "拖动整体移动这一组"
+                        ? "拖动组标题整组移动（锁定只防组内节点单独拖动/删除）；右下角手柄拖动整组缩放"
+                        : "拖动组标题整组移动；右下角手柄拖动整组缩放"
                     }
                   >
                     <span className={group.locked ? "text-amber-300" : "text-cyan-300"}>
@@ -12529,6 +12655,24 @@ export function CanvasWorkspace({
                     >
                       {group.locked ? <IconUnlock size={12} /> : <IconLock size={12} />}
                       {group.locked ? "解锁" : "锁定"}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`缩小整组：${group.title}`}
+                      title="整组缩小（组内节点一起缩小，其它组不动）"
+                      onClick={() => scaleGroup(group.id, 1 / 1.18)}
+                      className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/8 text-sm font-bold text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.95]"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`放大整组：${group.title}`}
+                      title="整组放大（组内节点一起放大，其它组不动）"
+                      onClick={() => scaleGroup(group.id, 1.18)}
+                      className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/8 text-sm font-bold text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.95]"
+                    >
+                      ＋
                     </button>
                     {(() => {
                       const scriptInGroup = b.members.find(
@@ -12581,6 +12725,22 @@ export function CanvasWorkspace({
                         <IconCheck size={12} /> 整组确认
                       </button>
                     )}
+                  </div>
+                  <div
+                    data-group-scale={group.id}
+                    role="button"
+                    aria-label={`拖动缩放整组：${group.title}`}
+                    title="拖动缩放整组（往外拖放大、往里拖缩小）"
+                    className="absolute z-10 grid cursor-nwse-resize place-items-center rounded-full border border-white/25 bg-[#141824]/90 text-[11px] text-cyan-200 shadow-lg"
+                    style={{
+                      width: 30 / k,
+                      height: 30 / k,
+                      right: -15 / k,
+                      bottom: -15 / k,
+                      fontSize: 13 / k,
+                    }}
+                  >
+                    ⤡
                   </div>
                 </div>
               );
@@ -13534,7 +13694,7 @@ export function CanvasWorkspace({
 
         {/* ---- multi-select batch generation (hidden while dragging) ---- */}
         {selectedIds.length > 1 && !dragActive && (
-          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-30 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+94px)] max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30" : "bottom-safe-offset-16"}`}
+          <div className={`glass agent-scroll absolute left-[calc(50%+28px)] z-30 flex max-h-[45dvh] w-[calc(100vw-76px)] max-w-[calc(100vw-76px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-[28px] p-1.5 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+94px)] max-sm:left-1/2 max-sm:w-[calc(100vw-1rem)] max-sm:max-w-[calc(100vw-1rem)] sm:w-auto sm:rounded-full ${timelineOpen ? "bottom-safe-offset-30 max-md:bottom-safe-offset-64" : "bottom-safe-offset-16 max-md:bottom-safe-offset-48"}`}
             role="toolbar" aria-label="批量操作">
             <span className="shrink-0 whitespace-nowrap px-2 text-[13px] text-[var(--dim)]">
               已选 {selectedIds.length} 个节点
@@ -14375,6 +14535,10 @@ export function CanvasWorkspace({
                     setContextMenu(null);
                   }}
                 />
+                <MenuItem icon={<IconPlus size={15} />} label="放大整组" hint="整组一起放大"
+                  onClick={() => { scaleGroup(contextGroup.id, 1.18); setContextMenu(null); }} />
+                <MenuItem icon={<IconGroup size={15} />} label="缩小整组" hint="整组一起缩小"
+                  onClick={() => { scaleGroup(contextGroup.id, 1 / 1.18); setContextMenu(null); }} />
                 <MenuItem icon={<IconSparkles size={15} />} label="整组生成" hint="未生成的节点"
                   onClick={() => { groupGenerate(contextGroup); setContextMenu(null); }} />
                 <MenuItem icon={<IconCheck size={15} />} label="整组确认" hint="待确认→已确认"
@@ -14501,7 +14665,7 @@ export function CanvasWorkspace({
                 {saveLabel} · {nodes.length} 个节点 {edges.length} 条连线
               </button>
               <p className="px-2.5 pb-2 pt-1 text-[11px] leading-relaxed text-[var(--dim)]">
-                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 「更多」菜单里有资产库/视图/工具/模式 · Shift+拖拽框选，Ctrl+G 打组（编组即锁定防误触，点组标题锁图标解锁）· 一键整理后自动编组并锁定 · 点节点打开详情，拖动移动节点 · 滚轮缩放，空格+拖拽平移
+                按 a 键唤出 Agent 全自动 · 双击/长按空白自由生成 · 单指拖动画布 · 双指捏合缩放 · 长按节点出菜单（视频可设为参考视频）· 「更多」菜单里有资产库/视图/工具/模式 · Shift+拖拽框选，Ctrl+G 打组（编组即锁定防误触；拖组标题整组移动，组头＋/−或右下角手柄整组缩放）· 一键整理后自动编组并锁定 · 点节点打开详情，拖动移动节点 · 滚轮缩放，空格+拖拽平移
               </p>
             </div>
           )}
