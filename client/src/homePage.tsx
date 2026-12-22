@@ -8,7 +8,8 @@
 // cards (full-bleed cover + dark bottom gradient, crisp text never clipped)
 // including @Allin1828's X Muse Video2 prompt card.
 //
-// v0.8.6: back to the pure CSS/SVG liquid-glass controls from ./liquidGlass
+// v0.8.7: X prompt cards keep only cover/play/title; preview video plays
+// unmuted with a tap-to-unmute fallback if autoplay with sound is blocked.
 // (GlassTabBar / GlassTab, GlassSegmented / GlassSegmentedItem, GlassMenu
 // family) for the whole Home Page. The @moerat/liquid-glass WebGL2 <GlassScene>
 // / OffscreenCanvas worker glitched on Android WebView (solid white boxes over
@@ -875,6 +876,8 @@ export function HomePage({
   const [detail, setDetail] = useState<PlazaCard | null>(null);
   const [xPrompt, setXPrompt] = useState<XFeaturedPrompt | null>(null);
   const [xCopied, setXCopied] = useState(false);
+  const [xNeedsUnmute, setXNeedsUnmute] = useState(false);
+  const xVideoRef = useRef<HTMLVideoElement | null>(null);
   const [applyingId, setApplyingId] = useState<string | null>(null);
   const [applyError, setApplyError] = useState("");
   // 创作台输入框：想法 + 技能 + 音色 + 画幅 + 参考素材
@@ -901,7 +904,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.6");
+  const [versionName, setVersionName] = useState("0.8.7");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   // The tab-bar dock collapses/reveals from the scroll container: hide while
@@ -1017,13 +1020,48 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.6");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.7");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
       /* not android */
     }
   }, []);
+
+  // X prompt preview video: try unmuted autoplay first. If the browser or
+  // WebView rejects unmuted autoplay, keep the video playing muted and show a
+  // tap-to-unmute pill so sound is always one tap away.
+  useEffect(() => {
+    const video = xVideoRef.current;
+    if (!xPrompt?.video || !video) return;
+    let cancelled = false;
+    setXNeedsUnmute(false);
+    video.muted = false;
+    video.volume = 1;
+    const playWithSound = async () => {
+      try {
+        await video.play();
+      } catch (err) {
+        if (cancelled) return;
+        const name = err instanceof Error ? err.name : "";
+        if (name === "NotAllowedError") {
+          video.muted = true;
+          try {
+            await video.play();
+          } catch {
+            /* native controls remain available for a manual tap */
+          }
+          if (!cancelled) setXNeedsUnmute(true);
+        } else if (name !== "AbortError") {
+          setXNeedsUnmute(true);
+        }
+      }
+    };
+    void playWithSound();
+    return () => {
+      cancelled = true;
+    };
+  }, [xPrompt?.id, xPrompt?.video]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1663,9 +1701,10 @@ export function HomePage({
         <button
           key={xp.id}
           type="button"
-          aria-label={`查看 X 精选提示词：${xp.title}`}
+          aria-label={`查看提示词：${xp.title}`}
           onClick={() => {
             setXCopied(false);
+            setXNeedsUnmute(false);
             setXPrompt(xp);
           }}
           className="lg-card group relative block w-full overflow-hidden rounded-[22px] text-left transition active:scale-[0.98]"
@@ -1682,23 +1721,14 @@ export function HomePage({
             className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-[1.04]"
           />
           <span className="absolute inset-x-0 bottom-0 h-[72%] bg-gradient-to-t from-black via-black/60 to-transparent" />
-          <span className="absolute left-2.5 top-2.5 rounded-full bg-gradient-to-r from-cyan-300 to-violet-300 px-2.5 py-1 text-[10px] font-bold leading-none text-[#08101c]">
-            X 精选提示词
-          </span>
           {xp.video && (
             <span className="glass absolute right-2.5 top-2.5 grid h-8 w-8 place-items-center rounded-full text-white shadow-[0_6px_18px_rgba(0,0,0,0.45)]">
               <IconPlay size={14} />
             </span>
           )}
-          <span className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 p-3">
-            <span className="whitespace-normal break-words text-[15px] font-bold leading-snug text-white">
+          <span className="absolute inset-x-0 bottom-0 flex flex-col p-3.5 pb-4">
+            <span className="whitespace-normal break-words text-[15px] font-bold leading-snug text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.45)]">
               {xp.title}
-            </span>
-            <span className="flex flex-wrap items-center gap-1.5 text-[11px] leading-none text-white/70">
-              <span className="rounded-full bg-white/15 px-2 py-1 font-medium text-white">
-                {xp.spec}
-              </span>
-              <span className="rounded-full bg-black/45 px-2 py-1">{xp.authorHandle}</span>
             </span>
           </span>
         </button>
@@ -3214,15 +3244,16 @@ export function HomePage({
               {xPrompt.video ? (
                 <video
                   key={xPrompt.id}
+                  ref={xVideoRef}
                   src={xPrompt.video}
                   poster={xPrompt.cover}
                   controls
                   autoPlay
                   loop
-                  muted
                   playsInline
-                  preload="metadata"
+                  preload="auto"
                   aria-label={xPrompt.coverAlt}
+                  onVolumeChange={(e) => setXNeedsUnmute(e.currentTarget.muted)}
                   className="h-full w-full object-contain"
                 />
               ) : (
@@ -3233,6 +3264,25 @@ export function HomePage({
                 />
               )}
               <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3 bg-gradient-to-t from-black via-black/50 to-transparent" />
+              {xPrompt.video && xNeedsUnmute && (
+                <button
+                  type="button"
+                  aria-label="点击开启视频声音"
+                  onClick={() => {
+                    const video = xVideoRef.current;
+                    if (!video) return;
+                    video.muted = false;
+                    video.volume = 1;
+                    setXNeedsUnmute(false);
+                    void video.play().catch(() => {
+                      /* native controls remain available for a manual tap */
+                    });
+                  }}
+                  className="absolute left-3 top-3 z-10 inline-flex min-h-9 items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-300 to-sky-300 px-3.5 text-xs font-bold text-[#04121d] shadow-[0_8px_24px_rgba(0,0,0,0.45)] transition active:scale-[0.97]"
+                >
+                  <IconVolume size={15} /> 点击开启声音
+                </button>
+              )}
               <button
                 type="button"
                 aria-label="关闭提示词预览"
@@ -3610,7 +3660,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v0.8.6</span>
+                  <span className="block text-[15px] font-bold">安卓 App · v{versionName}</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

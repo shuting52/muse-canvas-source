@@ -13,7 +13,6 @@ export type XFeaturedPrompt = {
   title: string;
   shortTitle: string;
   subtitle: string;
-  spec: string;
   cover: string;
   coverAlt: string;
   /** Optional short MP4 preview (rendered in the detail modal, plays on tap). */
@@ -35,7 +34,6 @@ export const X_FEATURED_PROMPTS: XFeaturedPrompt[] = [
     title: "古镇夜市手势舞 · Muse Video2",
     shortTitle: "古镇夜市手势舞",
     subtitle: "古镇夜市灯笼街巷 · 酒红法式连衣裙 · 10 秒竖屏手势舞",
-    spec: "9:16 · 10秒 · @Allin1828",
     cover: allin1828Cover,
     coverAlt: "@Allin1828 的 Muse Video2 示例：古镇夜市里的酒红连衣裙手势舞",
     video: allin1828Video,
@@ -50,7 +48,6 @@ export const X_FEATURED_PROMPTS: XFeaturedPrompt[] = [
     title: "海边椰树自拍 · Muse Video",
     shortTitle: "海边椰树自拍",
     subtitle: "海边沙滩椰树下 · 浅蓝针织 · 10 秒竖屏前置自拍",
-    spec: "9:16 · 10秒 · @Allin1828",
     cover: allin1828BeachCover,
     coverAlt: "@Allin1828 的 Muse Video 示例：海边椰树下的浅蓝针织甜妹自拍",
     video: allin1828BeachVideo,
