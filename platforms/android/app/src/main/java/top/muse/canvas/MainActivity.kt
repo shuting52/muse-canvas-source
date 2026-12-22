@@ -11,7 +11,6 @@
 package top.muse.canvas
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -564,18 +563,23 @@ class MainActivity : Activity() {
         // Accept both `releaseNotes` (new manifest key) and `changelog` (v0.4–v0.6).
         val changelog = j.optString("releaseNotes", "").ifBlank { j.optString("changelog", "") }.trim()
         val sizeMb = j.optLong("size") / 1024.0 / 1024.0
-        val msg = buildString {
-            append("当前 v${currentVersionName()} → 新版 v$name")
-            if (sizeMb > 0) append("（约 ${"%.1f".format(sizeMb)} MB）")
-            if (changelog.isNotEmpty()) append("\n\n更新内容：\n$changelog")
-            append("\n\n点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。")
+        val notes = buildString {
+            if (changelog.isNotEmpty()) {
+                append(changelog)
+                append("\n\n")
+            }
+            append("点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。")
         }
-        AlertDialog.Builder(this)
-            .setTitle("发现新版本 v$name")
-            .setMessage(msg)
-            .setPositiveButton("立即更新") { _, _ -> downloadUpdate(j) }
-            .setNegativeButton("稍后", null)
-            .show()
+        // v0.8.9: light-blue gradient liquid-glass dialog (GlassDialogs.kt).
+        GlassDialogs.showUpdateDialog(
+            context = this,
+            versionName = name,
+            currentVersion = currentVersionName(),
+            sizeMb = sizeMb,
+            notes = notes,
+            onUpdate = { downloadUpdate(j) },
+            onLater = {},
+        )
     }
 
     private fun downloadUpdate(j: JSONObject) {
@@ -590,27 +594,11 @@ class MainActivity : Activity() {
         downloading = true
         downloadCancelled = false
 
-        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        bar.max = 100
-        bar.progress = 0
-        val pct = android.widget.TextView(this).apply {
-            text = "准备下载…"
-            textSize = 14f
-            setPadding(0, (10 * resources.displayMetrics.density).toInt(), 0, 0)
-        }
-        val box = android.widget.LinearLayout(this)
-        box.orientation = android.widget.LinearLayout.VERTICAL
-        val pad = (16 * resources.displayMetrics.density).toInt()
-        box.setPadding(pad, pad, pad, pad / 2)
-        box.addView(bar)
-        box.addView(pct)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("正在下载 v$name")
-            .setView(box)
-            .setCancelable(false)
-            .setNegativeButton("取消") { _, _ -> downloadCancelled = true }
-            .create()
-        dialog.show()
+        val controller = GlassDialogs.showDownloadDialog(
+            context = this,
+            versionName = name,
+            onCancel = { downloadCancelled = true },
+        )
 
         thread {
             var file: File? = null
@@ -637,14 +625,7 @@ class MainActivity : Activity() {
                             doneBytes += n
                             val d = doneBytes
                             runOnUiThread {
-                                if (total > 0) {
-                                    val p = (d * 100 / total).toInt()
-                                    bar.progress = p
-                                    pct.text = "$p% · ${"%.1f".format(d / 1048576.0)} / " +
-                                        "${"%.1f".format(total / 1048576.0)} MB"
-                                } else {
-                                    pct.text = "已下载 ${"%.1f".format(d / 1048576.0)} MB"
-                                }
+                                controller.updateProgress(d, total)
                             }
                         }
                     }
@@ -667,8 +648,7 @@ class MainActivity : Activity() {
                         throw Exception("文件校验不通过（SHA-256 不一致），已放弃安装")
                 }
                 runOnUiThread {
-                    bar.progress = 100
-                    pct.text = "下载完成，正在安装…"
+                    controller.setFinishing("下载完成，正在安装…")
                 }
                 file = out
             } catch (e: Exception) {
@@ -676,7 +656,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread {
                 downloading = false
-                dialog.dismiss()
+                controller.dismiss()
                 val f = file
                 if (f != null) {
                     installApk(f)
@@ -690,22 +670,20 @@ class MainActivity : Activity() {
     private fun installApk(file: File) {
         if (!packageManager.canRequestPackageInstalls()) {
             pendingInstall = file
-            AlertDialog.Builder(this)
-                .setTitle("需要允许安装")
-                .setMessage(
-                    "新版已下载好。点「去开启」后，在系统设置里允许「Muse无限画布」" +
-                        "安装未知应用，返回本应用会自动继续安装。"
-                )
-                .setPositiveButton("去开启") { _, _ ->
+            GlassDialogs.showInstallPermissionDialog(
+                context = this,
+                message = "新版已下载好。点「去开启」后，在系统设置里允许「Muse无限画布」" +
+                    "安装未知应用，返回本应用会自动继续安装。",
+                onGo = {
                     startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:$packageName")
                         )
                     )
-                }
-                .setNegativeButton("取消") { _, _ -> pendingInstall = null }
-                .show()
+                },
+                onCancel = { pendingInstall = null },
+            )
             return
         }
         launchInstaller(file)

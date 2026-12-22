@@ -102,7 +102,9 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
     ? "自定义后端"
     : muse.loggedIn && muse.spaceAccess
       ? `Muse 空间 · ${spaceSlug}`
-      : "本机离线";
+      : muse.loggedIn
+        ? "Muse 直连（无需空间）"
+        : "本机离线";
 
   return (
     <div
@@ -130,7 +132,9 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                   ? endpoint
                   : muse.loggedIn && muse.spaceAccess
                     ? getMuseSpaceActionsUrl(spaceSlug)
-                    : "./actions"}
+                    : muse.loggedIn
+                      ? "Muse 直连通道（Noise WS → 你的 Muse VM）"
+                      : "./actions"}
               </code>
             </p>
           </div>
@@ -156,7 +160,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                   muse.loggedIn && muse.spaceAccess
                     ? "bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]"
                     : muse.loggedIn
-                      ? "bg-amber-300"
+                      ? "bg-cyan-300 shadow-[0_0_10px_rgba(34,211,238,0.8)]"
                       : "bg-white/25"
                 }`}
               />
@@ -165,14 +169,14 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                   {muse.loggedIn && muse.spaceAccess
                     ? "已连接 Muse.ai"
                     : muse.loggedIn
-                      ? "已登录 Muse.ai · 暂无空间权限"
+                      ? "已登录 Muse.ai · 直连模式（无需空间）"
                       : "登录 Muse.ai，直接调用 Muse 生成"}
                 </p>
                 <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
                   {muse.loggedIn && muse.spaceAccess
                     ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}，生成 / Agent / 画布全部走 Muse 空间的「${spaceSlug}」，无需再填后端地址。`
                     : muse.loggedIn
-                      ? muse.note ?? `当前账号访问不了空间「${spaceSlug}」，请在下方填写你自己的 Muse 空间链接，或改用有权限的账号登录。`
+                      ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式已就绪：不需要空间，AI 对话 / 生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布保存在本机。可在下方「测试直连通道」逐步验证。`
                       : "在 App 内登录 Muse.ai 后会自动识别登录成功，生成、Agent 跟网页版一样直接跑在 Muse 上。"}
                 </p>
               </div>

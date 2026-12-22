@@ -1,0 +1,2953 @@
+// Built-in Muse.ai direct mode (v0.8.9) — no Muse space required.
+//
+// When the user is logged in to muse.ai but cannot access a canvas space
+// (`spaceAccess: false`, e.g. HTTP 403 on /s/<slug>/actions), the app still
+// talks to the user's own Muse personal VM over the Hatch Noise gateway:
+//
+//   1. HTTPS bootstrap on muse.ai (cookies included via the native bridge
+//      `museFetch` on Android / Electron so CORS never applies):
+//        GET  /api/session                       (vm_id, when available)
+//        POST /api/hatch/lease-vm  {vmType}      (fallback when no vm_id)
+//        GET  /                                 (HTML scrape activeGatewayUrl)
+//        POST /api/hatch/vm/wake   {vm_id, retry_count}
+//        POST /api/auth/check                    (access_token, optional)
+//        POST /api/hatch/token     {vmAddress, vmName} -> { token }
+//        POST /api/hatch/noise-notary-token {vmName}   -> { notaryToken } (optional)
+//   2. WebSocket to wss://hatch.metaaivm.com/v1/noise?vm_id=…&auth_token=…
+//      &app_id=hatch-web&notary_token=…&request_id=…  (tokens live in the query
+//      string, so the WebView / Electron renderer can open it natively)
+//   3. Noise_XX_25519_AESGCM_SHA256 handshake (X25519 + AES-256-GCM + SHA-256
+//      HKDF), then protobuf framing:
+//        NoiseTransportFrame{1 chunk_id, 2 chunk_index, 3 total_chunks, 4 payload}
+//          └─ ServiceResponse{1 payload: ServiceFrame}
+//               ServiceFrame{1 stream_id, 2 request, 3 response, 4 body_chunk, 5 reset}
+//               ApplicationRequest{1 verb, 2 path, 3 headers, 4 body, 5 end_body}
+//               ApplicationResponse{1 status, 2 headers, 3 body, 4 end_body}
+//               BodyChunk{1 data, 2 end_body}
+//               ServiceRequest{1 service(0=daemon), 2 payload: ServiceFrame}
+//   4. Chat over the tunnel: POST /api/nodes/register,
+//      POST /client/register-capabilities, POST /chat/subscribe,
+//      POST /chat/stream, GET /chat/history, POST /chat/cancel, and raw-path
+//      GET /media/raw/workspace/<p> for files the agent generated.
+//
+// Protocol references (public open-source implementations, inspected for this
+// release — no field numbers or handshake bytes were invented here):
+//   - github.com/manishkumar1601/muse-ai-api  (src/bootstrap/session.ts,
+//     src/noise/*.ts, src/hatch/{client,chat,transport,envelope}.ts,
+//     src/proto/schemas/*.binpb)
+//   - github.com/nikships/muse-cli            (docs/PROTOCOL.md,
+//     src/muse_cli/{gateway,chat,bridge}.py)
+//
+// IMPORTANT honesty note: this sandbox has no live Muse.ai login session, so
+// the bootstrap / handshake / chat code below is written against those two
+// open-source specs and unit-checked locally (Noise XX + protobuf round trips),
+// but NOT verified against a live Hatch VM. The 「测试直连通道」 button in the
+// account modal runs every step live on the user's device and prints the exact
+// HTTP / WS state so any server-side drift can be reported.
+
+import { gcm } from "@noble/ciphers/aes";
+import { x25519 } from "@noble/curves/ed25519";
+import { hmac } from "@noble/hashes/hmac";
+import { sha256 } from "@noble/hashes/sha256";
+import { ActionError } from "./errors";
+import {
+  hasNativeMuseBridge,
+  museBridgeFetch,
+  type BaseFetchResult,
+} from "./museClient";
+
+export const MUSE_DIRECT_WS_HOST = "hatch.metaaivm.com";
+export const MUSE_DIRECT_WS_PATH = "/v1/noise";
+export const MUSE_DIRECT_APP_ID = "hatch-web";
+export const MUSE_DIRECT_NOISE_SUITE = "Noise_XX_25519_AESGCM_SHA256";
+const MUSE_API_BASE = "https://muse.ai";
+
+const DIRECT_AGENT_STORE_KEY = "muse-canvas-direct-agent-v1";
+const DIRECT_JOBS_STORE_KEY = "muse-canvas-direct-jobs-v1";
+const DIRECT_CLIENT_ID_KEY = "muse-canvas-direct-client-id";
+
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+const CHAT_CAPABILITIES = [
+  "chat_cancel",
+  "delta_stream",
+  "custom_reactions",
+  "custom_reactions_facebook_thumbs_up_v1",
+];
+
+// ---------------------------------------------------------------------------
+// Byte helpers
+// ---------------------------------------------------------------------------
+
+function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  let total = 0;
+  for (const p of parts) total += p.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function randomBytes(length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  try {
+    globalThis.crypto.getRandomValues(out);
+  } catch {
+    for (let i = 0; i < length; i += 1) out[i] = Math.floor(Math.random() * 256);
+  }
+  return out;
+}
+
+function randomUuid(): string {
+  try {
+    if (typeof globalThis.crypto?.randomUUID === "function") {
+      return globalThis.crypto.randomUUID();
+    }
+  } catch {
+    /* fall through */
+  }
+  const b = randomBytes(16);
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const slice = bytes.subarray(i, i + chunk);
+    let part = "";
+    for (let j = 0; j < slice.length; j += 1) part += String.fromCharCode(slice[j] ?? 0);
+    binary += part;
+  }
+  return btoa(binary);
+}
+
+function safeStorage(): Storage | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal protobuf wire codec (field numbers from noise_transport.proto /
+// noise_envelope.proto descriptors in muse-ai-api/src/proto/schemas/*.binpb)
+// ---------------------------------------------------------------------------
+
+function encodeVarint(value: bigint | number): Uint8Array {
+  let v = typeof value === "bigint" ? value : BigInt(Math.trunc(value));
+  if (v < 0n) v = BigInt.asUintN(64, v);
+  const out: number[] = [];
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7fn) | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return new Uint8Array(out);
+}
+
+function pbTag(field: number, wire: number): Uint8Array {
+  return encodeVarint(BigInt((field << 3) | wire));
+}
+
+function pbBytesField(field: number, data: Uint8Array): Uint8Array {
+  return concatBytes(pbTag(field, 2), encodeVarint(BigInt(data.length)), data);
+}
+
+function pbStringField(field: number, value: string): Uint8Array {
+  return pbBytesField(field, TEXT_ENCODER.encode(value));
+}
+
+function pbVarintField(field: number, value: number | bigint | boolean): Uint8Array {
+  const v = typeof value === "boolean" ? (value ? 1 : 0) : value;
+  return concatBytes(pbTag(field, 0), encodeVarint(v));
+}
+
+type PbField = { num: number; wire: number; uint: bigint; bytes: Uint8Array };
+
+function decodePb(buf: Uint8Array): PbField[] {
+  const fields: PbField[] = [];
+  let pos = 0;
+  while (pos < buf.length) {
+    let shift = 0n;
+    let key = 0n;
+    while (pos < buf.length) {
+      const b = buf[pos] ?? 0;
+      pos += 1;
+      key |= BigInt(b & 0x7f) << shift;
+      if ((b & 0x80) === 0) break;
+      shift += 7n;
+      if (shift > 63n) return fields;
+    }
+    const num = Number(key >> 3n);
+    const wire = Number(key & 7n);
+    if (num <= 0) break;
+    if (wire === 0) {
+      let v = 0n;
+      let s = 0n;
+      while (pos < buf.length) {
+        const b = buf[pos] ?? 0;
+        pos += 1;
+        v |= BigInt(b & 0x7f) << s;
+        if ((b & 0x80) === 0) break;
+        s += 7n;
+        if (s > 63n) break;
+      }
+      fields.push({ num, wire, uint: BigInt.asIntN(64, v), bytes: new Uint8Array() });
+    } else if (wire === 2) {
+      let len = 0n;
+      let s = 0n;
+      while (pos < buf.length) {
+        const b = buf[pos] ?? 0;
+        pos += 1;
+        len |= BigInt(b & 0x7f) << s;
+        if ((b & 0x80) === 0) break;
+        s += 7n;
+        if (s > 63n) break;
+      }
+      const n = Number(len);
+      if (!Number.isFinite(n) || n < 0 || pos + n > buf.length) break;
+      fields.push({ num, wire, uint: 0n, bytes: buf.slice(pos, pos + n) });
+      pos += n;
+    } else if (wire === 1) {
+      pos += 8;
+      fields.push({ num, wire, uint: 0n, bytes: new Uint8Array() });
+    } else if (wire === 5) {
+      pos += 4;
+      fields.push({ num, wire, uint: 0n, bytes: new Uint8Array() });
+    } else {
+      break;
+    }
+  }
+  return fields;
+}
+
+type PbHeader = { key: string; value: string };
+
+function parseHeaderEntry(buf: Uint8Array): PbHeader | null {
+  let key = "";
+  let value = "";
+  for (const hf of decodePb(buf)) {
+    if (hf.num === 1 && hf.wire === 2) key = TEXT_DECODER.decode(hf.bytes);
+    else if (hf.num === 2 && hf.wire === 2) value = TEXT_DECODER.decode(hf.bytes);
+  }
+  return key ? { key, value } : null;
+}
+
+type ApplicationRequestInit = {
+  verb: string;
+  path: string;
+  headers?: Array<[string, string]>;
+  body?: Uint8Array;
+};
+
+function encodeApplicationRequest(req: ApplicationRequestInit): Uint8Array {
+  const parts: Uint8Array[] = [
+    pbStringField(1, req.verb),
+    pbStringField(2, req.path),
+  ];
+  for (const [key, value] of req.headers ?? []) {
+    parts.push(
+      pbBytesField(3, concatBytes(pbStringField(1, key), pbStringField(2, value))),
+    );
+  }
+  if (req.body && req.body.length > 0) parts.push(pbBytesField(4, req.body));
+  parts.push(pbVarintField(5, true));
+  return concatBytes(...parts);
+}
+
+function encodeServiceFrameRequest(streamId: number, requestBytes: Uint8Array): Uint8Array {
+  return concatBytes(
+    pbVarintField(1, streamId),
+    pbBytesField(2, requestBytes),
+  );
+}
+
+function encodeServiceRequest(service: number, serviceFrameBytes: Uint8Array): Uint8Array {
+  return concatBytes(pbVarintField(1, service), pbBytesField(2, serviceFrameBytes));
+}
+
+const MAX_TRANSPORT_CHUNK = 48 * 1024;
+
+type NoiseTransportFrame = {
+  chunkId: bigint;
+  chunkIndex: number;
+  totalChunks: number;
+  payload: Uint8Array;
+};
+
+function encodeTransportFrames(chunkId: bigint, payload: Uint8Array): Uint8Array[] {
+  const total = payload.length === 0 ? 1 : Math.ceil(payload.length / MAX_TRANSPORT_CHUNK);
+  const frames: Uint8Array[] = [];
+  for (let i = 0; i < total; i += 1) {
+    const slice = payload.slice(i * MAX_TRANSPORT_CHUNK, (i + 1) * MAX_TRANSPORT_CHUNK);
+    frames.push(
+      concatBytes(
+        pbVarintField(1, chunkId),
+        pbVarintField(2, i),
+        pbVarintField(3, total),
+        pbBytesField(4, slice),
+      ),
+    );
+  }
+  return frames;
+}
+
+function decodeTransportFrame(buf: Uint8Array): NoiseTransportFrame {
+  const frame: NoiseTransportFrame = {
+    chunkId: 0n,
+    chunkIndex: 0,
+    totalChunks: 1,
+    payload: new Uint8Array(),
+  };
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 0) frame.chunkId = f.uint;
+    else if (f.num === 2 && f.wire === 0) frame.chunkIndex = Number(f.uint);
+    else if (f.num === 3 && f.wire === 0) frame.totalChunks = Number(f.uint) || 1;
+    else if (f.num === 4 && f.wire === 2) frame.payload = f.bytes;
+  }
+  return frame;
+}
+
+type ApplicationResponse = {
+  status: number;
+  headers: PbHeader[];
+  body: Uint8Array;
+  endBody: boolean;
+};
+
+type BodyChunk = { data: Uint8Array; endBody: boolean };
+type StreamReset = { code: number; reason: string };
+
+type ServiceFrame = {
+  streamId: number;
+  response?: ApplicationResponse;
+  bodyChunk?: BodyChunk;
+  reset?: StreamReset;
+};
+
+function parseServiceResponsePayload(buf: Uint8Array): Uint8Array {
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 2) return f.bytes;
+  }
+  return new Uint8Array();
+}
+
+function parseApplicationResponse(buf: Uint8Array): ApplicationResponse {
+  const out: ApplicationResponse = {
+    status: 0,
+    headers: [],
+    body: new Uint8Array(),
+    endBody: false,
+  };
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 0) out.status = Number(f.uint);
+    else if (f.num === 2 && f.wire === 2) {
+      const h = parseHeaderEntry(f.bytes);
+      if (h) out.headers.push(h);
+    }
+    else if (f.num === 3 && f.wire === 2) out.body = f.bytes;
+    else if (f.num === 4 && f.wire === 0) out.endBody = f.uint !== 0n;
+  }
+  return out;
+}
+
+function parseBodyChunk(buf: Uint8Array): BodyChunk {
+  const out: BodyChunk = { data: new Uint8Array(), endBody: false };
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 2) out.data = f.bytes;
+    else if (f.num === 2 && f.wire === 0) out.endBody = f.uint !== 0n;
+  }
+  return out;
+}
+
+function parseReset(buf: Uint8Array): StreamReset {
+  const out: StreamReset = { code: 0, reason: "" };
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 0) out.code = Number(f.uint);
+    else if (f.num === 2 && f.wire === 2) out.reason = TEXT_DECODER.decode(f.bytes);
+  }
+  return out;
+}
+
+function parseServiceFrame(buf: Uint8Array): ServiceFrame {
+  const out: ServiceFrame = { streamId: 0 };
+  for (const f of decodePb(buf)) {
+    if (f.num === 1 && f.wire === 0) out.streamId = Number(f.uint);
+    else if (f.num === 3 && f.wire === 2) out.response = parseApplicationResponse(f.bytes);
+    else if (f.num === 4 && f.wire === 2) out.bodyChunk = parseBodyChunk(f.bytes);
+    else if (f.num === 5 && f.wire === 2) out.reset = parseReset(f.bytes);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Noise_XX_25519_AESGCM_SHA256 (port of muse-ai-api/src/noise/*)
+// ---------------------------------------------------------------------------
+
+type KeyPair = { priv: Uint8Array; pub: Uint8Array };
+
+function generateKeyPair(): KeyPair {
+  const priv = randomBytes(32);
+  return { priv, pub: x25519.getPublicKey(priv) };
+}
+
+function dh(priv: Uint8Array, pub: Uint8Array): Uint8Array {
+  return x25519.getSharedSecret(priv, pub);
+}
+
+function noiseNonce(n: bigint): Uint8Array {
+  const out = new Uint8Array(12);
+  const view = new DataView(out.buffer);
+  view.setUint32(4, Number((n >> 32n) & 0xffffffffn), false);
+  view.setUint32(8, Number(n & 0xffffffffn), false);
+  return out;
+}
+
+class CipherState {
+  nonce = 0n;
+  private readonly key: Uint8Array;
+
+  constructor(key: Uint8Array) {
+    if (key.length !== 32) throw new Error(`CipherState key must be 32 bytes, got ${key.length}`);
+    this.key = key;
+  }
+
+  encrypt(pt: Uint8Array): Uint8Array {
+    const ct = gcm(this.key, noiseNonce(this.nonce), new Uint8Array()).encrypt(pt);
+    this.nonce += 1n;
+    return ct;
+  }
+
+  decrypt(ct: Uint8Array): Uint8Array {
+    const pt = gcm(this.key, noiseNonce(this.nonce), new Uint8Array()).decrypt(ct);
+    this.nonce += 1n;
+    return pt;
+  }
+}
+
+function hkdfPair(ck: Uint8Array, ikm: Uint8Array): [Uint8Array, Uint8Array] {
+  const tempKey = hmac(sha256, ck, ikm);
+  const o1 = hmac(sha256, tempKey, Uint8Array.of(1));
+  const o2 = hmac(sha256, tempKey, concatBytes(o1, Uint8Array.of(2)));
+  return [o1, o2];
+}
+
+class SymmetricState {
+  h: Uint8Array;
+  ck: Uint8Array;
+  cipher: CipherState | null = null;
+
+  constructor(protocolName: string) {
+    const name = TEXT_ENCODER.encode(protocolName);
+    if (name.length <= 32) {
+      this.h = new Uint8Array(32);
+      this.h.set(name);
+    } else {
+      this.h = sha256(name);
+    }
+    this.ck = this.h.slice();
+  }
+
+  mixHash(data: Uint8Array): void {
+    this.h = sha256(concatBytes(this.h, data));
+  }
+
+  mixKey(ikm: Uint8Array): void {
+    const [ck, k] = hkdfPair(this.ck, ikm);
+    this.ck = ck;
+    this.cipher = new CipherState(k);
+  }
+
+  encryptAndHash(pt: Uint8Array): Uint8Array {
+    const out = this.cipher ? this.cipher.encrypt(pt) : pt;
+    this.mixHash(out);
+    return out;
+  }
+
+  decryptAndHash(ct: Uint8Array): Uint8Array {
+    const pt = this.cipher ? this.cipher.decrypt(ct) : ct;
+    this.mixHash(ct);
+    return pt;
+  }
+
+  split(): { c1: CipherState; c2: CipherState } {
+    const [k1, k2] = hkdfPair(this.ck, new Uint8Array());
+    return { c1: new CipherState(k1), c2: new CipherState(k2) };
+  }
+}
+
+class XxInitiator {
+  private readonly ss: SymmetricState;
+  private readonly s: KeyPair;
+  private e: KeyPair | null = null;
+  private re: Uint8Array | null = null;
+  private rs: Uint8Array | null = null;
+  private phase = 1;
+
+  constructor(prologue: Uint8Array = new Uint8Array()) {
+    this.ss = new SymmetricState(MUSE_DIRECT_NOISE_SUITE);
+    this.ss.mixHash(prologue);
+    this.s = generateKeyPair();
+  }
+
+  peekRemoteStatic(): Uint8Array | null {
+    return this.rs;
+  }
+
+  writeMessage1(payload: Uint8Array): Uint8Array {
+    if (this.phase !== 1) throw new Error("writeMessage1 called in wrong phase");
+    this.e = generateKeyPair();
+    this.ss.mixHash(this.e.pub);
+    const encPayload = this.ss.encryptAndHash(payload);
+    this.phase = 2;
+    return concatBytes(this.e.pub, encPayload);
+  }
+
+  readMessage2(msg: Uint8Array): Uint8Array {
+    if (this.phase !== 2) throw new Error("readMessage2 called in wrong phase");
+    if (msg.length < 96) throw new Error(`Noise msg2 too short: ${msg.length} < 96`);
+    if (this.e === null) throw new Error("ephemeral key missing");
+    const re = msg.slice(0, 32);
+    this.re = re;
+    this.ss.mixHash(re);
+    this.ss.mixKey(dh(this.e.priv, re));
+    const rs = this.ss.decryptAndHash(msg.slice(32, 80));
+    this.rs = rs;
+    this.ss.mixKey(dh(this.e.priv, rs));
+    const payload = this.ss.decryptAndHash(msg.slice(80));
+    this.phase = 3;
+    return payload;
+  }
+
+  writeMessage3(payload: Uint8Array): {
+    bytes: Uint8Array;
+    send: CipherState;
+    recv: CipherState;
+    remoteStatic: Uint8Array;
+  } {
+    if (this.phase !== 3) throw new Error("writeMessage3 called in wrong phase");
+    if (this.re === null || this.rs === null) throw new Error("handshake state incomplete");
+    const encS = this.ss.encryptAndHash(this.s.pub);
+    this.ss.mixKey(dh(this.s.priv, this.re));
+    const encPayload = this.ss.encryptAndHash(payload);
+    const { c1, c2 } = this.ss.split();
+    this.phase = 4;
+    return { bytes: concatBytes(encS, encPayload), send: c1, recv: c2, remoteStatic: this.rs };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bootstrap (muse.ai HTTPS through the native bridge)
+// ---------------------------------------------------------------------------
+
+export type MuseDirectStepId = "session" | "hatchToken" | "notary" | "noiseWs" | "appProbe";
+export type MuseDirectStepStatus = "ok" | "warn" | "err";
+
+export type MuseDirectStep = {
+  id: MuseDirectStepId;
+  index: number;
+  label: string;
+  status: MuseDirectStepStatus;
+  detail: string;
+  httpStatus?: number;
+  ms?: number;
+};
+
+export type MuseDirectTestResult = {
+  ok: boolean;
+  testedAt: number;
+  vmId?: string;
+  steps: MuseDirectStep[];
+  summary: string;
+};
+
+class DirectBootstrapError extends Error {
+  step?: MuseDirectStep;
+  constructor(message: string, step?: MuseDirectStep) {
+    super(message);
+    this.name = "DirectBootstrapError";
+    this.step = step;
+  }
+}
+
+type BootstrapResult = {
+  vmId: string;
+  gatewayUrl: string;
+  wsUrl: string;
+  notary: boolean;
+  accessToken: string;
+};
+
+function apiJsonHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    accept: "application/json, text/html;q=0.9, */*;q=0.8",
+    "content-type": "application/json",
+    // Recent muse.ai builds reject POSTs without browser fetch-metadata
+    // headers (see muse-cli docs/PROTOCOL.md); the native bridge sets real
+    // HTTP headers, so we send the same values a same-origin web fetch would.
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Dest": "empty",
+    ...(extra ?? {}),
+  };
+}
+
+function parseJsonObject(text: string): Record<string, unknown> | null {
+  if (!text) return null;
+  try {
+    const v: unknown = JSON.parse(text);
+    if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+  } catch {
+    /* not JSON */
+  }
+  return null;
+}
+
+function pickString(obj: Record<string, unknown>, keys: string[]): string {
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (typeof v === "number" && Number.isFinite(v)) return String(v);
+  }
+  return "";
+}
+
+function excerpt(text: string, max = 120): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
+}
+
+async function museApiRequest(
+  method: "GET" | "POST",
+  path: string,
+  body?: Record<string, unknown>,
+  headers?: Record<string, string>,
+  timeoutMs = 15000,
+): Promise<BaseFetchResult> {
+  const bridge = hasNativeMuseBridge();
+  const init = {
+    method,
+    headers: apiJsonHeaders(headers),
+    body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
+    timeoutMs,
+  };
+  if (bridge) return museBridgeFetch(`${MUSE_API_BASE}${path}`, init);
+  // Plain web build: direct fetch only works when CORS allows it (muse.ai
+  // itself or a browser extension). Usually CORS blocks; diagnostics say so.
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${MUSE_API_BASE}${path}`, {
+      method,
+      headers: init.headers,
+      body: init.body,
+      credentials: "include",
+      signal: ctrl.signal,
+    });
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, body: text };
+  } catch (e) {
+    return {
+      ok: false,
+      status: 0,
+      body: "",
+      error: e instanceof Error ? e.message : String(e),
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+const ACTIVE_GATEWAY_RE = /activeGatewayUrl"\s*:\s*"(wss:\/\/([a-f0-9-]{36})\.metaaivm\.com\/?)"/i;
+
+type StepReporter = (steps: MuseDirectStep[]) => void;
+
+function stepLabel(index: number, id: MuseDirectStepId): string {
+  switch (id) {
+    case "session":
+      return `${index}. session`;
+    case "hatchToken":
+      return `${index}. hatch token`;
+    case "notary":
+      return `${index}. notary`;
+    case "noiseWs":
+      return `${index}. Noise WS`;
+    case "appProbe":
+      return `${index}. 通道自检`;
+  }
+}
+
+async function bootstrapDirectSession(
+  report: (step: MuseDirectStep) => void,
+): Promise<BootstrapResult> {
+  const t0 = Date.now();
+  // ---- 1. session / VM resolution ------------------------------------------
+  const sessionRes = await museApiRequest("GET", "/api/session", undefined, undefined, 15000);
+  const sessionJson = parseJsonObject(sessionRes.body);
+  let vmId = sessionJson
+    ? pickString(sessionJson, ["vm_id", "vmId", "vmName", "vm_name", "id"])
+    : "";
+  let vmAddress = sessionJson
+    ? pickString(sessionJson, ["gatewayUrl", "gateway_url", "vmAddress", "vm_address", "vm_url"])
+    : "";
+  let detail = "";
+  if (sessionRes.status === 401) {
+    const step: MuseDirectStep = {
+      id: "session",
+      index: 1,
+      label: stepLabel(1, "session"),
+      status: "err",
+      detail: "GET /api/session → HTTP 401：Muse.ai 登录已失效，请重新登录 Muse.ai",
+      httpStatus: 401,
+      ms: Date.now() - t0,
+    };
+    report(step);
+    throw new DirectBootstrapError(step.detail, step);
+  }
+  if (sessionRes.ok && vmId) {
+    detail = `GET /api/session → HTTP ${sessionRes.status} · vm_id=${vmId}`;
+  } else if (sessionRes.ok && sessionJson) {
+    const st = pickString(sessionJson, ["status"]) || "无 vm_id";
+    // The VM may be restarting (`status: "unavailable"`): fall through to
+    // lease-vm / HTML scrape, but remember what /api/session answered.
+    detail = `GET /api/session → HTTP ${sessionRes.status}（${st}）`;
+  } else if (sessionRes.status > 0) {
+    detail = `GET /api/session → HTTP ${sessionRes.status}（${excerpt(sessionRes.body)}）`;
+  } else {
+    detail = `GET /api/session 连接失败：${sessionRes.error ?? "网络异常"}`;
+  }
+
+  if (!vmId) {
+    // Fallback A: POST /api/hatch/lease-vm {vmType:"standard"}
+    const lease = await museApiRequest("POST", "/api/hatch/lease-vm", { vmType: "standard" });
+    const leaseJson = parseJsonObject(lease.body);
+    if (lease.ok && leaseJson && leaseJson.status === "assigned") {
+      const name = pickString(leaseJson, ["vmName", "vm_name", "vm_id", "vmId"]);
+      const url = pickString(leaseJson, ["gatewayUrl", "gateway_url", "vmAddress"]);
+      if (name) {
+        vmId = name;
+        vmAddress = url || vmAddress;
+        detail += ` → lease-vm HTTP ${lease.status} · assigned vmName=${vmId}`;
+      }
+    } else {
+      detail += ` → lease-vm HTTP ${lease.status || "网络失败"}`;
+    }
+    // Fallback B: scrape the logged-in home HTML for activeGatewayUrl.
+    if (!vmId) {
+      const html = await museApiRequest("GET", "/", undefined, {
+        accept: "text/html,application/xhtml+xml",
+      });
+      const m = html.ok ? html.body.match(ACTIVE_GATEWAY_RE) : null;
+      if (m && m[2]) {
+        vmId = m[2];
+        vmAddress = m[1] ?? `wss://${vmId}.metaaivm.com/`;
+        detail += ` → 首页 HTML HTTP ${html.status} · activeGatewayUrl vm_id=${vmId}`;
+      } else {
+        detail += ` → 首页 HTML HTTP ${html.status || "网络失败"} 未找到 activeGatewayUrl`;
+      }
+    }
+  }
+
+  const sessionStep: MuseDirectStep = {
+    id: "session",
+    index: 1,
+    label: stepLabel(1, "session"),
+    status: vmId ? "ok" : "err",
+    detail: vmId ? detail : `${detail}（无法确定你的 Muse 个人 VM）`,
+    httpStatus: sessionRes.status,
+    ms: Date.now() - t0,
+  };
+  report(sessionStep);
+  if (!vmId) {
+    throw new DirectBootstrapError(
+      `无法获取 Muse 个人 VM：${detail}`,
+      sessionStep,
+    );
+  }
+  const gatewayUrl = vmAddress || `wss://${vmId}.metaaivm.com/`;
+
+  // Wake the VM (best-effort; sleeping VMs answer HTTP 502 on WS upgrade).
+  const wake = await museApiRequest("POST", "/api/hatch/vm/wake", {
+    vm_id: vmId,
+    retry_count: 0,
+  });
+  // Update step 1's detail with the wake status without changing ok state.
+  sessionStep.detail = `${sessionStep.detail} · wake ${wake.status > 0 ? `HTTP ${wake.status}` : "网络失败"}`;
+  sessionStep.ms = Date.now() - t0;
+  report({ ...sessionStep });
+
+  // ---- 2. hatch token ------------------------------------------------------
+  const t1 = Date.now();
+  let accessToken = "";
+  let authNote = "";
+  try {
+    const auth = await museApiRequest("POST", "/api/auth/check", {});
+    const aj = parseJsonObject(auth.body);
+    const token = aj ? pickString(aj, ["access_token", "token"]) : "";
+    if (auth.ok && token) {
+      accessToken = token;
+      authNote = " · /api/auth/check HTTP 200";
+    } else {
+      authNote = ` · /api/auth/check HTTP ${auth.status || "网络失败"}`;
+    }
+  } catch {
+    authNote = " · /api/auth/check 失败";
+  }
+  const tokenRes = await museApiRequest(
+    "POST",
+    "/api/hatch/token",
+    { vmAddress: gatewayUrl, vmName: vmId },
+    accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+    20000,
+  );
+  const tokenJson = parseJsonObject(tokenRes.body);
+  const hatchToken = tokenJson ? pickString(tokenJson, ["token", "auth_token", "authToken"]) : "";
+  if (!tokenRes.ok || !hatchToken) {
+    const step: MuseDirectStep = {
+      id: "hatchToken",
+      index: 2,
+      label: stepLabel(2, "hatchToken"),
+      status: "err",
+      detail: tokenRes.ok
+        ? `POST /api/hatch/token → HTTP ${tokenRes.status}，响应里没有 token（${excerpt(tokenRes.body)}）`
+        : tokenRes.status > 0
+          ? `POST /api/hatch/token → HTTP ${tokenRes.status}（${excerpt(tokenRes.body)}）${authNote}`
+          : `POST /api/hatch/token 连接失败：${tokenRes.error ?? "网络异常"}`,
+      httpStatus: tokenRes.status,
+      ms: Date.now() - t1,
+    };
+    report(step);
+    throw new DirectBootstrapError(step.detail, step);
+  }
+  const tokenStep: MuseDirectStep = {
+    id: "hatchToken",
+    index: 2,
+    label: stepLabel(2, "hatchToken"),
+    status: "ok",
+    detail: `POST /api/hatch/token → HTTP ${tokenRes.status} · token 已获取${authNote}`,
+    httpStatus: tokenRes.status,
+    ms: Date.now() - t1,
+  };
+  report(tokenStep);
+
+  // ---- 3. notary token (optional; newer protocol includes it) --------------
+  const t2 = Date.now();
+  let notaryToken = "";
+  const notaryRes = await museApiRequest("POST", "/api/hatch/noise-notary-token", {
+    vmName: vmId,
+  });
+  const notaryJson = parseJsonObject(notaryRes.body);
+  notaryToken = notaryJson ? pickString(notaryJson, ["notaryToken", "notary_token", "token"]) : "";
+  const notaryStep: MuseDirectStep =
+    notaryRes.ok && notaryToken
+      ? {
+          id: "notary",
+          index: 3,
+          label: stepLabel(3, "notary"),
+          status: "ok",
+          detail: `POST /api/hatch/noise-notary-token → HTTP ${notaryRes.status} · notaryToken 已获取`,
+          httpStatus: notaryRes.status,
+          ms: Date.now() - t2,
+        }
+      : {
+          id: "notary",
+          index: 3,
+          label: stepLabel(3, "notary"),
+          status: "warn",
+          detail:
+            notaryRes.status > 0
+              ? `POST /api/hatch/noise-notary-token → HTTP ${notaryRes.status}（${excerpt(notaryRes.body)}）· 将按不带 notary_token 的握手尝试`
+              : `POST /api/hatch/noise-notary-token 连接失败：${notaryRes.error ?? "网络异常"} · 将按不带 notary_token 的握手尝试`,
+          httpStatus: notaryRes.status,
+          ms: Date.now() - t2,
+        };
+  report(notaryStep);
+
+  // ---- WS URL --------------------------------------------------------------
+  const params = new URLSearchParams();
+  params.set("vm_id", vmId);
+  params.set("auth_token", hatchToken);
+  params.set("app_id", MUSE_DIRECT_APP_ID);
+  if (notaryToken) {
+    params.set("notary_token", notaryToken);
+    params.set("request_id", randomUuid());
+  }
+  const wsUrl = `wss://${MUSE_DIRECT_WS_HOST}${MUSE_DIRECT_WS_PATH}?${params.toString()}`;
+  return { vmId, gatewayUrl, wsUrl, notary: Boolean(notaryToken), accessToken };
+}
+
+// ---------------------------------------------------------------------------
+// Hatch gateway: WebSocket + Noise transport + request/response + subscribe
+// ---------------------------------------------------------------------------
+
+type GatewayResponse = {
+  status: number;
+  headers: Record<string, string>;
+  bodyText: string;
+  bodyBytes: Uint8Array;
+};
+
+type StreamState = {
+  id: number;
+  mode: "unary" | "subscribe";
+  status: number;
+  headers: Record<string, string>;
+  responded: boolean;
+  ended: boolean;
+  chunks: Uint8Array[];
+  text: string;
+  resolve?: (res: GatewayResponse) => void;
+  reject?: (err: Error) => void;
+  onEvent?: (obj: Record<string, unknown>) => void;
+  onComplete?: (res: GatewayResponse) => void;
+  respondedWaiters: Array<() => void>;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
+function sniffContentType(headers: Record<string, string>): string {
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "content-type") return v;
+  }
+  return "";
+}
+
+class DirectGateway {
+  readonly vmId: string;
+  private readonly ws: WebSocket;
+  private readonly sendCipher: CipherState;
+  private readonly recvCipher: CipherState;
+  private nextStreamId = 1;
+  private chunkCounter = 0;
+  private readonly assemblies = new Map<
+    string,
+    { chunks: Map<number, Uint8Array>; total: number }
+  >();
+  private readonly streams = new Map<number, StreamState>();
+  private readonly chatListeners = new Set<(obj: Record<string, unknown>) => void>();
+  private closed = false;
+  private closeReason = "";
+  private chatSubscribeId: number | null = null;
+  private chatNodeRegistered = false;
+  private clientId = "";
+  private chatChain: Promise<unknown> = Promise.resolve();
+  private onClosed?: () => void;
+
+  constructor(
+    vmId: string,
+    ws: WebSocket,
+    sendCipher: CipherState,
+    recvCipher: CipherState,
+    onClosed?: () => void,
+  ) {
+    this.vmId = vmId;
+    this.ws = ws;
+    this.sendCipher = sendCipher;
+    this.recvCipher = recvCipher;
+    this.onClosed = onClosed;
+    this.ws.binaryType = "arraybuffer";
+    this.ws.addEventListener("message", (ev: MessageEvent) => {
+      try {
+        const data = ev.data;
+        const bytes =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : ArrayBuffer.isView(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : null;
+        if (bytes) this.handleIncoming(bytes);
+      } catch {
+        this.triggerClosed("收到无法解密的消息（Noise nonce 可能不同步）");
+      }
+    });
+    this.ws.addEventListener("close", (ev: CloseEvent) => {
+      this.triggerClosed(
+        `WebSocket 已关闭（code ${ev.code}${ev.reason ? ` · ${ev.reason}` : ""}）`,
+      );
+    });
+    this.ws.addEventListener("error", () => {
+      this.triggerClosed("WebSocket 连接出错");
+    });
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  get closeDetail(): string {
+    return this.closeReason;
+  }
+
+  private triggerClosed(reason: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeReason = reason;
+    const err = new Error(`直连通道已断开：${reason}`);
+    for (const st of this.streams.values()) {
+      if (st.timer) clearTimeout(st.timer);
+      st.reject?.(err);
+      st.onComplete?.({
+        status: 0,
+        headers: {},
+        bodyText: "",
+        bodyBytes: new Uint8Array(),
+      });
+    }
+    this.streams.clear();
+    this.onClosed?.();
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeReason = "主动关闭";
+    try {
+      this.ws.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private sendRaw(bytes: Uint8Array): void {
+    if (this.closed) throw new Error(`直连通道已断开：${this.closeReason}`);
+    this.ws.send(bytes);
+  }
+
+  private sendRequestFrame(
+    service: number,
+    streamId: number,
+    requestInit: ApplicationRequestInit,
+  ): void {
+    this.chunkCounter += 1;
+    const chunkId = BigInt(Date.now()) * 1024n + BigInt(this.chunkCounter % 1024);
+    const appReq = encodeApplicationRequest(requestInit);
+    const sf = encodeServiceFrameRequest(streamId, appReq);
+    const sr = encodeServiceRequest(service, sf);
+    for (const frame of encodeTransportFrames(chunkId, sr)) {
+      this.sendRaw(this.sendCipher.encrypt(frame));
+    }
+  }
+
+  private handleIncoming(cipherBytes: Uint8Array): void {
+    const plain = this.recvCipher.decrypt(cipherBytes);
+    const ntf = decodeTransportFrame(plain);
+    const total = Math.max(1, ntf.totalChunks);
+    const idx = ntf.chunkIndex;
+    if (!Number.isInteger(total) || idx < 0 || idx >= total) return;
+    let fullPayload: Uint8Array;
+    if (total === 1) {
+      fullPayload = ntf.payload;
+    } else {
+      const key = ntf.chunkId.toString();
+      let asm = this.assemblies.get(key);
+      if (!asm) {
+        asm = { chunks: new Map(), total };
+        this.assemblies.set(key, asm);
+        if (this.assemblies.size > 64) {
+          const firstKey = this.assemblies.keys().next().value;
+          if (typeof firstKey === "string") this.assemblies.delete(firstKey);
+        }
+      }
+      if (asm.total !== total) return;
+      asm.chunks.set(idx, ntf.payload);
+      if (asm.chunks.size < asm.total) return;
+      const parts: Uint8Array[] = [];
+      for (let i = 0; i < asm.total; i += 1) {
+        const part = asm.chunks.get(i);
+        if (!part) return;
+        parts.push(part);
+      }
+      this.assemblies.delete(key);
+      fullPayload = concatBytes(...parts);
+    }
+    const serviceFrameBytes = parseServiceResponsePayload(fullPayload);
+    const sf = parseServiceFrame(serviceFrameBytes);
+    this.handleServiceFrame(sf);
+  }
+
+  private handleServiceFrame(sf: ServiceFrame): void {
+    const st = this.streams.get(sf.streamId);
+    if (!st) return;
+    if (sf.reset) {
+      this.finishStream(st, {
+        status: 0,
+        headers: {},
+        bodyText: `stream reset ${sf.reset.code}: ${sf.reset.reason}`,
+        bodyBytes: new Uint8Array(),
+      });
+      return;
+    }
+    if (sf.response) {
+      const r = sf.response;
+      st.status = r.status;
+      const headers: Record<string, string> = {};
+      for (const h of r.headers) headers[h.key.toLowerCase()] = h.value;
+      st.headers = headers;
+      this.markResponded(st);
+      if (r.body.length > 0) this.appendChunk(st, r.body);
+      if (r.endBody) this.finishStream(st, this.collectResponse(st));
+      return;
+    }
+    if (sf.bodyChunk) {
+      this.markResponded(st);
+      if (sf.bodyChunk.data.length > 0) this.appendChunk(st, sf.bodyChunk.data);
+      if (sf.bodyChunk.endBody) this.finishStream(st, this.collectResponse(st));
+    }
+  }
+
+  private markResponded(st: StreamState): void {
+    if (st.responded) return;
+    st.responded = true;
+    const waiters = st.respondedWaiters.splice(0, st.respondedWaiters.length);
+    for (const w of waiters) w();
+  }
+
+  private appendChunk(st: StreamState, data: Uint8Array): void {
+    st.chunks.push(data);
+    if (st.mode === "subscribe") {
+      this.feedSubscriptionText(st, data);
+    }
+  }
+
+  private feedSubscriptionText(st: StreamState, data: Uint8Array): void {
+    st.text += TEXT_DECODER.decode(data, { stream: true });
+    // Most captures deliver one complete JSON event per chunk.
+    const trimmed = st.text.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        const obj: unknown = JSON.parse(trimmed);
+        if (obj && typeof obj === "object" && !Array.isArray(obj) && "event" in obj) {
+          st.text = "";
+          this.emitChatEvent(obj as Record<string, unknown>);
+          return;
+        }
+      } catch {
+        /* incomplete JSON: wait for more chunks */
+      }
+    }
+    // NDJSON records (application/x-ndjson).
+    let nl = st.text.indexOf("\n");
+    while (nl >= 0) {
+      const line = st.text.slice(0, nl).trim();
+      st.text = st.text.slice(nl + 1);
+      if (line) {
+        try {
+          const obj: unknown = JSON.parse(line);
+          if (obj && typeof obj === "object" && !Array.isArray(obj) && "event" in obj) {
+            this.emitChatEvent(obj as Record<string, unknown>);
+          }
+        } catch {
+          /* skip bad line */
+        }
+      }
+      nl = st.text.indexOf("\n");
+    }
+  }
+
+  private emitChatEvent(obj: Record<string, unknown>): void {
+    this.emitChatEventNow(obj);
+  }
+
+  private emitChatEventNow(obj: Record<string, unknown>): void {
+    for (const listener of this.chatListeners) {
+      try {
+        listener(obj);
+      } catch {
+        /* listener errors never break the connection */
+      }
+    }
+  }
+
+  private collectResponse(st: StreamState): GatewayResponse {
+    const bodyBytes = st.chunks.length ? concatBytes(...st.chunks) : new Uint8Array();
+    return {
+      status: st.status,
+      headers: st.headers,
+      bodyText: TEXT_DECODER.decode(bodyBytes),
+      bodyBytes,
+    };
+  }
+
+  private finishStream(st: StreamState, res: GatewayResponse): void {
+    if (st.ended) return;
+    st.ended = true;
+    if (st.timer) clearTimeout(st.timer);
+    this.streams.delete(st.id);
+    if (st.mode === "unary") st.resolve?.(res);
+    else st.onComplete?.(res);
+  }
+
+  request(
+    verb: string,
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+    timeoutMs = 30000,
+  ): Promise<GatewayResponse> {
+    return new Promise<GatewayResponse>((resolve, reject) => {
+      const id = this.nextStreamId;
+      this.nextStreamId += 1;
+      const st: StreamState = {
+        id,
+        mode: "unary",
+        status: 0,
+        headers: {},
+        responded: false,
+        ended: false,
+        chunks: [],
+        text: "",
+        resolve,
+        reject,
+        respondedWaiters: [],
+      };
+      this.streams.set(id, st);
+      if (timeoutMs > 0) {
+        st.timer = setTimeout(() => {
+          if (st.ended) return;
+          this.streams.delete(id);
+          st.ended = true;
+          reject(new Error(`直连请求超时（${verb} ${path}，${Math.round(timeoutMs / 1000)}s）`));
+        }, timeoutMs);
+      }
+      const hdrs: Array<[string, string]> = [["x-request-id", randomUuid()]];
+      let bodyBytes: Uint8Array | undefined;
+      if (body !== undefined && body !== null) {
+        bodyBytes = TEXT_ENCODER.encode(JSON.stringify(body));
+        hdrs.push(["content-type", "application/json"]);
+      }
+      if (headers) {
+        for (const [k, v] of Object.entries(headers)) hdrs.push([k, v]);
+      }
+      try {
+        this.sendRequestFrame(0, id, { verb, path, headers: hdrs, body: bodyBytes });
+      } catch (e) {
+        if (st.timer) clearTimeout(st.timer);
+        this.streams.delete(id);
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  }
+
+  async requestJson<T = Record<string, unknown>>(
+    verb: string,
+    path: string,
+    body?: unknown,
+    timeoutMs = 30000,
+  ): Promise<{ status: number; data: T | null; text: string; bytes: Uint8Array }> {
+    const res = await this.request(verb, path, body, undefined, timeoutMs);
+    let data: T | null = null;
+    try {
+      if (res.bodyText) data = JSON.parse(res.bodyText) as T;
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data, text: res.bodyText, bytes: res.bodyBytes };
+  }
+
+  openSubscription(
+    verb: string,
+    path: string,
+    body: unknown,
+    onEvent: (obj: Record<string, unknown>) => void,
+    onComplete?: (res: GatewayResponse) => void,
+  ): number {
+    const id = this.nextStreamId;
+    this.nextStreamId += 1;
+    const st: StreamState = {
+      id,
+      mode: "subscribe",
+      status: 0,
+      headers: {},
+      responded: false,
+      ended: false,
+      chunks: [],
+      text: "",
+      onEvent,
+      onComplete,
+      respondedWaiters: [],
+    };
+    this.streams.set(id, st);
+    const hdrs: Array<[string, string]> = [
+      ["x-request-id", randomUuid()],
+      ["content-type", "application/json"],
+    ];
+    const bodyBytes = TEXT_ENCODER.encode(JSON.stringify(body ?? {}));
+    this.sendRequestFrame(0, id, { verb, path, headers: hdrs, body: bodyBytes });
+    return id;
+  }
+
+  waitForResponded(streamId: number, timeoutMs = 15000): Promise<boolean> {
+    const st = this.streams.get(streamId);
+    if (!st) return Promise.resolve(false);
+    if (st.responded) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve(false);
+      }, timeoutMs);
+      st.respondedWaiters.push(() => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(true);
+      });
+    });
+  }
+
+  addChatListener(fn: (obj: Record<string, unknown>) => void): () => void {
+    this.chatListeners.add(fn);
+    return () => this.chatListeners.delete(fn);
+  }
+
+  getOrCreateClientId(): string {
+    if (this.clientId) return this.clientId;
+    const storage = safeStorage();
+    let id = "";
+    try {
+      id = (storage?.getItem(DIRECT_CLIENT_ID_KEY) ?? "").trim();
+    } catch {
+      id = "";
+    }
+    if (!id) {
+      id = `muse-canvas-${randomUuid()}`;
+      try {
+        storage?.setItem(DIRECT_CLIENT_ID_KEY, id);
+      } catch {
+        /* ignore */
+      }
+    }
+    this.clientId = id;
+    return id;
+  }
+
+  async ensureChatReady(): Promise<void> {
+    if (this.chatNodeRegistered && this.chatSubscribeId !== null) {
+      const existing = this.streams.get(this.chatSubscribeId);
+      if (existing && !existing.ended) return;
+    }
+    const clientId = this.getOrCreateClientId();
+    const platform = hasNativeMuseBridge() === "android" ? "android" : "web";
+    if (!this.chatNodeRegistered) {
+      await this.requestJson(
+        "POST",
+        "/api/nodes/register",
+        {
+          node_id: clientId,
+          display_name: "Muse无限画布",
+          platform,
+          commands_v2: { ping: { description: "Connection liveness check" } },
+        },
+        20000,
+      ).catch(() => null);
+      await this.requestJson(
+        "POST",
+        "/client/register-capabilities",
+        {
+          client_id: clientId,
+          platform: "web",
+          display_name: "Muse无限画布",
+          version: "0.8.9",
+          capabilities: {
+            data_sources: {},
+            device_commands: {},
+            hatch_app_commands: {},
+            rendering: {
+              supported_presentations: ["text_with_button", "generic_list"],
+              supported_inline_presentations: ["option"],
+              supported_text_entities: [],
+            },
+          },
+        },
+        20000,
+      ).catch(() => null);
+      this.chatNodeRegistered = true;
+    }
+    if (this.chatSubscribeId === null || !this.streams.has(this.chatSubscribeId)) {
+      const subId = this.openSubscription(
+        "POST",
+        "/chat/subscribe",
+        {
+          after_stream_seq: 0,
+          after_chat_event_seq: 0,
+          capabilities: CHAT_CAPABILITIES,
+        },
+        (obj) => this.emitChatEventNow(obj),
+      );
+      this.chatSubscribeId = subId;
+      const responded = await this.waitForResponded(subId, 15000);
+      if (!responded) {
+        throw new Error("chat.subscribe 没有响应（15s 超时）");
+      }
+    }
+  }
+
+  // Serialize chat turns so two askMuse calls never interleave deltas.
+  runChatTurn<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chatChain.then(fn, fn);
+    this.chatChain = next.catch(() => undefined);
+    return next;
+  }
+
+  async chatCancel(): Promise<void> {
+    try {
+      await this.requestJson("POST", "/chat/cancel", {}, 10000);
+    } catch {
+      /* best-effort */
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Modular transport: connect + handshake + diagnostics
+// ---------------------------------------------------------------------------
+
+type ActiveConnection = {
+  gateway: DirectGateway;
+  steps: MuseDirectStep[];
+  testedAt: number;
+  vmId: string;
+};
+
+let activeConnection: ActiveConnection | null = null;
+let connectInFlight: Promise<ActiveConnection> | null = null;
+let lastSteps: MuseDirectStep[] = [];
+
+export function getLastDirectSteps(): MuseDirectStep[] {
+  return lastSteps.map((s) => ({ ...s }));
+}
+
+export function isDirectGatewayOpen(): boolean {
+  return Boolean(activeConnection && !activeConnection.gateway.isClosed);
+}
+
+function openNoiseWebSocket(
+  wsUrl: string,
+  wake: () => Promise<void>,
+  attempts = 2,
+): Promise<{ ws: WebSocket; send: CipherState; recv: CipherState; remoteStatic: Uint8Array }> {
+  return new Promise((resolve, reject) => {
+    let attempt = 0;
+
+    const tryOnce = (): void => {
+      attempt += 1;
+      let settled = false;
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch (e) {
+        reject(new Error(`无法创建 WebSocket：${e instanceof Error ? e.message : String(e)}`));
+        return;
+      }
+      ws.binaryType = "arraybuffer";
+
+      const fail = (reason: string): void => {
+        if (settled) return;
+        settled = true;
+        try {
+          ws.close();
+        } catch {
+          /* ignore */
+        }
+        if (attempt < attempts) {
+          // A sleeping personal VM answers the upgrade with HTTP 502 until
+          // /api/hatch/vm/wake is sent; wake and retry once.
+          void wake()
+            .catch(() => undefined)
+            .then(() => {
+              setTimeout(tryOnce, 2000);
+            });
+          return;
+        }
+        reject(new Error(reason));
+      };
+
+      const openTimer = setTimeout(() => fail("WebSocket 连接超时（15s）"), 15000);
+
+      ws.addEventListener("error", () => {
+        // Browsers do not expose the HTTP upgrade status here (502/403…).
+        clearTimeout(openTimer);
+        fail("WebSocket 升级失败（无法取得 HTTP 状态；常见为 VM 休眠网关 502、令牌过期或网络被拦）");
+      });
+      ws.addEventListener("close", (ev: CloseEvent) => {
+        clearTimeout(openTimer);
+        fail(`WebSocket 在握手完成前被关闭（code ${ev.code}${ev.reason ? ` · ${ev.reason}` : ""}）`);
+      });
+
+      ws.addEventListener("open", () => {
+        clearTimeout(openTimer);
+        void (async () => {
+          try {
+            const result = await runNoiseHandshake(ws);
+            if (settled) return;
+            settled = true;
+            resolve({ ws, ...result });
+          } catch (e) {
+            if (settled) return;
+            settled = true;
+            try {
+              ws.close();
+            } catch {
+              /* ignore */
+            }
+            reject(e instanceof Error ? e : new Error(String(e)));
+          }
+        })();
+      });
+    };
+
+    tryOnce();
+  });
+}
+
+function runNoiseHandshake(ws: WebSocket): Promise<{
+  send: CipherState;
+  recv: CipherState;
+  remoteStatic: Uint8Array;
+}> {
+  return new Promise((resolve, reject) => {
+    const hs = new XxInitiator();
+    const nonce = randomBytes(32);
+    // msg1 payload: protobuf field-1 (bytes) wrap of a 32-byte client nonce:
+    // tag 0x0a, length 0x20, then the nonce.
+    const payload = concatBytes(Uint8Array.of(0x0a, 0x20), nonce);
+    const msg1 = hs.writeMessage1(payload);
+
+    const timer = setTimeout(() => {
+      reject(new Error("Noise 握手等待服务端 msg2 超时（15s）"));
+    }, 15000);
+
+    const onMessage = (ev: MessageEvent): void => {
+      try {
+        const data = ev.data;
+        const bytes =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : ArrayBuffer.isView(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : null;
+        if (!bytes) return;
+        clearTimeout(timer);
+        ws.removeEventListener("message", onMessage);
+        const msg2Payload = hs.readMessage2(bytes);
+        void msg2Payload;
+        const msg3 = hs.writeMessage3(new Uint8Array());
+        ws.send(msg3.bytes);
+        resolve({
+          send: msg3.send,
+          recv: msg3.recv,
+          remoteStatic: msg3.remoteStatic,
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        ws.removeEventListener("message", onMessage);
+        reject(
+          new Error(
+            `Noise msg2 解析失败：${e instanceof Error ? e.message : String(e)}`,
+          ),
+        );
+      }
+    };
+    ws.addEventListener("message", onMessage);
+    ws.send(msg1);
+  });
+}
+
+async function connectWithDiagnostics(
+  onUpdate?: StepReporter,
+): Promise<ActiveConnection> {
+  const steps: MuseDirectStep[] = [];
+  reportLast(steps, onUpdate);
+  const push = (step: MuseDirectStep): void => {
+    const idx = steps.findIndex((s) => s.id === step.id);
+    if (idx >= 0) steps[idx] = step;
+    else steps.push(step);
+    steps.sort((a, b) => a.index - b.index);
+    reportLast(steps, onUpdate);
+  };
+
+  const boot = await bootstrapDirectSession(push);
+
+  // ---- 4. Noise WS ---------------------------------------------------------
+  const t3 = Date.now();
+  let sock: { ws: WebSocket; send: CipherState; recv: CipherState; remoteStatic: Uint8Array };
+  try {
+    sock = await openNoiseWebSocket(boot.wsUrl, async () => {
+      await museApiRequest("POST", "/api/hatch/vm/wake", {
+        vm_id: boot.vmId,
+        retry_count: 1,
+      });
+    });
+  } catch (e) {
+    const step: MuseDirectStep = {
+      id: "noiseWs",
+      index: 4,
+      label: stepLabel(4, "noiseWs"),
+      status: "err",
+      detail: e instanceof Error ? e.message : String(e),
+      ms: Date.now() - t3,
+    };
+    push(step);
+    throw new DirectBootstrapError(`Noise WS：${step.detail}`, step);
+  }
+  const wsStep: MuseDirectStep = {
+    id: "noiseWs",
+    index: 4,
+    label: stepLabel(4, "noiseWs"),
+    status: "ok",
+    detail: `WebSocket 已连接 · ${MUSE_DIRECT_NOISE_SUITE} 握手完成（远端静态公钥 ${bytesToBase64(sock.remoteStatic).slice(0, 12)}…）`,
+    ms: Date.now() - t3,
+  };
+  push(wsStep);
+
+  const gateway = new DirectGateway(boot.vmId, sock.ws, sock.send, sock.recv, () => {
+    if (activeConnection?.gateway === gateway) activeConnection = null;
+  });
+
+  // ---- 5. application-level probe over the tunnel -------------------------
+  const t4 = Date.now();
+  try {
+    const probe = await gateway.requestJson(
+      "GET",
+      "/chat/history?limit=1",
+      undefined,
+      20000,
+    );
+    if (probe.status >= 200 && probe.status < 300) {
+      push({
+        id: "appProbe",
+        index: 5,
+        label: stepLabel(5, "appProbe"),
+        status: "ok",
+        detail: `GET /chat/history?limit=1 → HTTP ${probe.status} · 收到 ${probe.bytes.length} 字节，通道可用`,
+        httpStatus: probe.status,
+        ms: Date.now() - t4,
+      });
+    } else {
+      push({
+        id: "appProbe",
+        index: 5,
+        label: stepLabel(5, "appProbe"),
+        status: "warn",
+        detail: `GET /chat/history?limit=1 → HTTP ${probe.status}${probe.text ? `（${excerpt(probe.text)}）` : ""}`,
+        httpStatus: probe.status,
+        ms: Date.now() - t4,
+      });
+    }
+  } catch (e) {
+    push({
+      id: "appProbe",
+      index: 5,
+      label: stepLabel(5, "appProbe"),
+      status: "warn",
+      detail: `通道自检请求失败：${e instanceof Error ? e.message : String(e)}`,
+      ms: Date.now() - t4,
+    });
+  }
+
+  const conn: ActiveConnection = {
+    gateway,
+    steps,
+    testedAt: Date.now(),
+    vmId: boot.vmId,
+  };
+  activeConnection = conn;
+  return conn;
+}
+
+function reportLast(steps: MuseDirectStep[], onUpdate?: StepReporter): void {
+  lastSteps = steps.map((s) => ({ ...s }));
+  if (onUpdate) {
+    try {
+      onUpdate(lastSteps.map((s) => ({ ...s })));
+    } catch {
+      /* listener errors ignored */
+    }
+  }
+}
+
+async function ensureDirectGateway(
+  onUpdate?: StepReporter,
+): Promise<DirectGateway> {
+  if (activeConnection && !activeConnection.gateway.isClosed) {
+    return activeConnection.gateway;
+  }
+  if (!connectInFlight) {
+    connectInFlight = connectWithDiagnostics(onUpdate).finally(() => {
+      connectInFlight = null;
+    });
+  } else if (onUpdate) {
+    onUpdate(lastSteps.map((s) => ({ ...s })));
+  }
+  const conn = await connectInFlight;
+  return conn.gateway;
+}
+
+/**
+ * 「测试直连通道」: runs the full live bootstrap + Noise XX handshake +
+ * channel probe on this device and returns step-by-step diagnostics.
+ */
+export async function testMuseDirectChannel(
+  onUpdate?: StepReporter,
+): Promise<MuseDirectTestResult> {
+  const started = Date.now();
+  try {
+    connectInFlight = null;
+    if (activeConnection && !activeConnection.gateway.isClosed) {
+      // Re-run diagnostics fresh: close the old socket first.
+      activeConnection.gateway.close();
+      activeConnection = null;
+    }
+    const conn = await connectWithDiagnostics(onUpdate);
+    const criticalOk = conn.steps
+      .filter((s) => s.id !== "appProbe")
+      .every((s) => s.status === "ok");
+    const probe = conn.steps.find((s) => s.id === "appProbe");
+    const ok = criticalOk && probe?.status === "ok";
+    const summary = !criticalOk
+      ? `直连通道未打通：${conn.steps.find((s) => s.status === "err")?.detail ?? "未知错误"}`
+      : ok
+        ? `直连通道可用（VM ${conn.vmId}，Noise XX 握手 + 通道自检均通过）`
+        : `Noise XX 握手成功，但通道自检未通过：${probe?.detail ?? ""}`;
+    return { ok, testedAt: started, vmId: conn.vmId, steps: conn.steps, summary };
+  } catch (e) {
+    const step = e instanceof DirectBootstrapError ? e.step : undefined;
+    if (step && !lastSteps.some((s) => s.id === step.id)) {
+      lastSteps = [...lastSteps, step];
+    }
+    const summary =
+      e instanceof Error ? e.message : `直连通道测试失败：${String(e)}`;
+    return {
+      ok: false,
+      testedAt: started,
+      steps: lastSteps.map((s) => ({ ...s })),
+      summary,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Media extraction from chat events (generated images/videos/files)
+// ---------------------------------------------------------------------------
+
+export type DirectMediaRef = {
+  rawPath: string;
+  mime: string;
+  kind: "image" | "video" | "audio" | "file";
+  title?: string;
+};
+
+function guessMimeFromPath(path: string): string {
+  const lower = path.toLowerCase();
+  if (/\.(png|jpg|jpeg|webp|gif|bmp)$/.test(lower)) return "image/jpeg";
+  if (/\.(mp4|webm|mov|m4v)$/.test(lower)) return "video/mp4";
+  if (/\.(mp3|wav|m4a|ogg|aac)$/.test(lower)) return "audio/mpeg";
+  return "application/octet-stream";
+}
+
+function mediaKindFromMime(mime: string): DirectMediaRef["kind"] {
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  return "file";
+}
+
+function normalizeWorkspacePath(raw: string): string {
+  let p = raw.trim();
+  p = p.replace(/^sandbox:\/\//i, "");
+  p = p.replace(/^\/?workspace\//i, "workspace/");
+  p = p.replace(/^\/+/, "");
+  return p;
+}
+
+function workspacePathFromUrl(url: string): string {
+  const idx = url.indexOf("/media/raw/");
+  if (idx >= 0) return normalizeWorkspacePath(url.slice(idx + "/media/raw/".length));
+  return "";
+}
+
+function safePathForRequest(path: string): string {
+  return path
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
+
+function extractMediaRefs(value: unknown, out: DirectMediaRef[], depth = 0): void {
+  if (depth > 8 || value == null) return;
+  if (typeof value === "string") {
+    const re =
+      /(?:sandbox:\/\/)?(?:workspace\/[A-Za-z0-9._/~\- ]+?\.(?:png|jpe?g|webp|gif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg))/gi;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(value)) !== null) {
+      const norm = normalizeWorkspacePath(m[0]);
+      if (!out.some((o) => o.rawPath === `/media/raw/${norm}`)) {
+        const mime = guessMimeFromPath(norm);
+        out.push({
+          rawPath: `/media/raw/${norm}`,
+          mime,
+          kind: mediaKindFromMime(mime),
+        });
+      }
+    }
+    const urlRe = /https?:\/\/[^\s"'<>]+\.metaaivm\.com\/media\/raw\/[^\s"'<>]+/gi;
+    while ((m = urlRe.exec(value)) !== null) {
+      const wp = workspacePathFromUrl(m[0]);
+      if (wp) {
+        const mime = guessMimeFromPath(wp);
+        if (!out.some((o) => o.rawPath === `/media/raw/${wp}`)) {
+          out.push({
+            rawPath: `/media/raw/${wp}`,
+            mime,
+            kind: mediaKindFromMime(mime),
+          });
+        }
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractMediaRefs(item, out, depth + 1);
+    return;
+  }
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    // Resource-like objects from the agent (`images[]`, `videos[]`, `file`).
+    const variants = o.variants as Record<string, unknown> | undefined;
+    const original =
+      variants && typeof variants === "object"
+        ? pickString(variants, ["original", "raw", "url"])
+        : "";
+    const directPath = pickString(o, ["path", "sandbox_path", "sandboxPath", "workspace_path", "filename"]);
+    const mime = pickString(o, ["mime", "mime_type", "mimeType", "content_type", "contentType"]);
+    const title = pickString(o, ["title", "name", "filename", "display_name"]);
+    const wp = original
+      ? workspacePathFromUrl(original)
+      : directPath
+        ? normalizeWorkspacePath(directPath)
+        : "";
+    if (wp && /workspace\//i.test(wp)) {
+      const rawPath = `/media/raw/${wp}`;
+      if (!out.some((x) => x.rawPath === rawPath)) {
+        const resolvedMime = mime || guessMimeFromPath(wp);
+        out.push({
+          rawPath,
+          mime: resolvedMime,
+          kind: mediaKindFromMime(resolvedMime),
+          ...(title ? { title } : {}),
+        });
+      }
+    }
+    for (const v of Object.values(o)) extractMediaRefs(v, out, depth + 1);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Chat turn over the direct gateway
+// ---------------------------------------------------------------------------
+
+type AskMuseOptions = {
+  timeoutMs?: number;
+  completeSettleMs?: number;
+  stopWhen?: (media: DirectMediaRef[]) => boolean;
+  onDelta?: (delta: string) => void;
+  signal?: AbortSignal;
+  timezone?: string;
+  sessionId?: string;
+  firstDeltaTimeoutMs?: number;
+};
+
+type AskMuseResult = {
+  text: string;
+  messageId: string;
+  media: DirectMediaRef[];
+  durationMs: number;
+};
+
+function resolveTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
+  } catch {
+    return "Asia/Shanghai";
+  }
+}
+
+function extractTranscriptText(payload: Record<string, unknown>): string {
+  const transcript = payload.transcript as Record<string, unknown> | undefined;
+  const messages = (transcript?.messages ?? []) as Record<string, unknown>[];
+  if (!Array.isArray(messages)) return "";
+  return messages
+    .filter((message) => {
+      const role = message.role ?? message.sender ?? message.author;
+      return typeof role !== "string" || role === "assistant";
+    })
+    .flatMap((message) => {
+      const content = (message.content ?? []) as Record<string, unknown>[];
+      if (!Array.isArray(content)) return [];
+      return content
+        .filter((block) => block && block.type === "text" && typeof block.text === "string")
+        .map((block) => block.text as string);
+    })
+    .join("");
+}
+
+/**
+ * Send one message to the user's own Muse personal chat over the direct
+ * gateway and collect the reply (deltas → final text) plus any generated
+ * media references (`sandbox://workspace/...` images/videos/files).
+ */
+export async function askMuseDirect(
+  text: string,
+  opts: AskMuseOptions = {},
+): Promise<AskMuseResult> {
+  const gateway = await ensureDirectGateway();
+  await gateway.ensureChatReady();
+  const clientId = gateway.getOrCreateClientId();
+  return gateway.runChatTurn(async () => {
+    if (gateway.isClosed) throw new Error(`直连通道已断开：${gateway.closeDetail}`);
+    const started = Date.now();
+    const timeoutMs = opts.timeoutMs ?? 180000;
+    const completeSettleMs = opts.completeSettleMs ?? 0;
+    const deadline = started + timeoutMs;
+
+    let streamText = "";
+    let finalText = "";
+    let completed = false;
+    let completedAt = 0;
+    let finishEarly = false;
+    let messageId = "";
+    const media: DirectMediaRef[] = [];
+    let wake: (() => void) | null = null;
+
+    const notify = (): void => {
+      const w = wake;
+      wake = null;
+      w?.();
+    };
+
+    const listener = (obj: Record<string, unknown>): void => {
+      const tsMs = typeof obj.ts_ms === "number" ? obj.ts_ms : 0;
+      if (tsMs > 0 && tsMs < started - 5000) return;
+      const ev = typeof obj.event === "string" ? obj.event : "";
+      const payload =
+        obj.payload && typeof obj.payload === "object"
+          ? (obj.payload as Record<string, unknown>)
+          : {};
+      // Proactive pushes / background chatter are not replies.
+      const replyTo = obj.reply_to_message_id ?? payload.reply_to_message_id;
+      if (ev === "delta.presentation" || ev === "widget.state_updated" || ev === "task.status") {
+        extractMediaRefs(payload, media);
+        if (opts.stopWhen?.(media)) {
+          finishEarly = true;
+          notify();
+        }
+        return;
+      }
+      if (typeof replyTo === "string" && replyTo.trim()) return;
+      if (ev === "delta.text_append") {
+        const delta = payload.text ?? payload.delta;
+        if (typeof delta === "string" && delta) {
+          streamText += delta;
+          opts.onDelta?.(delta);
+          notify();
+        }
+      } else if (ev === "delta.message_done") {
+        const transcriptText = extractTranscriptText(payload);
+        if (transcriptText) appendFinal(transcriptText);
+        completed = true;
+        completedAt = Date.now();
+        notify();
+      } else if (ev === "message.assistant") {
+        const t = payload.display_text ?? payload.content ?? "";
+        if (typeof t === "string" && t) appendFinal(t);
+        completed = true;
+        completedAt = Date.now();
+        notify();
+      }
+    };
+
+    function appendFinal(final: string): void {
+      if (final === finalText) return;
+      if (final.startsWith(streamText)) {
+        const suffix = final.slice(streamText.length);
+        if (suffix) opts.onDelta?.(suffix);
+        streamText = final;
+      }
+      finalText = final;
+    }
+
+    const removeListener = gateway.addChatListener(listener);
+    try {
+      // The web client sends `items` + node_id + capabilities (muse-cli
+      // PROTOCOL.md “Quoting a message”); `message` is accepted by older
+      // builds as well, so send both for resilience.
+      const body: Record<string, unknown> = {
+        items: [{ type: "text", text }],
+        message: text,
+        node_id: clientId,
+        capabilities: CHAT_CAPABILITIES,
+        timezone: opts.timezone ?? resolveTimezone(),
+      };
+      if (opts.sessionId) body.session_id = opts.sessionId;
+
+      let aborted = false;
+      const onAbort = (): void => {
+        aborted = true;
+        notify();
+      };
+      opts.signal?.addEventListener("abort", onAbort);
+
+      void gateway
+        .requestJson("POST", "/chat/stream", body, 60000)
+        .then((res) => {
+          if (res.data && typeof res.data === "object") {
+            const mid = (res.data as Record<string, unknown>).message_id;
+            if (typeof mid === "string") messageId = mid;
+          }
+        })
+        .catch(() => undefined);
+
+      // Wait loop: one pending promise re-armed by events / short timers.
+      while (Date.now() < deadline) {
+        if (aborted) throw new Error("已停止直连对话");
+        if (finishEarly) break;
+        if (completed) {
+          if (completeSettleMs <= 0) break;
+          if (Date.now() - completedAt >= completeSettleMs) break;
+        }
+        const waitMs = Math.min(
+          1000,
+          completed
+            ? Math.max(50, completeSettleMs - (Date.now() - completedAt))
+            : Math.max(50, deadline - Date.now()),
+        );
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (wake === resolve) wake = null;
+            resolve();
+          }, waitMs);
+          wake = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      }
+      opts.signal?.removeEventListener("abort", onAbort);
+
+      const replyText = finalText || streamText;
+      if (!replyText && media.length === 0 && Date.now() >= deadline) {
+        throw new Error(`等待 Muse 回复超时（${Math.round(timeoutMs / 1000)}s）`);
+      }
+      return {
+        text: replyText,
+        messageId: messageId || randomUuid(),
+        media,
+        durationMs: Date.now() - started,
+      };
+    } finally {
+      removeListener();
+    }
+  });
+}
+
+async function downloadWorkspaceMedia(
+  gateway: DirectGateway,
+  ref: DirectMediaRef,
+): Promise<string> {
+  const res = await gateway.request(
+    "GET",
+    safePathForRequest(ref.rawPath),
+    undefined,
+    undefined,
+    120000,
+  );
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(
+      `下载生成文件失败（${ref.rawPath} → HTTP ${res.status}${res.bodyText ? `：${excerpt(res.bodyText, 80)}` : ""}）`,
+    );
+  }
+  const headerMime = sniffContentType(res.headers);
+  const mime =
+    headerMime && headerMime !== "application/octet-stream" ? headerMime : ref.mime;
+  return `data:${mime || "application/octet-stream"};base64,${bytesToBase64(res.bodyBytes)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Direct-mode agent store (pending / reply messages for the Agent panel)
+// ---------------------------------------------------------------------------
+
+type DirectAgentMessage = {
+  id: string;
+  canvasId: string;
+  sessionId: string;
+  runId: string | null;
+  role: "user" | "agent" | "progress";
+  content: string;
+  attachments: unknown[];
+  references: unknown[];
+  settings: Record<string, unknown> | null;
+  createdAt: string;
+};
+
+type DirectAgentRun = {
+  id: string;
+  canvasId: string;
+  sessionId: string;
+  userMessageId: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled";
+  mode: string;
+  progress: string;
+  error: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type DirectAgentSession = {
+  id: string;
+  canvasId: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type DirectAgentStore = {
+  sessions: DirectAgentSession[];
+  messages: DirectAgentMessage[];
+  runs: DirectAgentRun[];
+};
+
+function readAgentStore(): DirectAgentStore {
+  const storage = safeStorage();
+  const empty: DirectAgentStore = { sessions: [], messages: [], runs: [] };
+  if (!storage) return empty;
+  try {
+    const raw = storage.getItem(DIRECT_AGENT_STORE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<DirectAgentStore> | null;
+    if (!parsed || typeof parsed !== "object") return empty;
+    return {
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      runs: Array.isArray(parsed.runs) ? parsed.runs : [],
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writeAgentStore(store: DirectAgentStore): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  store.sessions = store.sessions.slice(-60);
+  store.messages = store.messages.slice(-300);
+  store.runs = store.runs.slice(-120);
+  try {
+    storage.setItem(DIRECT_AGENT_STORE_KEY, JSON.stringify(store));
+  } catch {
+    /* quota: keep going in memory */
+  }
+}
+
+function newId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function toPublicMessage(m: DirectAgentMessage): Record<string, unknown> {
+  return {
+    id: m.id,
+    sessionId: m.sessionId,
+    runId: m.runId,
+    role: m.role,
+    content: m.content,
+    attachments: m.attachments,
+    references: m.references,
+    settings: m.settings,
+    createdAt: m.createdAt,
+  };
+}
+
+function toPublicRun(r: DirectAgentRun): Record<string, unknown> {
+  return {
+    id: r.id,
+    sessionId: r.sessionId,
+    userMessageId: r.userMessageId,
+    status: r.status,
+    mode: r.mode,
+    progress: r.progress,
+    error: r.error,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  };
+}
+
+const activeChatControllers = new Map<string, AbortController>();
+
+function ensureLoggedInForDirect(): void {
+  // Keep this check cheap: the cached status is written by refreshMuseAuth.
+  // (backend.ts only routes here while logged in, but direct calls from tests
+  // should fail with a clear message.)
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    const raw = storage.getItem("muse-canvas-muse-auth-v2");
+    if (!raw) return;
+    const p = JSON.parse(raw) as { loggedIn?: boolean };
+    if (p && p.loggedIn === false) {
+      throw new ActionError(
+        "直连模式需要先登录 Muse.ai：请点「登录 Muse.ai」完成登录后再试。",
+        401,
+        "MUSE_AUTH",
+      );
+    }
+  } catch (e) {
+    if (e instanceof ActionError) throw e;
+  }
+}
+
+async function directSendAgentMessage(
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  ensureLoggedInForDirect();
+  const canvasId = String(args.canvasId ?? "");
+  const rawContent = String(args.content ?? "").trim();
+  if (!rawContent) {
+    throw new ActionError("消息内容不能为空", 400);
+  }
+  const settings =
+    args.settings && typeof args.settings === "object"
+      ? (args.settings as Record<string, unknown>)
+      : null;
+  const mode = typeof settings?.mode === "string" ? settings.mode : "fullauto";
+  const skillName = typeof args.skillName === "string" ? args.skillName : "";
+  // Canvas skills are slash commands of the space agent; in direct mode Muse
+  // only receives plain text, so strip the leading `/skill` token.
+  const text = rawContent.replace(/^\/\S+\s*/, "").trim() || rawContent;
+
+  const store = readAgentStore();
+  let sessionId = typeof args.sessionId === "string" ? args.sessionId : "";
+  const existing = store.sessions.find((s) => s.id === sessionId && s.canvasId === canvasId);
+  const now = new Date().toISOString();
+  if (!existing) {
+    sessionId = newId("dsess");
+    store.sessions.push({
+      id: sessionId,
+      canvasId,
+      title: text.slice(0, 24) || "直连对话",
+      createdAt: now,
+      updatedAt: now,
+    });
+  } else {
+    existing.updatedAt = now;
+  }
+  const messageId = newId("dmsg");
+  const runId = newId("drun");
+  const userMessage: DirectAgentMessage = {
+    id: messageId,
+    canvasId,
+    sessionId,
+    runId,
+    role: "user",
+    content: rawContent,
+    attachments: Array.isArray(args.attachments) ? args.attachments : [],
+    references: Array.isArray(args.references) ? args.references : [],
+    settings,
+    createdAt: now,
+  };
+  const run: DirectAgentRun = {
+    id: runId,
+    canvasId,
+    sessionId,
+    userMessageId: messageId,
+    status: "running",
+    mode,
+    progress: "正在直连 Muse（账号自己的 VM 通道）…",
+    error: "",
+    createdAt: now,
+    updatedAt: now,
+  };
+  store.messages.push(userMessage);
+  store.runs.push(run);
+  writeAgentStore(store);
+
+  const controller = new AbortController();
+  activeChatControllers.set(runId, controller);
+
+  const assistantMsgId = newId("dmsg");
+  void (async () => {
+    let streamingText = "";
+    let lastFlush = 0;
+    const flush = (force: boolean): void => {
+      const t = Date.now();
+      if (!force && t - lastFlush < 250) return;
+      lastFlush = t;
+      const s = readAgentStore();
+      const r = s.runs.find((x) => x.id === runId);
+      if (r) {
+        r.progress = streamingText ? "Muse 正在回复…" : r.progress;
+        r.updatedAt = new Date().toISOString();
+      }
+      let m = s.messages.find((x) => x.id === assistantMsgId);
+      if (!m) {
+        m = {
+          id: assistantMsgId,
+          canvasId,
+          sessionId,
+          runId,
+          role: "agent",
+          content: "",
+          attachments: [],
+          references: [],
+          settings: null,
+          createdAt: new Date().toISOString(),
+        };
+        s.messages.push(m);
+      }
+      m.content = streamingText;
+      writeAgentStore(s);
+    };
+
+    try {
+      // The skill prefix is not shown to Muse; mention it only as context.
+      const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
+      const res = await askMuseDirect(prompt, {
+        timeoutMs: 300000,
+        signal: controller.signal,
+        onDelta: (delta) => {
+          streamingText += delta;
+          flush(false);
+        },
+      });
+      streamingText = res.text || streamingText || "（Muse 没有返回文字内容）";
+      flush(true);
+      const s = readAgentStore();
+      const r = s.runs.find((x) => x.id === runId);
+      if (r) {
+        if (r.status === "cancelled") {
+          // cancelled while running: keep cancelled
+        } else {
+          r.status = "done";
+          r.progress = "已完成（直连模式）";
+          r.updatedAt = new Date().toISOString();
+        }
+      }
+      const sess = s.sessions.find((x) => x.id === sessionId);
+      if (sess) sess.updatedAt = new Date().toISOString();
+      writeAgentStore(s);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      const s = readAgentStore();
+      const r = s.runs.find((x) => x.id === runId);
+      const cancelled = r?.status === "cancelled" || controller.signal.aborted;
+      if (r) {
+        r.status = cancelled ? "cancelled" : "failed";
+        r.progress = cancelled ? "已停止" : "直连请求失败";
+        r.error = cancelled ? "" : message;
+        r.updatedAt = new Date().toISOString();
+      }
+      let m = s.messages.find((x) => x.id === assistantMsgId);
+      if (!m) {
+        m = {
+          id: assistantMsgId,
+          canvasId,
+          sessionId,
+          runId,
+          role: "agent",
+          content: "",
+          attachments: [],
+          references: [],
+          settings: null,
+          createdAt: new Date().toISOString(),
+        };
+        s.messages.push(m);
+      }
+      if (!cancelled) {
+        m.content =
+          (streamingText ? `${streamingText}\n\n` : "") +
+          `⚠️ 直连模式没有拿到完整回复：${message}\n可在「··· → 后端 → 测试直连通道」查看每一步状态。`;
+      }
+      writeAgentStore(s);
+    } finally {
+      activeChatControllers.delete(runId);
+    }
+  })();
+
+  return {
+    sessionId,
+    messageId,
+    runId,
+    spawned: true,
+    error: null,
+    queued: false,
+    queuePosition: 0,
+    activeRuns: 1,
+  };
+}
+
+function directListAgentMessages(args: Record<string, unknown>): Record<string, unknown> {
+  const canvasId = String(args.canvasId ?? "");
+  const store = readAgentStore();
+  const sessionRows = store.sessions
+    .filter((s) => s.canvasId === canvasId)
+    .slice()
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const sessions = sessionRows.map((s) => ({
+    id: s.id,
+    canvasId: s.canvasId,
+    title: s.title,
+    messageCount: store.messages.filter((m) => m.sessionId === s.id).length,
+    updatedAt: s.updatedAt,
+  }));
+  const requested = args.sessionId;
+  const activeSessionId =
+    requested === null
+      ? null
+      : typeof requested === "string" && sessions.some((s) => s.id === requested)
+        ? requested
+        : (sessions[0]?.id ?? null);
+  if (!activeSessionId) {
+    return { sessions, activeSessionId: null, messages: [], runs: [] };
+  }
+  const messages = store.messages
+    .filter((m) => m.sessionId === activeSessionId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map(toPublicMessage);
+  const runs = store.runs
+    .filter((r) => r.sessionId === activeSessionId)
+    .slice()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(toPublicRun);
+  return { sessions, activeSessionId, messages, runs };
+}
+
+async function directStopAgentRun(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const runId = String(args.runId ?? "");
+  const store = readAgentStore();
+  const run = store.runs.find((r) => r.id === runId);
+  if (!run) {
+    return { ok: true, stopped: false, status: null, cancelledJobs: 0, cancelledQueued: 0 };
+  }
+  if (run.status !== "running" && run.status !== "queued") {
+    return {
+      ok: true,
+      stopped: false,
+      status: run.status,
+      cancelledJobs: 0,
+      cancelledQueued: 0,
+    };
+  }
+  const now = new Date().toISOString();
+  run.status = "cancelled";
+  run.progress = "已停止（直连）";
+  run.updatedAt = now;
+  store.messages.push({
+    id: newId("dmsg"),
+    canvasId: run.canvasId,
+    sessionId: run.sessionId,
+    runId: run.id,
+    role: "progress",
+    content: "【直连·已停止】本次对话已停止。",
+    attachments: [],
+    references: [],
+    settings: null,
+    createdAt: now,
+  });
+  writeAgentStore(store);
+  const ctrl = activeChatControllers.get(runId);
+  ctrl?.abort();
+  if (activeConnection && !activeConnection.gateway.isClosed) {
+    void activeConnection.gateway.chatCancel();
+  }
+  return { ok: true, stopped: true, status: "cancelled", cancelledJobs: 0, cancelledQueued: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Direct-mode generation jobs (prompt → Muse chat → generated media)
+// ---------------------------------------------------------------------------
+
+type DirectJob = {
+  id: string;
+  canvasId: string;
+  nodeId: string;
+  nodeType: string;
+  title: string;
+  prompt: string;
+  params: Record<string, unknown>;
+  referenceMedia: unknown[];
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "awaiting-backfill";
+  agentRunId: string | null;
+  resultMediaUrl: string;
+  resultPosterUrl: string;
+  resultThumbUrl: string;
+  extraMediaUrls: string[];
+  resultText: string;
+  resultShots: unknown[];
+  error: string;
+  taskId: string | null;
+  spawnedAt: string | null;
+  claimedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+const activeJobControllers = new Map<string, AbortController>();
+
+function readJobs(): DirectJob[] {
+  const storage = safeStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(DIRECT_JOBS_STORE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as DirectJob[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeJobs(jobs: DirectJob[]): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  const trimmed = jobs.slice(-60);
+  try {
+    storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Quota exceeded (large data URLs): keep the job metadata but drop media
+    // payloads would lose the result — instead drop finished old jobs.
+    try {
+      const slim = trimmed.filter((j) => j.status === "running" || j.status === "queued").slice(-10);
+      storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(slim));
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+const STALE_DIRECT_JOB_MS = 20 * 60 * 1000;
+
+function refreshStaleJobs(jobs: DirectJob[]): boolean {
+  let changed = false;
+  const now = Date.now();
+  for (const j of jobs) {
+    if (j.status !== "running" && j.status !== "queued") continue;
+    if (activeJobControllers.has(j.id)) continue;
+    const updated = Date.parse(j.updatedAt || j.createdAt);
+    if (Number.isFinite(updated) && now - updated > STALE_DIRECT_JOB_MS) {
+      j.status = "failed";
+      j.error = "直连生成中断（应用被关闭或页面刷新，未收到 Muse 的最终结果）。可以重新点生成再试一次。";
+      j.finishedAt = new Date().toISOString();
+      j.updatedAt = j.finishedAt;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
+  const nodeType = job.nodeType;
+  const params = job.params;
+  const aspect = typeof params.aspect === "string" ? params.aspect : "智能";
+  const resolution = typeof params.resolution === "string" ? params.resolution : "2K";
+  const duration = typeof params.duration === "number" ? params.duration : 10;
+  const count = typeof params.count === "number" ? params.count : 1;
+  const prompt = String(args.prompt ?? job.prompt ?? job.title ?? "").trim();
+  const refs = Array.isArray(job.referenceMedia) ? job.referenceMedia.length : 0;
+  const refNote =
+    refs > 0
+      ? "\n（注：这条请求在画布里带了参考素材，直连模式暂不支持把本地参考图上传到 Muse 对话，请只用文字描述来生成。）"
+      : "";
+  if (nodeType === "image") {
+    return (
+      `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n画面要求：${prompt}\n` +
+      `画幅：${aspect}；分辨率：${resolution}；数量：${count} 张。\n` +
+      `生成好后请把图片作为图片卡片/附件直接发给我。${refNote}`
+    );
+  }
+  if (nodeType === "video" || nodeType === "compose") {
+    return (
+      `请直接用你的视频生成工具生成视频，不要只写脚本或分镜。\n画面要求：${prompt}\n` +
+      `画幅：${aspect}；时长：${duration} 秒；分辨率：${resolution}；数量：1 条。\n` +
+      `生成好后请把视频作为视频文件/附件直接发给我。${refNote}`
+    );
+  }
+  if (nodeType === "audio") {
+    return (
+      `请直接生成音频（配音/音乐），不要只给文字说明。\n内容要求：${prompt}\n` +
+      `生成好后请把音频文件直接发给我。${refNote}`
+    );
+  }
+  if (nodeType === "script") {
+    return (
+      `请直接写出可用的脚本/分镜内容，不要客套，直接给结果：\n${prompt}`
+    );
+  }
+  return `请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
+}
+
+function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): DirectMediaRef[] {
+  if (nodeType === "image") return media.filter((m) => m.kind === "image");
+  if (nodeType === "video" || nodeType === "compose") return media.filter((m) => m.kind === "video");
+  if (nodeType === "audio") return media.filter((m) => m.kind === "audio");
+  return media.filter((m) => m.kind === "image" || m.kind === "video" || m.kind === "audio");
+}
+
+async function directEnqueueGeneration(
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  ensureLoggedInForDirect();
+  const canvasId = String(args.canvasId ?? "");
+  const nodeId = String(args.nodeId ?? "");
+  const nodeType = String(args.nodeType ?? "image");
+  if (nodeType === "sequence") {
+    throw new ActionError("序列节点不直接生成：先入时间线，再对成片节点生成/合成。", 400);
+  }
+  const now = new Date().toISOString();
+  const params =
+    args.params && typeof args.params === "object"
+      ? (args.params as Record<string, unknown>)
+      : {};
+  const job: DirectJob = {
+    id: `djob-${Date.now().toString(36)}-${randomBytes(3).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "")}`,
+    canvasId,
+    nodeId,
+    nodeType,
+    title: String(args.title ?? ""),
+    prompt: String(args.prompt ?? args.content ?? ""),
+    params: {
+      model: typeof params.model === "string" ? params.model : "Muse 直连",
+      aspect: typeof params.aspect === "string" ? params.aspect : "16:9",
+      resolution: typeof params.resolution === "string" ? params.resolution : "2K",
+      duration: typeof params.duration === "number" ? params.duration : 10,
+      count: typeof params.count === "number" ? params.count : 1,
+      textLock: params.textLock ?? null,
+    },
+    referenceMedia: Array.isArray(args.referenceMedia) ? args.referenceMedia : [],
+    status: "running",
+    agentRunId: typeof args.agentRunId === "string" ? args.agentRunId : null,
+    resultMediaUrl: "",
+    resultPosterUrl: "",
+    resultThumbUrl: "",
+    extraMediaUrls: [],
+    resultText: "",
+    resultShots: [],
+    error: "",
+    taskId: null,
+    spawnedAt: now,
+    claimedAt: now,
+    finishedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const jobs = readJobs();
+  jobs.push(job);
+  writeJobs(jobs);
+
+  const controller = new AbortController();
+  activeJobControllers.set(job.id, controller);
+
+  const updateJob = (patch: Partial<DirectJob>): void => {
+    const all = readJobs();
+    const idx = all.findIndex((j) => j.id === job.id);
+    if (idx < 0) return;
+    const cur = all[idx];
+    if (!cur) return;
+    if (cur.status === "cancelled" && patch.status !== undefined && patch.status !== "cancelled") {
+      // A cancelled job never comes back.
+      return;
+    }
+    all[idx] = { ...cur, ...patch, updatedAt: new Date().toISOString() };
+    writeJobs(all);
+  };
+
+  void (async () => {
+    try {
+      const instruction = buildGenerationPrompt(args, job);
+      const isMedia = nodeType === "image" || nodeType === "video" || nodeType === "audio" || nodeType === "compose";
+      const timeoutMs =
+        nodeType === "video" || nodeType === "compose"
+          ? 900000
+          : nodeType === "image"
+            ? 420000
+            : 300000;
+      const res = await askMuseDirect(instruction, {
+        timeoutMs,
+        // Generated media arrives as a separate assistant presentation after
+        // the text reply (~20s for an image); keep listening briefly.
+        completeSettleMs: isMedia ? (nodeType === "video" || nodeType === "compose" ? 120000 : 60000) : 0,
+        stopWhen: (media) => {
+          const wantCount =
+            nodeType === "image" && typeof job.params.count === "number"
+              ? Math.max(1, job.params.count)
+              : 1;
+          return mediaMatchesNodeType(media, nodeType).length >= wantCount;
+        },
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted) {
+        updateJob({
+          status: "cancelled",
+          error: "已停止生成",
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      // Re-read the job in case it was cancelled while waiting.
+      const cur = readJobs().find((j) => j.id === job.id);
+      if (cur?.status === "cancelled") return;
+
+      if (!isMedia) {
+        updateJob({
+          status: "done",
+          resultText: res.text || "",
+          finishedAt: new Date().toISOString(),
+          error: res.text ? "" : "Muse 没有返回文字内容",
+        });
+        return;
+      }
+
+      const matched = mediaMatchesNodeType(res.media, nodeType);
+      if (matched.length === 0) {
+        updateJob({
+          status: "failed",
+          error:
+            `直连模式下 Muse 没有返回可下载的${nodeType === "image" ? "图片" : nodeType === "video" || nodeType === "compose" ? "视频" : "音频"}文件` +
+            (res.text ? `（只回复了文字：「${excerpt(res.text, 80)}」）` : "（没有收到回复）") +
+            "。可以到 muse.ai 网页版查看，或在「··· → 后端」配置有权限的 Muse 空间 / 自定义后端。",
+          finishedAt: new Date().toISOString(),
+        });
+        return;
+      }
+
+      const gateway = activeConnection?.gateway;
+      if (!gateway || gateway.isClosed) {
+        throw new Error("直连通道已断开，生成的文件没能下载");
+      }
+      const urls: string[] = [];
+      let posterOrThumb = "";
+      for (const m of matched.slice(0, 8)) {
+        const dataUrl = await downloadWorkspaceMedia(gateway, m);
+        urls.push(dataUrl);
+        if (m.kind === "image" && !posterOrThumb) posterOrThumb = dataUrl;
+      }
+      const first = urls[0] ?? "";
+      updateJob({
+        status: "done",
+        resultMediaUrl: first,
+        extraMediaUrls: urls.slice(1),
+        resultPosterUrl: nodeType === "image" ? "" : posterOrThumb,
+        resultThumbUrl: nodeType === "image" ? first : "",
+        resultText: res.text || "",
+        finishedAt: new Date().toISOString(),
+      });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      const cur = readJobs().find((j) => j.id === job.id);
+      if (cur?.status === "cancelled" || controller.signal.aborted) {
+        updateJob({
+          status: "cancelled",
+          error: "已停止生成",
+          finishedAt: new Date().toISOString(),
+        });
+      } else {
+        updateJob({
+          status: "failed",
+          error: `直连生成失败：${message}`,
+          finishedAt: new Date().toISOString(),
+        });
+      }
+    } finally {
+      activeJobControllers.delete(job.id);
+    }
+  })();
+
+  const video = nodeType === "video" ? 1 : 0;
+  const image = nodeType === "image" ? Math.max(1, Math.min(8, Number(job.params.count) || 1)) : 0;
+  const audio = nodeType === "audio" ? 1 : 0;
+  return {
+    jobId: job.id,
+    status: "running",
+    spawned: true,
+    taskId: null,
+    error: null,
+    queueAhead: 0,
+    quotaEstimate: {
+      video,
+      image,
+      audio,
+      label: "直连模式 · 使用你账号自己的 Muse 额度",
+    },
+  };
+}
+
+function directGenerationStatus(args: Record<string, unknown>): { jobs: DirectJob[] } {
+  const canvasId = String(args.canvasId ?? "");
+  const jobs = readJobs();
+  if (refreshStaleJobs(jobs)) writeJobs(jobs);
+  return {
+    jobs: jobs
+      .filter((j) => j.canvasId === canvasId)
+      .slice()
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 50),
+  };
+}
+
+function directCancelGeneration(args: Record<string, unknown>): Record<string, unknown> {
+  const jobId = String(args.jobId ?? "");
+  const jobs = readJobs();
+  const job = jobs.find((j) => j.id === jobId);
+  if (!job) return { ok: true, cancelled: false, status: null };
+  if (job.status !== "queued" && job.status !== "running") {
+    return { ok: true, cancelled: false, status: job.status };
+  }
+  job.status = "cancelled";
+  job.error = "已停止生成";
+  job.finishedAt = new Date().toISOString();
+  job.updatedAt = job.finishedAt;
+  writeJobs(jobs);
+  const ctrl = activeJobControllers.get(jobId);
+  ctrl?.abort();
+  if (activeConnection && !activeConnection.gateway.isClosed) {
+    void activeConnection.gateway.chatCancel();
+  }
+  return { ok: true, cancelled: true, status: "cancelled" };
+}
+
+function directRetryBackfill(args: Record<string, unknown>): Record<string, unknown> {
+  const jobId = String(args.jobId ?? "");
+  const job = readJobs().find((j) => j.id === jobId);
+  if (!job) {
+    return { ok: true, nodeFound: false, status: "awaiting-backfill" };
+  }
+  return { ok: true, nodeFound: true, status: job.status };
+}
+
+function directGenerationUsage(): Record<string, unknown> {
+  const jobs = readJobs();
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  const within = (j: DirectJob, ms: number): boolean => {
+    const t = Date.parse(j.createdAt);
+    return Number.isFinite(t) && now - t <= ms;
+  };
+  const count = (nodeTypes: string[], statuses: string[], ms: number): number =>
+    jobs.filter(
+      (j) => nodeTypes.includes(j.nodeType) && statuses.includes(j.status) && within(j, ms),
+    ).length;
+  const daily: Array<{ date: string; success: number; failed: number; quotaFailed: number }> = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const d = new Date(now - i * day);
+    const key = d.toISOString().slice(0, 10);
+    daily.push({ date: key, success: 0, failed: 0, quotaFailed: 0 });
+  }
+  for (const j of jobs) {
+    const key = (j.createdAt || "").slice(0, 10);
+    const bucket = daily.find((x) => x.date === key);
+    if (!bucket) continue;
+    if (j.status === "done") bucket.success += 1;
+    if (j.status === "failed") bucket.failed += 1;
+  }
+  const videoSuccess7d = count(["video", "compose"], ["done"], 7 * day);
+  return {
+    checkedAt: new Date().toISOString(),
+    status: "ok",
+    video: {
+      success24h: count(["video", "compose"], ["done"], day),
+      failed24h: count(["video", "compose"], ["failed"], day),
+      success7d: videoSuccess7d,
+      failed7d: count(["video", "compose"], ["failed"], 7 * day),
+      quotaFailed7d: 0,
+      quotaFailed24h: 0,
+      active: count(["video", "compose"], ["queued", "running"], 7 * day),
+      queued: count(["video", "compose"], ["queued"], 7 * day),
+      running: count(["video", "compose"], ["running"], 7 * day),
+      lastQuotaFailAt: null,
+      lastSuccessAt: null,
+      earliestRolloutAt: null,
+      daily,
+    },
+    image: {
+      success24h: count(["image"], ["done"], day),
+      success7d: count(["image"], ["done"], 7 * day),
+      failed7d: count(["image"], ["failed"], 7 * day),
+      active: count(["image"], ["queued", "running"], 7 * day),
+    },
+    audio: {
+      success24h: count(["audio"], ["done"], day),
+      success7d: count(["audio"], ["done"], 7 * day),
+      failed7d: count(["audio"], ["failed"], 7 * day),
+      active: count(["audio"], ["queued", "running"], 7 * day),
+    },
+    compose7d: count(["compose"], ["done"], 7 * day),
+    pausedFullauto: null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Action router (called by backend.ts for logged-in users without a space)
+// ---------------------------------------------------------------------------
+
+const DIRECT_UNSUPPORTED_LABELS: Record<string, string> = {
+  requestTranscription: "语音转写",
+  recognizeProductImage: "商品图识别",
+  draftCommerceByName: "电商文案生成",
+  testApiKey: "API Key 测试",
+  generateWithApiKey: "自有 API Key 生成",
+  createAgentSkill: "技能管理",
+  deleteAgentSkill: "技能管理",
+  importSkillFromWeb: "技能管理",
+  ensureVideoPosters: "视频封面补全",
+  ensureImageThumbs: "图片缩略图补全",
+  uploadMedia: "素材上传",
+};
+
+function directUnsupported(action: string): ActionError {
+  const label = DIRECT_UNSUPPORTED_LABELS[action] ?? "这个功能";
+  return new ActionError(
+    `直连模式（无需空间）暂不支持「${label}」：它需要 Muse 空间运行时或自定义后端。` +
+      "本机画布的新建、编辑、保存照常可用，AI 对话与生成会直接走你账号自己的 Muse 直连通道；" +
+      "要使用这个功能可以在「··· → 后端」连接有权限的 Muse 空间或后端地址。",
+    501,
+    "DIRECT_UNSUPPORTED",
+  );
+}
+
+export async function invokeMuseDirectAction<T>(action: string, args: unknown): Promise<T> {
+  const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  switch (action) {
+    case "sendAgentMessage":
+      return (await directSendAgentMessage(a)) as T;
+    case "listAgentMessages":
+      return directListAgentMessages(a) as T;
+    case "stopAgentRun":
+      return (await directStopAgentRun(a)) as T;
+    case "enqueueGeneration":
+      return (await directEnqueueGeneration(a)) as T;
+    case "generationStatus":
+      return directGenerationStatus(a) as T;
+    case "generationUsage":
+      return directGenerationUsage() as T;
+    case "cancelGeneration":
+      return directCancelGeneration(a) as T;
+    case "retryGenerationBackfill":
+      return directRetryBackfill(a) as T;
+    case "listAgentSkills":
+      return { skills: [] } as T;
+    default:
+      throw directUnsupported(action);
+  }
+}
+

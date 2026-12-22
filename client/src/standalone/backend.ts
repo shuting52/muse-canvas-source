@@ -16,6 +16,7 @@
 
 import { ActionError } from "./errors";
 import { hasStoredApiKey, runLocalAction } from "./localStore";
+import { invokeMuseDirectAction } from "./museDirect";
 import {
   getCachedMuseAuth,
   getMuseSpaceSlug,
@@ -110,18 +111,55 @@ export function isStandaloneBuild(): boolean {
   }
 }
 
-// Offline local mode: standalone runtime AND no backend URL configured AND no
-// Muse.ai session connected. Every call re-reads localStorage / the cached
-// Muse auth status, so saving a backend URL or logging in to Muse.ai switches
-// the next request straight to that backend.
-export function isMuseDirectMode(): boolean {
+// Muse space mode: logged in AND the configured space answered HTTP 2xx.
+// Every action is executed by that space's own runtime.
+export function isMuseSpaceMode(): boolean {
   const m = getCachedMuseAuth();
   return m.loggedIn && m.spaceAccess;
 }
 
+// Built-in Muse direct mode (v0.8.9): logged in to Muse.ai but NO accessible
+// space (403 / 404). The user's own Muse personal VM is reached through the
+// Hatch Noise gateway, so the app is fully ready — local canvas storage plus
+// AI chat / generation over the direct channel.
+export function isMuseDirectMode(): boolean {
+  const m = getCachedMuseAuth();
+  return m.loggedIn && !m.spaceAccess;
+}
+
+// True for any logged-in Muse.ai session (space or direct mode).
+export function isMuseDirectReady(): boolean {
+  return getCachedMuseAuth().loggedIn;
+}
+
+export type MuseConnectionMode = "custom" | "space" | "direct" | "local";
+
+// One label for the whole UI: which backend actually serves actions now.
+export function getMuseConnectionMode(): MuseConnectionMode {
+  if (getConfiguredBackendBase()) return "custom";
+  if (isMuseSpaceMode()) return "space";
+  if (isMuseDirectMode()) return "direct";
+  return "local";
+}
+
+// Actions that must go to the direct-mode router BEFORE the local store
+// (the local store answers them with empty stubs, which would hide direct
+// chat replies and generated media).
+const DIRECT_FIRST_ACTIONS = new Set([
+  "sendAgentMessage",
+  "listAgentMessages",
+  "stopAgentRun",
+  "enqueueGeneration",
+  "generationStatus",
+  "generationUsage",
+  "cancelGeneration",
+  "retryGenerationBackfill",
+]);
+
 export function isLocalStandaloneMode(): boolean {
   if (getConfiguredBackendBase()) return false;
-  if (isMuseDirectMode()) return false;
+  // Any logged-in Muse.ai session (space or built-in direct mode) is online.
+  if (isMuseDirectReady()) return false;
   try {
     if (
       typeof document !== "undefined" &&
@@ -172,18 +210,12 @@ function actionFeatureLabel(action: string): string {
 export function localOfflineMessage(feature = "AI 生成和 Agent 功能"): string {
   const muse = getCachedMuseAuth();
   if (muse.loggedIn && !muse.spaceAccess) {
-    const slug = muse.spaceSlug || getMuseSpaceSlug();
-    // `muse.note` is already a complete sentence that starts with
-    // 「已登录 Muse.ai，但…」 when applicable — never prepend another
-    // 「已登录 Muse.ai，但」 in front of it (old duplicate-text bug).
-    const reason = (muse.note ?? "").trim().replace(/[，。；;,.\s]+$/, "");
-    const detail = reason || `当前账号访问不了画布空间「${slug}」`;
-    return `${detail}，${feature}暂时用不了。请在右上角「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接，或改用有权限的账号登录 Muse.ai；本机画布的新建、编辑和保存照常可用。`;
+    return `直连模式（无需空间）正在使用你账号自己的 Muse VM：${feature}会直接走直连通道；本机画布的新建、编辑和保存照常可用。`;
   }
   if (hasStoredApiKey()) {
-    return `离线本地模式：本机已保存 API Key，但${feature}需要连接后端或 Muse.ai 转发，暂时用不了。点右上角「登录 Muse.ai」登录后可直接用 Muse 生成，或点「··· → 后端」填写后端地址；画布的新建、编辑和保存在本机照常可用。`;
+    return `离线本地模式：本机已保存 API Key，但${feature}需要连接后端或 Muse.ai 转发，暂时用不了。点右上角「登录 Muse.ai」登录后可直接用 Muse 直连生成，或点「··· → 后端」填写后端地址；画布的新建、编辑和保存在本机照常可用。`;
   }
-  return `离线本地模式：还没配置后端地址，也还没登录 Muse.ai。点「登录 Muse.ai」登录后会自动识别并直接调用 Muse 生成；也可以点「··· → 后端」填后端地址，或点「API Key」填你自己的 Key。画布的新建、编辑和保存本机照常可用。`;
+  return `离线本地模式：还没配置后端地址，也还没登录 Muse.ai。点「登录 Muse.ai」登录后会自动识别并直接调用 Muse 直连生成；也可以点「··· → 后端」填后端地址，或点「API Key」填你自己的 Key。画布的新建、编辑和保存本机照常可用。`;
 }
 
 // Turn a configured base URL (for example `https://pool.example.com`,
@@ -240,11 +272,23 @@ async function invokeMuseAction<T>(action: string, args: unknown): Promise<T> {
 }
 
 export async function invokeAction<T>(action: string, args: unknown): Promise<T> {
-  // No custom backend configured, but the user logged in to Muse.ai with a
-  // session that can access the space → call Muse directly (its own runtime
-  // executes the same typed actions, including real AI generation).
-  if (!getConfiguredBackendBase() && isMuseDirectMode()) {
-    return invokeMuseAction<T>(action, args);
+  if (!getConfiguredBackendBase()) {
+    // 1) Logged in with an accessible Muse space → the space runtime executes
+    //    the same typed actions (canvas rows + AI generation live there).
+    if (isMuseSpaceMode()) {
+      return invokeMuseAction<T>(action, args);
+    }
+    // 2) Logged in to Muse.ai without any space → built-in direct mode:
+    //    canvas rows stay in the local store, AI chat / generation go over the
+    //    Hatch Noise gateway to the user's own Muse VM.
+    if (isMuseDirectMode()) {
+      if (DIRECT_FIRST_ACTIONS.has(action)) {
+        return invokeMuseDirectAction<T>(action, args);
+      }
+      const local = runLocalAction(action, args);
+      if (local.handled) return local.result as T;
+      return invokeMuseDirectAction<T>(action, args);
+    }
   }
   if (isLocalStandaloneMode()) {
     const local = runLocalAction(action, args);

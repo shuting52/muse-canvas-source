@@ -21,9 +21,11 @@
 //      401 → session expired. When the configured slug answers 403 / 404 the
 //      client attempts a read-only discovery (GET /api/spaces, /s, /, /api/me)
 //      and probes candidate slugs until one answers HTTP 2xx, saving the first
-//      accessible slug automatically. If none works, the state stays
-//      `loggedIn: true, spaceAccess: false` with guidance to enter their own
-//      space link/slug in the settings.
+//   3. If the space is not accessible (403 / 404) but the user IS logged in
+//      and verified (`loggedIn: true, spaceAccess: false`), the app stays
+//      ready in built-in Muse direct mode (v0.8.9, see ./museDirect.ts): the
+//      user's own Muse personal VM is reached through the Hatch Noise
+//      gateway, without needing any Muse space.
 // The result is cached in localStorage so `invokeAction` can route
 // synchronously on the next request.
 
@@ -219,7 +221,7 @@ export type MuseAuthStatus = {
   note?: string;
 };
 
-type BaseFetchResult = {
+export type BaseFetchResult = {
   ok: boolean;
   status: number;
   body: string;
@@ -535,6 +537,18 @@ function bridgeOrWebFetch(
   return webFetch(url, init);
 }
 
+/**
+ * Cookie-authenticated fetch to muse.ai (native bridge when available, plain
+ * fetch otherwise). Shared with ./museDirect.ts so the direct-mode bootstrap
+ * uses the exact same session cookies without CORS.
+ */
+export function museBridgeFetch(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
+): Promise<BaseFetchResult> {
+  return bridgeOrWebFetch(url, init);
+}
+
 // Probe a space's actions endpoint with a cheap read-only action. This is the
 // real proof that the Muse session is valid for the configured canvas space.
 async function probeMuseSpace(slug?: string): Promise<BaseFetchResult> {
@@ -741,7 +755,7 @@ export async function saveAndTestMuseSpaceSlug(input: string): Promise<MuseSpace
     message = `已保存空间地址「${slug}」，但 Muse.ai 登录已失效（HTTP 401），请先重新登录 Muse.ai 再检测。`;
   } else if (probe.status === 403) {
     tone = "warn";
-    message = `已保存空间地址「${slug}」，但当前账号无权访问该空间（HTTP 403）。请确认这是你自己的 Muse 空间链接，或改用有权限的账号登录。`;
+    message = `已保存空间地址「${slug}」，但当前账号无权访问该空间（HTTP 403）。可确认这是你自己的 Muse 空间链接，或改用有权限的账号登录；直连模式（无需空间）仍可使用。`;
   } else if (probe.status === 404) {
     tone = "err";
     message = `找不到 Muse 空间「${slug}」（HTTP 404）。请检查链接是否填对（例如 https://muse.ai/s/你的空间）。`;
@@ -851,8 +865,8 @@ export function refreshMuseAuth(opts?: { skipDiscovery?: boolean }): Promise<Mus
               checkedAt: Date.now(),
               note: verified
                 ? status === 403
-                  ? `已登录 Muse.ai，但当前账号无法访问空间「${slug}」（HTTP 403）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
-                  : `已登录 Muse.ai，但找不到空间「${slug}」（HTTP 404）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
+                  ? `已登录 Muse.ai · 当前账号访问不了空间「${slug}」（HTTP 403），已启用直连模式（无需空间）：对话与生成直接走你账号自己的 Muse VM。想用空间功能可在「··· → 后端」填写自己的空间链接。`
+                  : `已登录 Muse.ai · 找不到空间「${slug}」（HTTP 404），已启用直连模式（无需空间）：对话与生成直接走你账号自己的 Muse VM。想用空间功能可在「··· → 后端」填写自己的空间链接。`
                 : status === 403
                   ? "还没有登录 Muse.ai"
                   : `还没有登录 Muse.ai，且当前空间地址「${slug}」返回 HTTP 404`,
@@ -1123,8 +1137,8 @@ export async function verifyAndRefreshMuseAuth(): Promise<MuseAuthStatus> {
           source,
           checkedAt: Date.now(),
           note: missingSpace
-            ? `已登录 Muse.ai，但${probe.status === 403 ? "当前账号无法访问" : "找不到"}空间「${slug}」（HTTP ${probe.status}）。请在「··· → 后端」或下方「更换空间地址」填写你自己的 Muse 空间链接后再检测。`
-            : `已登录 Muse.ai，但当前账号无法访问空间「${slug}」`,
+            ? `已登录 Muse.ai · 当前账号${probe.status === 403 ? "访问不了" : "找不到"}空间「${slug}」（HTTP ${probe.status}），已启用直连模式（无需空间）：对话与生成直接走你账号自己的 Muse VM。`
+            : `已登录 Muse.ai，已启用直连模式（无需空间）：对话与生成直接走你账号自己的 Muse VM。`,
         };
       } else if (probe.status === 401 || me.status === 401) {
         next = {

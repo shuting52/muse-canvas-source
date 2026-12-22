@@ -907,7 +907,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.8");
+  const [versionName, setVersionName] = useState("0.8.9");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   // The tab-bar dock collapses/reveals from the scroll container: hide while
@@ -1013,9 +1013,10 @@ export function HomePage({
     void load();
   }, [authKey, load]);
 
-  // Once Muse.ai is connected, clear a stale "离线本地模式" composer error.
+  // Once Muse.ai is connected (space OR direct mode), clear a stale
+  // "离线本地模式" composer error.
   useEffect(() => {
-    if (muse.loggedIn && muse.spaceAccess) {
+    if (muse.loggedIn) {
       setComposerError((cur) => (cur.includes("离线本地") || cur.includes("Muse") ? "" : cur));
     }
   }, [muse.loggedIn, muse.spaceAccess]);
@@ -1023,7 +1024,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.8");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.8.9");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1693,7 +1694,9 @@ export function HomePage({
     ? "自定义后端"
     : muse.loggedIn && muse.spaceAccess
       ? "Muse 空间"
-      : "本机离线";
+      : muse.loggedIn
+        ? "Muse 直连"
+        : "本机离线";
 
   /* ---------------- pick cards (skills + X prompt) ---------------- */
 
@@ -2860,7 +2863,7 @@ export function HomePage({
               muse.loggedIn && muse.spaceAccess
                 ? "bg-emerald-400/20 text-emerald-300"
                 : muse.loggedIn
-                  ? "bg-amber-300/20 text-amber-200"
+                  ? "bg-cyan-300/20 text-cyan-200"
                   : "bg-white/10 text-white/70"
             }`}
           >
@@ -2871,14 +2874,14 @@ export function HomePage({
               {muse.loggedIn && muse.spaceAccess
                 ? "已连接 Muse.ai"
                 : muse.loggedIn
-                  ? "已登录 Muse.ai · 暂无空间权限"
+                  ? "Muse.ai 直连模式（无需空间）"
                   : "Muse.ai 未登录"}
             </p>
             <p className="mt-0.5 text-xs leading-relaxed text-white/50">
               {muse.loggedIn && muse.spaceAccess
                 ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}；生成、Agent、画布全部直连 Muse 空间「${muse.spaceSlug || getMuseSpaceSlug()}」。`
                 : muse.loggedIn
-                  ? muse.note ?? `当前账号访问不了空间「${muse.spaceSlug || getMuseSpaceSlug()}」，请在「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接。`
+                  ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式（无需空间）：AI 对话与生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布新建 / 编辑 / 保存照常可用。`
                   : "登录 Muse.ai 后自动识别，直接在 App 内调用 Muse 生成，不用再配后端。"}
             </p>
           </div>
@@ -2956,7 +2959,9 @@ export function HomePage({
                 ? resolveActionEndpoint()
                 : muse.loggedIn && muse.spaceAccess
                   ? `自动：Muse 空间 · ${muse.spaceSlug || getMuseSpaceSlug()}`
-                  : "未配置 · 默认 ./actions"}
+                  : muse.loggedIn
+                    ? "自动：Muse 直连模式（无需空间）"
+                    : "未配置 · 默认 ./actions"}
             </span>
           </span>
           <span className="text-white/30">›</span>
@@ -3038,7 +3043,7 @@ export function HomePage({
       </section>
 
       <p className="mt-5 pb-2 text-center text-[11px] leading-relaxed text-white/25">
-        Muse无限画布 v{versionName} · 深色首页 / Liquid Glass · 数据只保存在本机与你的 Muse 空间
+        Muse无限画布 v{versionName} · 深色首页 / Liquid Glass · 数据只保存在本机（或你的 Muse 空间）
       </p>
     </>
   );
@@ -3102,12 +3107,12 @@ export function HomePage({
             ) : muse.loggedIn ? (
               <button
                 type="button"
-                aria-label="已登录 Muse.ai，查看空间权限"
+                aria-label="Muse.ai 直连模式已就绪，查看账号"
                 onClick={() => switchTab("me")}
-                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-amber-200 transition active:scale-[0.97]"
+                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
               >
-                <span className="h-2 w-2 rounded-full bg-amber-300" />
-                Muse.ai
+                <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
+                <span className="whitespace-nowrap">Muse 直连</span>
               </button>
             ) : (
               <button

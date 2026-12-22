@@ -8,6 +8,11 @@
 // 「已连接」 after Muse's own server accepts the credentials.
 import { useEffect, useState } from "react";
 import {
+  testMuseDirectChannel,
+  type MuseDirectStep,
+  type MuseDirectTestResult,
+} from "./standalone/museDirect";
+import {
   DEFAULT_MUSE_SPACE_SLUG,
   getMuseSpaceSlug,
   saveAndTestMuseSpaceSlug,
@@ -42,6 +47,9 @@ export function MuseCredentialImport({
   const [spaceBusy, setSpaceBusy] = useState(false);
   const [spaceMessage, setSpaceMessage] = useState("");
   const [spaceTone, setSpaceTone] = useState<Tone>("info");
+  const [directBusy, setDirectBusy] = useState(false);
+  const [directSteps, setDirectSteps] = useState<MuseDirectStep[]>([]);
+  const [directResult, setDirectResult] = useState<MuseDirectTestResult | null>(null);
   // Keep the displayed slug in sync with localStorage / native pref changes.
   useEffect(() => {
     setSpaceSlug(muse.spaceSlug || getMuseSpaceSlug());
@@ -49,6 +57,36 @@ export function MuseCredentialImport({
   useEffect(() => {
     return subscribeMuseSpaceSlug(() => setSpaceSlug(getMuseSpaceSlug()));
   }, []);
+
+  // 「测试直连通道」: live bootstrap + Noise XX handshake + channel probe.
+  const runDirectTest = async () => {
+    if (directBusy) return;
+    setDirectBusy(true);
+    setDirectResult(null);
+    setDirectSteps([]);
+    try {
+      const res = await testMuseDirectChannel((steps) => setDirectSteps(steps));
+      setDirectResult(res);
+      setDirectSteps(res.steps);
+    } catch (e) {
+      setDirectResult({
+        ok: false,
+        testedAt: Date.now(),
+        steps: [],
+        summary: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setDirectBusy(false);
+    }
+  };
+
+  const directReady = muse.loggedIn;
+  const directStepTone = (status: MuseDirectStep["status"]): string =>
+    status === "ok"
+      ? "text-emerald-200"
+      : status === "warn"
+        ? "text-amber-200"
+        : "text-rose-200";
 
   const testSpace = async (value: string) => {
     setSpaceBusy(true);
@@ -114,11 +152,11 @@ export function MuseCredentialImport({
       );
       setRaw("");
     } else if (st?.loggedIn) {
-      // st.note already starts with 「已登录 Muse.ai，但…」 when applicable —
-      // display it as-is so 「已登录 Muse.ai」 never repeats.
-      const detail = (st.note ?? `已登录 Muse.ai，但当前账号无法访问空间「${activeSlug}」`).trim();
+      // st.note already starts with 「已登录 Muse.ai · …」 when applicable
+      // (v0.8.9: logged in without space access = direct mode is READY).
+      const detail = (st.note ?? `已登录 Muse.ai，已启用直连模式（无需空间）`).trim();
       show(
-        `验证成功（${kindLabel}）：${detail} 可在下方「更换空间地址」填入你自己的 Muse 空间链接。`,
+        `验证成功（${kindLabel}）：${detail} 也可以点「测试直连通道」看看每一步结果。`,
         "warn",
       );
       setRaw("");
@@ -132,7 +170,68 @@ export function MuseCredentialImport({
 
   return (
     <div className={className}>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
+      {/* ---- 直连模式（无需空间） ---- */}
+      <div className="rounded-2xl border border-cyan-300/15 bg-cyan-300/[0.05] p-3">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] leading-relaxed">
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${
+              directReady ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" : "bg-white/25"
+            }`}
+          />
+          <span className="font-semibold text-[#e8f4ff]">直连模式（无需空间）</span>
+          <span className={directReady ? "text-emerald-200" : "text-[var(--dim)]"}>
+            {directReady
+              ? muse.spaceAccess
+                ? "已登录 · 空间可用时优先走空间，空间不可用时自动走直连"
+                : "已就绪 · 用你账号自己的 Muse 个人 VM 对话与生成"
+              : "登录 Muse.ai 后可用（不需要你有任何 Muse 空间）"}
+          </span>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-label="测试 Muse 直连通道"
+            disabled={!directReady || directBusy}
+            onClick={() => void runDirectTest()}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-cyan-300/30 bg-cyan-300/15 px-3.5 text-xs font-semibold text-cyan-100 transition active:scale-[0.98] disabled:opacity-50"
+          >
+            {directBusy ? "正在测试直连通道…" : "测试直连通道"}
+          </button>
+          <span className="text-[10px] leading-relaxed text-[var(--dim)]">
+            实时执行 1. session → 2. hatch token → 3. notary → 4. Noise WS 握手，并打印每步 HTTP / WS 状态
+          </span>
+        </div>
+        {directSteps.length > 0 && (
+          <ul
+            role="status"
+            aria-label="直连通道测试结果"
+            className="mt-2 space-y-1 rounded-xl border border-white/10 bg-black/25 px-3 py-2 text-[11px] leading-relaxed"
+          >
+            {directSteps.map((s) => (
+              <li key={s.id} className={directStepTone(s.status)}>
+                <span className="font-semibold">{s.label}</span>
+                <span className="mx-1 opacity-60">·</span>
+                <span className="break-words">{s.detail}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {directResult && (
+          <p
+            role="status"
+            className={`mt-2 rounded-xl border px-3 py-2 text-[11px] leading-relaxed ${
+              directResult.ok ? TONE_CLASS.ok : TONE_CLASS.warn
+            }`}
+          >
+            {directResult.summary}
+          </p>
+        )}
+        <p className="mt-2 text-[10px] leading-relaxed text-[var(--dim)]">
+          直连模式说明：本机画布新建 / 编辑 / 保存照常可用；AI 对话与生成走你账号自己的 Muse VM（占用你自己账号的每周额度，不经过任何第三方后端）。
+          空间模式（可访问 Muse 空间时）能力更全；直连协议按公开开源实现编写，若 Muse 调整接口，上面的测试会逐步显示卡在哪一步。
+        </p>
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
         <span>
           当前空间：<code className="text-cyan-200">{spaceSlug}</code>
         </span>
