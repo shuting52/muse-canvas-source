@@ -34,6 +34,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import java.io.BufferedReader
 import java.io.File
@@ -45,7 +47,7 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     companion object {
         // In-app update manifest. The primary URL is BuildConfig.UPDATE_URL
@@ -79,6 +81,8 @@ class MainActivity : Activity() {
     @Volatile private var appIntegrityOk = false
 
     private lateinit var webView: WebView
+    // v0.12.0: native Jetpack Compose + Backdrop 2.0.1 Liquid Glass Home host.
+    private var nativeHome: NativeHomeController? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS.
     private var nativeWs: NativeWsBridge? = null
@@ -304,6 +308,29 @@ class MainActivity : Activity() {
 
             @android.webkit.JavascriptInterface
             fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+
+            // ---- v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home ----
+            @android.webkit.JavascriptInterface
+            fun hasNativeHome(): Boolean = true
+
+            /**
+             * WebView pushes the lightweight home snapshot JSON; Compose parses
+             * it on the UI thread and decides whether to cover the WebView.
+             */
+            @android.webkit.JavascriptInterface
+            fun pushHomeSnapshot(json: String) {
+                runOnUiThread { runCatching { nativeHome?.onSnapshot(json) } }
+            }
+
+            /** Save exported JSON backups into the device Downloads folder. */
+            @android.webkit.JavascriptInterface
+            fun saveTextFile(fileName: String, content: String, mimeType: String) {
+                runCatching {
+                    NativeHomeController.saveTextFile(this@MainActivity, fileName, content, mimeType)
+                }.onFailure { e ->
+                    runOnUiThread { toast("保存失败：${e.message ?: "未知错误"}") }
+                }
+            }
 
             // ---- Muse.ai login bridge ----
             @android.webkit.JavascriptInterface
@@ -743,6 +770,28 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         setContentView(root)
+        // v0.12.0: native Compose Liquid Glass Home overlay (initially GONE
+        // until the WebView snapshot reports home + license unlocked).
+        runCatching {
+            nativeHome = NativeHomeController(this, webView, root)
+        }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val nh = nativeHome
+                if (nh != null && nh.isVisible) {
+                    if (nh.onBackPressed()) return
+                    moveTaskToBack(true)
+                    return
+                }
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
         // v0.9.2 hotfix: only touch the system bars once the DecorView is
         // attached and laid out (root.post runs after setContentView), and
         // never let an OEM system-bar quirk crash launch.
@@ -871,6 +920,7 @@ class MainActivity : Activity() {
         super.onResume()
         // v0.11.0: whatever happened while backgrounded, JS timers stay live.
         runCatching { webView.resumeTimers() }
+        runCatching { nativeHome?.refreshNativeState() }
         val pending = pendingInstall
         if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstall = null
@@ -895,12 +945,68 @@ class MainActivity : Activity() {
         }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    // ---- v0.12.0 native Compose Home host helpers ----
+    fun nativeKeepAliveActive(): Boolean = runCatching { KeepAliveService.running || keepAliveActive }.getOrDefault(false)
+
+    fun nativeBatteryWhitelisted(): Boolean = isIgnoringBatteryOpt()
+
+    fun nativeSetKeepAlive(enabled: Boolean) {
+        runOnUiThread {
+            try {
+                keepAliveActive = enabled
+                if (enabled) {
+                    requestPostNotificationsOnce()
+                    KeepAliveService.start(
+                        this,
+                        "Muse 正在创作",
+                        "后台保活已开启，切到别的应用也会继续",
+                    )
+                    runCatching { webView.resumeTimers() }
+                } else {
+                    KeepAliveService.stop(this)
+                }
+            } catch (_: Throwable) {
+                // best effort; never crash from the native toggle
+            }
+            nativeHome?.refreshNativeState()
+        }
+    }
+
+    fun nativeRequestBatteryWhitelist() {
+        runOnUiThread {
+            try {
+                if (isIgnoringBatteryOpt()) {
+                    toast("已在后台白名单中")
+                    return@runOnUiThread
+                }
+                val opened = runCatching {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName"),
+                        ),
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!opened) {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }.onFailure {
+                        toast("请到系统设置 → 电池 → 应用耗电管理，把 Muse无限画布 设为允许后台运行")
+                    }
+                }
+            } catch (_: Throwable) {
+                toast("打不开系统电池白名单设置，请手动在系统设置里允许后台运行")
+            }
+        }
+    }
+
+    fun nativeCheckUpdate() {
+        runOnUiThread { checkUpdate(manual = true) }
     }
 
     override fun onDestroy() {
+        nativeHome = null
         try {
             nativeWs?.shutdown()
         } catch (_: Exception) {

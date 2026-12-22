@@ -30,6 +30,14 @@
 -keep class top.muse.canvas.GlassDialogs { *; }
 -keep class top.muse.canvas.MediaGalleryBridge { *; }
 -keep class top.muse.canvas.BuiltinMediaParser { *; }
+# v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home.
+-keep class top.muse.canvas.NativeHomeController { *; }
+-keep class top.muse.canvas.NativeHomeBridgeKt { *; }
+-keep class top.muse.canvas.NativeHomeSnapshot { *; }
+-keep class top.muse.canvas.NativeHomeActions { *; }
+-keep class com.kyant.backdrop.** { *; }
+-keep class com.kyant.shapes.** { *; }
+-dontwarn org.jetbrains.annotations.**
 
 # AndroidX Core FileProvider + WebKit used from MainActivity.
 -keep class androidx.core.content.FileProvider { *; }

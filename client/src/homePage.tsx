@@ -38,11 +38,12 @@
 // API Key 设置, 后端设置, 离线提示 + 登录 Muse.ai.
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { KeepAliveStatusCard, LicenseStatusCard } from "./LicenseGateModal";
+import { KeepAliveStatusCard, LicenseStatusCard, useLicenseSnapshot } from "./LicenseGateModal";
 import { actionFields } from "./standalone/fields";
 import { fileToBase64 } from "./standalone/client";
 import {
   getConfiguredBackendBase,
+  getMuseConnectionMode,
   isLocalStandaloneMode,
   localOfflineMessage,
   resolveActionEndpoint,
@@ -62,7 +63,7 @@ import { useDeviceTier } from "./adaptive";
 import { useMuseAuth } from "./useMuseAuth";
 import { MuseCredentialImport } from "./MuseCredentialImport";
 import { MuseAccountPoolCard, useAccountPool } from "./MuseAccountPoolCard";
-import { subscribePoolNotice } from "./standalone/museAccountPool";
+import { refreshAllAccountQuotas, subscribePoolNotice } from "./standalone/museAccountPool";
 import { MediaImg } from "./standalone/mediaView";
 import { BrandMark } from "./brand";
 import {
@@ -122,6 +123,14 @@ import {
   type WatermarkInsertPayload,
 } from "./WatermarkImportModal";
 import { storeBlobMedia } from "./standalone/mediaStore";
+import {
+  normalizeAssetPath,
+  pushNativeHomeSnapshot,
+  registerNativeHomeController,
+  type NativeHomeAction,
+  type NativeHomeData,
+  type NativeHomeTab,
+} from "./standalone/nativeHomeBridge";
 const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -879,7 +888,7 @@ export function HomePage({
   // 自动适配： same phone/tablet/desktop tiers as the canvas.
   const { tier } = useDeviceTier();
   const { muse, refreshing: museRefreshing, refresh: refreshMuse } = useMuseAuth();
-  const { summary: poolSummary } = useAccountPool();
+  const { pool: accountPool, summary: poolSummary } = useAccountPool();
   // v0.9.6: account-pool notices (e.g. quota failover toast) shown as banner.
   const [poolNotice, setPoolNotice] = useState("");
   useEffect(() => {
@@ -896,6 +905,9 @@ export function HomePage({
   const [directOpen, setDirectOpen] = useState(false);
   // v0.11.6: 首页「去水印」弹窗（内置免配置解析，无任何服务/API 设置）
   const [wmOpen, setWmOpen] = useState(false);
+  // v0.12.0: native Compose Home hid while a WebView settings section is shown
+  // full-screen (with a floating「返回液态玻璃首页」pill to come back).
+  const [nativeOverlay, setNativeOverlay] = useState<null | "accounts" | "direct" | "license">(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
@@ -964,7 +976,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.11.6");
+  const [versionName, setVersionName] = useState("0.12.0");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1105,7 +1117,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.11.6");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.12.0");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1361,6 +1373,17 @@ export function HomePage({
   const libraryFileRef = useRef<HTMLInputElement | null>(null);
 
   const downloadJson = useCallback((filename: string, payload: unknown) => {
+    // v0.12.0: Android APK — hand the JSON backup to the native MediaStore
+    // saver (blob: anchors do not download inside Android WebView).
+    try {
+      const text = JSON.stringify(payload, null, 2);
+      if (window.MuseAndroid?.saveTextFile) {
+        window.MuseAndroid.saveTextFile(filename, text, "application/json");
+        return;
+      }
+    } catch {
+      /* fall back to the browser download below */
+    }
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" }),
     );
@@ -3240,7 +3263,8 @@ export function HomePage({
 
       {/* v0.10.1: 直连模式折叠收纳（默认收起） */}
       <section
-        className="mt-4 rounded-[24px] border border-cyan-300/20 bg-gradient-to-br from-cyan-400/[0.10] via-white/[0.03] to-violet-400/[0.08] p-4"
+        id="home-direct"
+        className="scroll-mt-24 mt-4 rounded-[24px] border border-cyan-300/20 bg-gradient-to-br from-cyan-400/[0.10] via-white/[0.03] to-violet-400/[0.08] p-4"
         aria-label="Muse.ai 账号"
       >
         <button
@@ -3346,11 +3370,15 @@ export function HomePage({
       </section>
 
       {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
-      <MuseAccountPoolCard className="mt-4" />
+      <div id="home-account-pool" className="scroll-mt-24">
+        <MuseAccountPoolCard className="mt-4" />
+      </div>
 
       {/* v0.11.6: 设置页不再有任何去水印服务/API 配置卡片 —— 解析全部内置 */}
       {/* v0.11.0: card-key license status + Android background keep-alive whitelist */}
-      <LicenseStatusCard />
+      <div id="home-license" className="scroll-mt-24">
+        <LicenseStatusCard />
+      </div>
       <KeepAliveStatusCard />
 
       {/* Settings list */}
@@ -3455,6 +3483,251 @@ export function HomePage({
       </section>
     </>
   );
+
+
+  // ---------------- v0.12.0 native Compose + Backdrop 2.0.1 Home bridge ----------------
+  const { snap: licenseSnap } = useLicenseSnapshot();
+  const nativeLicenseUnlocked = Boolean(
+    licenseSnap?.licensed && !licenseSnap?.needsGate && licenseSnap?.license?.status === "valid",
+  );
+  const nativeLicensePlanLabel = licenseSnap?.license
+    ? `${licenseSnap.license.plan || "已授权"}${licenseSnap.license.permanent ? " · 永久有效" : ""}`
+    : "";
+  const nativeBlocked = Boolean(
+    wmOpen ||
+      xPrompt ||
+      detail ||
+      renameModalCanvas ||
+      deleting ||
+      backendOpen ||
+      apiKeysOpen ||
+      downloadsOpen ||
+      composerOpen ||
+      nativeOverlay,
+  );
+  const nativePrompts = useMemo(
+    () =>
+      CREATION_PROMPTS.map((pick) => ({
+        id: pick.id,
+        kind: pick.kind,
+        category: pick.category,
+        title: pick.title,
+        subtitle: pick.subtitle,
+        tags: pick.tags,
+        cover: normalizeAssetPath(pick.cover),
+        hasVideo: Boolean(pick.video),
+      })),
+    [],
+  );
+  const nativeAccounts = useMemo(() => {
+    const activeAcc = accountPool.accounts.find((a) => a.id === accountPool.activeId) ?? null;
+    const q = activeAcc?.quota;
+    let quotaLabel = "";
+    if (q) {
+      if (q.unlimited) quotaLabel = `${q.tier || "Muse"} · 无限额度`;
+      else if (typeof q.percentUsed === "number") quotaLabel = `${q.tier || "Free"} · 已用 ${Math.round(q.percentUsed)}%`;
+      else if (q.planValue) quotaLabel = String(q.planValue).slice(0, 40);
+      else if (q.error) quotaLabel = "暂未读取到额度";
+    }
+    if (!quotaLabel) quotaLabel = poolSummary.total === 0 ? "还没有账号" : "点击刷新额度";
+    return {
+      total: poolSummary.total,
+      available: poolSummary.available,
+      activeLabel: poolSummary.activeLabel || "",
+      quotaLabel,
+    };
+  }, [accountPool, poolSummary]);
+  const nativeDirect = useMemo(() => {
+    const mode = getMuseConnectionMode();
+    const label =
+      mode === "direct"
+        ? "直连模式"
+        : mode === "space"
+          ? "Muse 空间"
+          : mode === "custom"
+            ? "自定义后端"
+            : "本地离线";
+    const detail = muse.loggedIn
+      ? `已登录 Muse.ai${muse.profile?.name ? ` · ${muse.profile.name}` : ""}${mode === "direct" ? " · 直连就绪" : ""}`
+      : mode === "custom"
+        ? "已配置自定义后端"
+        : "未登录 Muse.ai";
+    return { mode, label, detail, ready: mode !== "local" };
+  }, [muse]);
+  const nativeTab: NativeHomeTab = tab === "me" ? "settings" : tab === "home" ? "home" : "canvas";
+  const nativeVersionCode = (() => {
+    try {
+      return Number(window.MuseAndroid?.getVersionCode?.() ?? 46) || 46;
+    } catch {
+      return 46;
+    }
+  })();
+  const nativeDataRef = useRef<NativeHomeData>({
+    tab: "home",
+    screen: "home",
+    licenseUnlocked: false,
+    webOverlay: true,
+    canvases: [],
+    prompts: [],
+    accounts: {},
+    direct: {},
+    keepAliveEnabled: false,
+    appVersion: versionName,
+    versionCode: nativeVersionCode,
+  });
+  nativeDataRef.current = {
+    tab: nativeTab,
+    screen: "home",
+    licenseUnlocked: nativeLicenseUnlocked,
+    licensePlanLabel: nativeLicensePlanLabel,
+    webOverlay: nativeBlocked,
+    canvases: sortedCanvases.map((c) => ({
+      id: c.id,
+      title: c.title,
+      nodeCount: c.nodeCount,
+      edgeCount: c.edgeCount ?? 0,
+      updatedAt: c.updatedAt,
+    })),
+    prompts: nativePrompts,
+    accounts: nativeAccounts,
+    direct: nativeDirect,
+    keepAliveEnabled: false,
+    appVersion: versionName,
+    versionCode: nativeVersionCode,
+  };
+
+  const nativeActionRef = useRef<(action: NativeHomeAction) => void>(() => {});
+  nativeActionRef.current = (action) => {
+    switch (action.type) {
+      case "openCanvas": {
+        const target = sortedCanvases.find((c) => c.id === action.id);
+        if (target) {
+          bumpView(`mine-${target.id}`);
+          onOpenCanvas(target);
+        }
+        break;
+      }
+      case "createCanvas":
+        void createBlank();
+        break;
+      case "renameCanvas": {
+        void (async () => {
+          try {
+            const res = await api.renameCanvas({ canvasId: action.id, title: action.title });
+            setCanvases((list) => {
+              const next = list
+                ? list
+                    .map((item) => (item.id === action.id ? res.canvas : item))
+                    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+                : list;
+              if (next) writeHomeCache(next);
+              return next;
+            });
+            setRenameModalCanvas(null);
+          } catch (e) {
+            const msg = e instanceof Error ? `改名失败：${e.message}` : "改名失败，再试一次。";
+            setActionError(msg);
+            window.MuseAndroid?.showToast?.(msg);
+          }
+        })();
+        break;
+      }
+      case "deleteCanvas": {
+        void (async () => {
+          try {
+            await api.deleteCanvas({ canvasId: action.id });
+            setCanvases((list) => {
+              const next = list ? list.filter((item) => item.id !== action.id) : list;
+              if (next) writeHomeCache(next);
+              return next;
+            });
+          } catch (e) {
+            const msg = e instanceof Error ? `删除失败：${e.message}` : "删除失败，再试一次。";
+            setActionError(msg);
+            window.MuseAndroid?.showToast?.(msg);
+          }
+        })();
+        break;
+      }
+      case "openWatermarkModal":
+        setWmOpen(true);
+        break;
+      case "openPrompt": {
+        const pick = CREATION_PROMPTS.find((p) => p.id === action.id);
+        if (pick) {
+          setXCopied(false);
+          setXNeedsUnmute(false);
+          setXPrompt(pick);
+        }
+        break;
+      }
+      case "openSettingsSection": {
+        setTab("me");
+        setMenuOpen(false);
+        if (action.section === "accounts") {
+          setDirectOpen(false);
+          setNativeOverlay("accounts");
+          window.setTimeout(() => {
+            document.getElementById("home-account-pool")?.scrollIntoView({ behavior: "smooth", block: "start" });
+            void refreshAllAccountQuotas().catch(() => undefined);
+          }, 120);
+        } else if (action.section === "direct") {
+          setDirectOpen(true);
+          setNativeOverlay("direct");
+          window.setTimeout(() => {
+            document.getElementById("home-direct")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 120);
+        } else if (action.section === "license") {
+          setNativeOverlay("license");
+          window.setTimeout(() => {
+            document.getElementById("home-license")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 120);
+        } else if (action.section === "backend") {
+          setBackendOpen(true);
+        }
+        break;
+      }
+      case "openBackupExport":
+        setNativeOverlay(null);
+        void exportLibrary();
+        break;
+      case "openBackupImport":
+        setNativeOverlay(null);
+        libraryFileRef.current?.click();
+        break;
+      case "openAccountPool":
+        setTab("me");
+        setNativeOverlay("accounts");
+        window.setTimeout(() => {
+          document.getElementById("home-account-pool")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          void refreshAllAccountQuotas().catch(() => undefined);
+        }, 120);
+        break;
+      case "refreshQuotas":
+        void refreshAllAccountQuotas().catch(() => undefined);
+        refreshMuse();
+        setPoolNotice("正在刷新账号池额度…");
+        window.setTimeout(() => setPoolNotice((cur) => (cur === "正在刷新账号池额度…" ? "" : cur)), 2500);
+        break;
+    }
+  };
+
+  useEffect(() => {
+    const unregister = registerNativeHomeController({
+      getData: () => nativeDataRef.current,
+      onAction: (action) => nativeActionRef.current(action),
+    });
+    const timer = window.setInterval(() => {
+      pushNativeHomeSnapshot();
+    }, 2000);
+    return () => {
+      unregister();
+      window.clearInterval(timer);
+    };
+  }, []);
+  useEffect(() => {
+    pushNativeHomeSnapshot();
+  });
 
   return (
     <div
@@ -3600,6 +3873,18 @@ export function HomePage({
           {tab === "me" && renderMeView()}
         </div>
       </div>
+
+      {/* v0.12.0: WebView settings section opened from native Settings — floating back pill */}
+      {nativeOverlay && (
+        <button
+          type="button"
+          aria-label="返回液态玻璃首页"
+          onClick={() => setNativeOverlay(null)}
+          className="fixed right-4 top-4 z-[60] flex min-h-10 items-center gap-1.5 rounded-full border-2 border-[#2D2A26] bg-[#FFE58F] px-4 text-[13px] font-bold text-[#2D2A26] shadow-[2px_2.5px_0_#2D2A26] active:scale-95"
+        >
+          ← 返回液态玻璃首页
+        </button>
+      )}
 
       {/* v0.11.5: 首页无水印下载弹窗（下载后可自动新建画布并放入节点） */}
       <WatermarkImportModal
@@ -4261,7 +4546,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.11.6</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.12.0</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

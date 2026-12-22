@@ -107,6 +107,13 @@ interface MuseNativeBridge {
    * never blocks JS). Result arrives at `window.__museParseCallback(reqId, resultJson)`.
    */
   parseShareUrlAsync?: (reqId: string, url: string) => void;
+  // ---- v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home ----
+  /** True inside v0.12.0+ Android APK with the native Compose Home host. */
+  hasNativeHome?: () => boolean;
+  /** Push the lightweight JSON snapshot to the native Compose layer. */
+  pushHomeSnapshot?: (json: string) => void;
+  /** Save a UTF-8 text backup (JSON) to the device Downloads folder. */
+  saveTextFile?: (fileName: string, content: string, mimeType: string) => void;
 }
 
 interface Window {
@@ -125,6 +132,8 @@ interface Window {
   __musePoolFreshLoginCancelled?: () => void;
   /** v0.9.9 async native HTTP bridge callback: (reqId, resultJson). */
   __museFetchCallback?: (reqId: string, resultJson: string) => void;
+  /** v0.12.0 native Compose Home action dispatcher: (actionJson). */
+  __museNativeHomeAction?: (actionJson: string) => void;
 }
 
 declare module "*.css";

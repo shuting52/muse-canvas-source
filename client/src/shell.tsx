@@ -21,6 +21,7 @@ type ComponentType,
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
 import { LicenseGateModal, useLicenseLifecycle } from "./LicenseGateModal";
+import { setNativeHomeScreenState } from "./standalone/nativeHomeBridge";
 import {
 consumeReopenTarget,
 hardReopenCanvas,
@@ -132,6 +133,14 @@ export function App() {
   });
   // v0.11.0: card-key license gate (launch + 6h silent re-verification).
   const license = useLicenseLifecycle();
+  // v0.12.0: tell the native Compose layer which screen is active — entering
+  // the canvas editor hides Compose so the WebView renders full-screen.
+  useEffect(() => {
+    setNativeHomeScreenState({
+      screen: screen.kind === "canvas" ? "canvas" : "home",
+      webOverlay: false,
+    });
+  }, [screen.kind]);
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const flushRef = useRef<(() => Promise<boolean>) | null>(null);
