@@ -33,13 +33,27 @@ interface MuseNativeBridge {
    */
   museFetch?: (url: string, optionsJson: string) => string | Promise<string>;
   /**
+   * v0.9.9 Android: non-blocking museFetch. Returns immediately; the JSON
+   * result is delivered on the UI thread via
+   * `window.__museFetchCallback(reqId, resultJson)`. Never performs network
+   * I/O on the JavaBridge thread.
+   */
+  museFetchAsync?: (reqId: string, url: string, optionsJson: string) => void;
+  /**
    * v0.9.8: request muse.ai with an EXPLICIT per-account Cookie header (for
    * reading standby accounts' quota/name WITHOUT touching the active WebView
    * CookieManager session).
    * optionsJson: { method, headers, body, timeoutMs, cookieHeader, token }
    * returns JSON: { ok, status, body, finalUrl?, location?, error? }
+   * On Android v0.9.8 this was synchronous and froze the WebView; it is now
+   * only a fast error stub — use fetchWithCookieAsync instead.
    */
   fetchWithCookie?: (url: string, optionsJson: string) => string | Promise<string>;
+  /**
+   * v0.9.9: non-blocking per-account request. Returns immediately; the JSON
+   * result is delivered via `window.__museFetchCallback(reqId, resultJson)`.
+   */
+  fetchWithCookieAsync?: (reqId: string, url: string, optionsJson: string) => void;
   /** Electron only: subscribe to auth-changed pushes from the main process. */
   onAuthChanged?: (cb: () => void) => void;
   /**
@@ -76,6 +90,8 @@ interface Window {
   __museAccountLoginDone?: (resultJson?: string) => void;
   /** v0.9.6 pool login sheet closed without logging in (native restored previous cookies). */
   __musePoolFreshLoginCancelled?: () => void;
+  /** v0.9.9 async native HTTP bridge callback: (reqId, resultJson). */
+  __museFetchCallback?: (reqId: string, resultJson: string) => void;
 }
 
 declare module "*.css";

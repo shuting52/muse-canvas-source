@@ -21,7 +21,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.InterruptedIOException
 import java.net.URL
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object MuseAccountPool {
@@ -30,22 +33,48 @@ object MuseAccountPool {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    private val httpClientLazy = lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
-    private val httpClient: OkHttpClient by httpClientLazy
     private const val PREF_LOGGED_IN = "muse_logged_in"
     private const val PREF_SPACE_ACCESS = "muse_space_access"
     private const val PREF_PROFILE = "muse_profile_json"
     private const val PREF_CHECKED_AT = "muse_checked_at"
     private const val PREF_BACKUP = "muse_pool_login_backup"
+
+    // v0.9.9: bounded background executor (4 daemon threads) for ALL native
+    // HTTP work triggered from JS. @JavascriptInterface methods must only
+    // enqueue and return immediately — v0.9.8 froze the whole WebView because
+    // OkHttp ran synchronously on the JavaBridge thread.
+    private val fetchExecutor: ExecutorService by lazy {
+        Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "muse-http").apply { isDaemon = true }
+        }
+    }
+
+    /** Submit a background network task (used by MainActivity's async bridges). */
+    fun submitNetworkTask(task: Runnable): Boolean {
+        return try {
+            fetchExecutor.execute(task)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    // v0.9.9 strict per-request timeouts: connect 8s, read 10s, call 12s.
+    private const val FETCH_CONNECT_TIMEOUT_MS = 8_000L
+    private const val FETCH_READ_TIMEOUT_MS = 10_000L
+    private const val FETCH_CALL_TIMEOUT_MS = 12_000L
+    private val asyncHttpClientLazy = lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .callTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+    private val asyncHttpClient: OkHttpClient by asyncHttpClientLazy
 
     /** Current muse.ai session snapshot (strict: loggedIn only after verification). */
     fun snapshot(context: Context): JSONObject {
@@ -235,18 +264,54 @@ object MuseAccountPool {
             .apply()
     }
 
-    // ---- v0.9.8 per-account HTTP request (no CookieManager mutation) ----
+    // ---- v0.9.8/v0.9.9 per-account HTTP request (no CookieManager mutation) ----
 
     /**
-     * Perform one HTTPS request to muse.ai with an EXPLICIT Cookie / Bearer
-     * header from the caller — used to read a standby account's quota + real
-     * name WITHOUT touching the WebView CookieManager (active session stays
-     * intact). Cookies are never logged.
+     * v0.9.9: non-blocking per-account request.
+     *
+     * Runs on [fetchExecutor] (never on the JavaBridge thread) and delivers the
+     * JSON result string ({ ok, status, body, finalUrl, location, error? }) to
+     * [callback] from that worker thread. The caller (MainActivity) posts the
+     * reply back onto the WebView UI thread via
+     * `webView.post { webView.evaluateJavascript("window.__museFetchCallback(...)") }`.
+     */
+    fun fetchWithCookieAsync(reqId: String, url: String, optionsJson: String, callback: (String) -> Unit) {
+        val submitted = submitNetworkTask {
+            val resultJson = try {
+                fetchWithCookieBlocking(url, optionsJson).toString()
+            } catch (t: Throwable) {
+                JSONObject()
+                    .put("ok", false).put("status", 0).put("body", "")
+                    .put("error", t.message ?: t.javaClass.simpleName)
+                    .toString()
+            }
+            try {
+                callback(resultJson)
+            } catch (_: Throwable) {
+                // WebView / page already gone: drop the reply silently.
+            }
+        }
+        if (!submitted) {
+            val busy = JSONObject()
+                .put("ok", false).put("status", 0).put("body", "")
+                .put("error", "请求队列繁忙，请稍后再试").toString()
+            runCatching { callback(busy) }
+        }
+    }
+
+    /**
+     * Blocking implementation of the per-account request. ONLY called from
+     * [fetchExecutor] workers — never directly from @JavascriptInterface.
+     * Per-account request with an EXPLICIT Cookie / Bearer header from the
+     * caller: reads a standby account's quota + real name WITHOUT touching the
+     * WebView CookieManager (active session stays intact). Cookies are never
+     * logged. Strict timeouts: connect 8s, read 10s, whole call 12s (redirects
+     * share the same 12s deadline).
      *
      * Input optionsJson: { method, headers, body, timeoutMs, cookieHeader, token }
      * Returns JSON: { ok, status, body, finalUrl, location, error? }
      */
-    fun fetchWithCookie(url: String, optionsJson: String): JSONObject {
+    private fun fetchWithCookieBlocking(url: String, optionsJson: String): JSONObject {
         return try {
             val uri = Uri.parse(url)
             val host = (uri.host ?: "").lowercase()
@@ -257,7 +322,8 @@ object MuseAccountPool {
             }
             val parsed = if (optionsJson.isBlank()) JSONObject() else JSONObject(optionsJson)
             val method = parsed.optString("method", "GET").uppercase()
-            val timeoutMs = parsed.optInt("timeoutMs", 20000).coerceIn(3000, 60000)
+            val requestedReadMs = parsed.optInt("timeoutMs", FETCH_CALL_TIMEOUT_MS.toInt()).toLong()
+                .coerceIn(1000L, FETCH_CALL_TIMEOUT_MS)
             val cookieHeader = parsed.optString("cookieHeader", "").trim()
             val token = parsed.optString("token", "").trim()
             val headersObj = parsed.optJSONObject("headers")
@@ -292,7 +358,15 @@ object MuseAccountPool {
             var currentUrl = url
             var redirects = 0
             var result: JSONObject? = null
+            val deadline = System.currentTimeMillis() + FETCH_CALL_TIMEOUT_MS
             while (result == null) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 250L) {
+                    result = JSONObject()
+                        .put("ok", false).put("status", 0).put("body", "")
+                        .put("error", "请求超时（12 秒）")
+                    break
+                }
                 val builder = Request.Builder().url(currentUrl)
                 for ((k, v) in extraHeaders) builder.header(k, v)
                 val requestBody = if (method == "GET" || method == "HEAD") {
@@ -303,8 +377,10 @@ object MuseAccountPool {
                     (bodyText ?: "").toByteArray(Charsets.UTF_8).toRequestBody(media)
                 }
                 builder.method(method, requestBody)
-                val client = httpClient.newBuilder()
-                    .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                val client = asyncHttpClient.newBuilder()
+                    .connectTimeout(minOf(FETCH_CONNECT_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
+                    .readTimeout(minOf(requestedReadMs, FETCH_READ_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
+                    .callTimeout(remaining, TimeUnit.MILLISECONDS)
                     .build()
                 var followTarget: String? = null
                 client.newCall(builder.build()).execute().use { resp ->
@@ -347,6 +423,10 @@ object MuseAccountPool {
                 }
             }
             return result ?: JSONObject().put("ok", false).put("status", 0).put("body", "")
+        } catch (e: InterruptedIOException) {
+            JSONObject()
+                .put("ok", false).put("status", 0).put("body", "")
+                .put("error", "请求超时（12 秒）")
         } catch (e: Exception) {
             JSONObject()
                 .put("ok", false).put("status", 0).put("body", "")

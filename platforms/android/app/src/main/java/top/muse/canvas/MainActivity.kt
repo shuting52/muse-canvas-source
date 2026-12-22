@@ -445,85 +445,75 @@ class MainActivity : Activity() {
             }
 
             /**
-             * Cookie-authenticated HTTP request to muse.ai made on Kotlin's
-             * WebView bridge thread (HttpURLConnection + CookieManager).
-             * optionsJson: { method, headers, body, timeoutMs }
-             * returns JSON: { ok, status, body, error? }
+             * v0.9.9: synchronous museFetch is DISABLED — it performed blocking
+             * HttpURLConnection I/O on the JavaBridge thread, which freezes the
+             * whole WebView until the request finishes. Use museFetchAsync;
+             * this stub only keeps the bridge method present for feature
+             * detection (`hasNativeMuseBridge`).
              */
             @android.webkit.JavascriptInterface
             fun museFetch(url: String, optionsJson: String): String {
-                return try {
-                    val uri = Uri.parse(url)
-                    val host = (uri.host ?: "").lowercase()
-                    if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) {
-                        return JSONObject()
-                            .put("ok", false).put("status", 0).put("body", "")
-                            .put("error", "museFetch 只允许请求 https://muse.ai").toString()
-                    }
-                    val parsed = if (optionsJson.isBlank()) JSONObject() else JSONObject(optionsJson)
-                    val method = parsed.optString("method", "GET").uppercase()
-                    val timeout = parsed.optInt("timeoutMs", 60000).coerceIn(5000, 180000)
-                    val conn = URL(url).openConnection() as HttpURLConnection
-                    conn.requestMethod = method
-                    conn.connectTimeout = minOf(timeout, 20000)
-                    conn.readTimeout = timeout
-                    conn.instanceFollowRedirects = true
-                    conn.doInput = true
-                    val headers = parsed.optJSONObject("headers")
-                    headers?.let { h ->
-                        h.keys().forEach { key -> conn.setRequestProperty(key, h.optString(key)) }
-                    }
-                    if (headers == null || !headers.has("User-Agent")) {
-                        conn.setRequestProperty("User-Agent", cachedUserAgent)
-                    }
-                    if (headers == null || !headers.has("Origin")) conn.setRequestProperty("Origin", "https://muse.ai")
-                    if (headers == null || !headers.has("Referer")) conn.setRequestProperty("Referer", "https://muse.ai/")
-                    CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
-                        conn.setRequestProperty("Cookie", it)
-                    }
-                    // A pasted Bearer token (「粘贴凭证」) is attached in addition
-                    // to the CookieManager cookies unless the caller already
-                    // supplied an Authorization header.
-                    val bearerToken = try {
-                        getSharedPreferences(PREFS, MODE_PRIVATE)
-                            .getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")
-                            ?.trim().orEmpty()
-                    } catch (_: Exception) { "" }
-                    if (bearerToken.isNotEmpty() && (headers == null || !headers.has("Authorization"))) {
-                        conn.setRequestProperty("Authorization", "Bearer $bearerToken")
-                    }
-                    val bodyValue = if (parsed.isNull("body")) null else parsed.optString("body", "")
-                    if (method != "GET" && method != "HEAD" && bodyValue != null) {
-                        val bytes = bodyValue.toByteArray(Charsets.UTF_8)
-                        conn.doOutput = true
-                        conn.setFixedLengthStreamingMode(bytes.size)
-                        conn.outputStream.use { it.write(bytes) }
-                    }
-                    val code = conn.responseCode
-                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                    val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
-                    conn.disconnect()
-                    JSONObject()
-                        .put("ok", code in 200..299)
-                        .put("status", code)
-                        .put("body", text)
-                        .toString()
-                } catch (e: Exception) {
-                    JSONObject()
-                        .put("ok", false).put("status", 0).put("body", "")
-                        .put("error", e.message ?: e.javaClass.simpleName).toString()
-                }
+                return JSONObject()
+                    .put("ok", false).put("status", 0).put("body", "")
+                    .put("error", "同步网络请求已禁用，请使用 museFetchAsync")
+                    .toString()
             }
+
             /**
-             * v0.9.8: per-account request with an EXPLICIT Cookie header, so
-             * the account pool can read every standby account's live Muse
-             * quota + real name without changing the active CookieManager
-             * session. Only https://muse.ai / *.muse.ai are allowed; cookies
-             * are never logged.
+             * v0.9.9: non-blocking museFetch. Enqueues the request on the
+             * bounded background executor and returns immediately; the JSON
+             * result is delivered on the UI thread via
+             * `window.__museFetchCallback(reqId, resultJson)`.
              */
             @android.webkit.JavascriptInterface
-            fun fetchWithCookie(url: String, optionsJson: String): String =
-                MuseAccountPool.fetchWithCookie(url, optionsJson).toString()
+            fun museFetchAsync(reqId: String, url: String, optionsJson: String) {
+                val submitted = MuseAccountPool.submitNetworkTask {
+                    val resultJson = try {
+                        museFetchBlocking(url, optionsJson)
+                    } catch (t: Throwable) {
+                        JSONObject()
+                            .put("ok", false).put("status", 0).put("body", "")
+                            .put("error", t.message ?: t.javaClass.simpleName).toString()
+                    }
+                    deliverFetchCallback(reqId, resultJson)
+                }
+                if (!submitted) {
+                    deliverFetchCallback(
+                        reqId,
+                        JSONObject().put("ok", false).put("status", 0).put("body", "")
+                            .put("error", "请求队列繁忙，请稍后再试").toString(),
+                    )
+                }
+            }
+
+            /**
+             * v0.9.8's synchronous fetchWithCookie was the v0.9.8 launch-freeze
+             * cause (blocking OkHttp on the JavaBridge thread). v0.9.9 keeps it
+             * only as a fast, non-blocking error stub; real work goes through
+             * fetchWithCookieAsync below.
+             */
+            @android.webkit.JavascriptInterface
+            fun fetchWithCookie(url: String, optionsJson: String): String {
+                return JSONObject()
+                    .put("ok", false).put("status", 0).put("body", "")
+                    .put("error", "同步请求已禁用，请使用 fetchWithCookieAsync")
+                    .toString()
+            }
+
+            /**
+             * v0.9.9: non-blocking per-account request with an EXPLICIT Cookie
+             * header, so the account pool can read every standby account's
+             * live Muse quota + real name without changing the active
+             * CookieManager session. Enqueues on the background executor and
+             * returns immediately; the JSON result is delivered via
+             * `window.__museFetchCallback(reqId, resultJson)`.
+             */
+            @android.webkit.JavascriptInterface
+            fun fetchWithCookieAsync(reqId: String, url: String, optionsJson: String) {
+                MuseAccountPool.fetchWithCookieAsync(reqId, url, optionsJson) { resultJson ->
+                    deliverFetchCallback(reqId, resultJson)
+                }
+            }
         }, "MuseAndroid")
 
         root.addView(webView, FrameLayout.LayoutParams(
@@ -538,6 +528,96 @@ class MainActivity : Activity() {
         }
         webView.loadUrl(entryUrl())
         checkUpdate(manual = false)
+    }
+
+    /** Post an async JS-bridge result to the page on the UI thread (JSON-escaped). */
+    private fun deliverFetchCallback(reqId: String, resultJson: String) {
+        try {
+            webView.post {
+                try {
+                    if (isFinishing || isDestroyed) return@post
+                    val js = "window.__museFetchCallback && window.__museFetchCallback(" +
+                        JSONObject.quote(reqId) + ", " + JSONObject.quote(resultJson) + ")"
+                    webView.evaluateJavascript(js, null)
+                } catch (_: Throwable) {
+                    // WebView destroyed while the request was in flight.
+                }
+            }
+        } catch (_: Throwable) {
+            // Activity already gone: drop the reply silently.
+        }
+    }
+
+    /**
+     * Blocking HTTP request body for museFetchAsync. ONLY runs on the bounded
+     * background executor (MuseAccountPool.submitNetworkTask) — never on the
+     * JavaBridge thread. Cookie-authenticated request to muse.ai with
+     * HttpURLConnection + WebView CookieManager.
+     * optionsJson: { method, headers, body, timeoutMs }
+     * returns JSON: { ok, status, body, error? }
+     */
+    private fun museFetchBlocking(url: String, optionsJson: String): String {
+        return try {
+            val uri = Uri.parse(url)
+            val host = (uri.host ?: "").lowercase()
+            if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) {
+                return JSONObject()
+                    .put("ok", false).put("status", 0).put("body", "")
+                    .put("error", "museFetch 只允许请求 https://muse.ai").toString()
+            }
+            val parsed = if (optionsJson.isBlank()) JSONObject() else JSONObject(optionsJson)
+            val method = parsed.optString("method", "GET").uppercase()
+            val timeout = parsed.optInt("timeoutMs", 60000).coerceIn(5000, 180000)
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.requestMethod = method
+            conn.connectTimeout = minOf(timeout, 20000)
+            conn.readTimeout = timeout
+            conn.instanceFollowRedirects = true
+            conn.doInput = true
+            val headers = parsed.optJSONObject("headers")
+            headers?.let { h ->
+                h.keys().forEach { key -> conn.setRequestProperty(key, h.optString(key)) }
+            }
+            if (headers == null || !headers.has("User-Agent")) {
+                conn.setRequestProperty("User-Agent", cachedUserAgent)
+            }
+            if (headers == null || !headers.has("Origin")) conn.setRequestProperty("Origin", "https://muse.ai")
+            if (headers == null || !headers.has("Referer")) conn.setRequestProperty("Referer", "https://muse.ai/")
+            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
+                conn.setRequestProperty("Cookie", it)
+            }
+            // A pasted Bearer token (「粘贴凭证」) is attached in addition
+            // to the CookieManager cookies unless the caller already
+            // supplied an Authorization header.
+            val bearerToken = try {
+                getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")
+                    ?.trim().orEmpty()
+            } catch (_: Exception) { "" }
+            if (bearerToken.isNotEmpty() && (headers == null || !headers.has("Authorization"))) {
+                conn.setRequestProperty("Authorization", "Bearer $bearerToken")
+            }
+            val bodyValue = if (parsed.isNull("body")) null else parsed.optString("body", "")
+            if (method != "GET" && method != "HEAD" && bodyValue != null) {
+                val bytes = bodyValue.toByteArray(Charsets.UTF_8)
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(bytes.size)
+                conn.outputStream.use { it.write(bytes) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+            conn.disconnect()
+            JSONObject()
+                .put("ok", code in 200..299)
+                .put("status", code)
+                .put("body", text)
+                .toString()
+        } catch (e: Exception) {
+            JSONObject()
+                .put("ok", false).put("status", 0).put("body", "")
+                .put("error", e.message ?: e.javaClass.simpleName).toString()
+        }
     }
 
     override fun onResume() {

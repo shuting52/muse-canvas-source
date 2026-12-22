@@ -29,6 +29,8 @@
 // The result is cached in localStorage so `invokeAction` can route
 // synchronously on the next request.
 
+import { callNativeAsyncBridge } from "./nativeAsync";
+
 export const MUSE_ORIGIN = "https://muse.ai";
 /** Fallback space slug only — users can configure their own space. */
 export const DEFAULT_MUSE_SPACE_SLUG = "libtvshi-wu-xian-hua-bu";
@@ -448,17 +450,40 @@ async function bridgeFetch(
   url: string,
   init: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number },
 ): Promise<BaseFetchResult> {
+  const timeoutMs = init.timeoutMs ?? 60000;
   const optionsJson = JSON.stringify({
     method: init.method ?? "GET",
     headers: init.headers ?? {},
     body: init.body ?? null,
-    timeoutMs: init.timeoutMs ?? 60000,
+    timeoutMs,
   });
   try {
-    const raw =
-      bridge === "android"
-        ? await window.MuseAndroid?.museFetch?.(url, optionsJson)
-        : await window.MuseDesktop?.museFetch?.(url, optionsJson);
+    let raw: string | undefined;
+    // v0.9.9: Android exposes the fire-and-forget museFetchAsync so no HTTP
+    // request ever runs synchronously on the JavaBridge thread (which froze
+    // the whole WebView in v0.9.8 under a slow VPN connection).
+    const androidAsync = bridge === "android" ? window.MuseAndroid?.museFetchAsync : undefined;
+    if (bridge === "android" && typeof androidAsync === "function") {
+      const android = window.MuseAndroid;
+      const reply = await callNativeAsyncBridge(
+        (reqId) => androidAsync.call(android, reqId, url, optionsJson),
+        timeoutMs,
+      );
+      if (reply == null) {
+        return {
+          ok: false,
+          status: 0,
+          body: "",
+          error: `请求超时（${Math.round(timeoutMs / 1000)} 秒），请稍后再试`,
+        };
+      }
+      raw = reply;
+    } else {
+      raw =
+        bridge === "android"
+          ? await window.MuseAndroid?.museFetch?.(url, optionsJson)
+          : await window.MuseDesktop?.museFetch?.(url, optionsJson);
+    }
     if (!raw) return { ok: false, status: 0, body: "", error: "原生桥接不可用" };
     const parsed = JSON.parse(String(raw)) as Record<string, unknown>;
     const status = typeof parsed.status === "number" ? parsed.status : 0;

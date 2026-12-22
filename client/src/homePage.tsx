@@ -818,6 +818,10 @@ function TypewriterSlogan() {
     };
   }, []);
   const typed = SLOGAN.slice(0, count);
+  // v0.9.9: never render the blinking blue caret while no text has been typed
+  // yet (count === 0) — it showed up as a stray tiny blue vertical bar `|`
+  // under the top-left logo before the typewriter started.
+  const showCursor = count > 0;
   return (
     <p
       aria-label={SLOGAN}
@@ -833,7 +837,9 @@ function TypewriterSlogan() {
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
-          <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#0F7AF5] align-[-0.14em]" />
+          {showCursor && (
+            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#0F7AF5] align-[-0.14em]" />
+          )}
         </span>
       </span>
     </p>
@@ -929,7 +935,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.9.8");
+  const [versionName, setVersionName] = useState("0.9.9");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1072,7 +1078,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.9.8");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.9.9");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3981,7 +3987,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.9.8</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.9.9</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

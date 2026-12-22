@@ -16,6 +16,10 @@
 //     native fetch / Noise WS always use exactly one account at a time.
 
 import {
+  MUSE_AUTO_DISCOVERY_BUDGET_MS,
+  MUSE_AUTO_DISCOVERY_MAX_CHUNKS,
+  MUSE_MANUAL_DISCOVERY_BUDGET_MS,
+  MUSE_MANUAL_DISCOVERY_MAX_CHUNKS,
   hasMuseQuotaData,
   hasNativeMuseQuotaBridge,
   normalizeMuseQuotaSnapshot,
@@ -1102,13 +1106,52 @@ export async function addPoolAccountFromPaste(raw: string): Promise<{
 
 // ---------------------------------------------------------- v0.9.8 live quota
 
+// v0.9.9: automatic quota refreshes are scheduled after a short delay so the
+// Home Page paints and feels instantly responsive; all reads are non-blocking
+// (async native callback bridge) and background discovery is strictly capped.
+export const QUOTA_AUTO_REFRESH_DELAY_MS = 1200;
+
 const quotaRefreshInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
 const lastQuotaAttemptAt = new Map<string, number>();
 const lastQuotaSuccessAt = new Map<string, number>();
+const quotaAutoTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let staleRefreshInFlight: Promise<{ ok: number; failed: number }> | null = null;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, Math.max(0, ms));
+    try {
+      (timer as unknown as { unref?: () => void }).unref?.();
+    } catch {
+      /* browser timer numbers have no unref */
+    }
+  });
+}
+
+function scheduleAutoRefreshQuota(id: string, delayMs = QUOTA_AUTO_REFRESH_DELAY_MS): void {
+  if (!hasNativeMuseQuotaBridge()) return;
+  const existing = quotaAutoTimers.get(id);
+  if (existing) {
+    try {
+      clearTimeout(existing);
+    } catch {
+      /* ignore */
+    }
+  }
+  const timer = setTimeout(() => {
+    quotaAutoTimers.delete(id);
+    void refreshAccountQuota(id).catch(() => undefined);
+  }, Math.max(0, delayMs));
+  try {
+    (timer as unknown as { unref?: () => void }).unref?.();
+  } catch {
+    /* ignore */
+  }
+  quotaAutoTimers.set(id, timer);
+}
 
 function autoRefreshQuota(id: string): void {
-  if (!hasNativeMuseQuotaBridge()) return;
-  void refreshAccountQuota(id).catch(() => undefined);
+  scheduleAutoRefreshQuota(id);
 }
 
 function autoRefreshQuotaIfStale(id: string, maxAgeMs = 5 * 60 * 1000): void {
@@ -1120,17 +1163,18 @@ function autoRefreshQuotaIfStale(id: string, maxAgeMs = 5 * 60 * 1000): void {
   if (q && q.readAt && !q.error && hasMuseQuotaData(q) && Date.now() - q.readAt < maxAgeMs) return;
   const lastAttempt = lastQuotaAttemptAt.get(id) ?? 0;
   if (Date.now() - lastAttempt < 45_000) return;
-  void refreshAccountQuota(id).catch(() => undefined);
+  scheduleAutoRefreshQuota(id);
 }
 
 /**
  * Read one account's live Muse quota + real name/email using THAT account's
- * cookies (native `fetchWithCookie` bridge; never disturbs the active session).
- * Never invents a quota on failure — `quota.error` explains what happened.
+ * cookies (native async `fetchWithCookieAsync` bridge; never disturbs the
+ * active session, never blocks the JS/UI thread). Never invents a quota on
+ * failure — `quota.error` explains what happened.
  */
 export async function refreshAccountQuota(
   id: string,
-  opts?: { allowBrowserFetch?: boolean },
+  opts?: { allowBrowserFetch?: boolean; manual?: boolean },
 ): Promise<{ ok: boolean; error?: string }> {
   const running = quotaRefreshInFlight.get(id);
   if (running) return running;
@@ -1140,6 +1184,7 @@ export async function refreshAccountQuota(
     if (!acc) return { ok: false, error: "账号不存在" };
     lastQuotaAttemptAt.set(id, Date.now());
     const isActive = pool0.activeId === id;
+    const manual = opts?.manual === true;
     const useBrowser = opts?.allowBrowserFetch === true && isActive && !hasNativeMuseQuotaBridge();
     let res: {
       ok: boolean;
@@ -1150,7 +1195,16 @@ export async function refreshAccountQuota(
     try {
       res = await readMuseQuotaAndIdentity(
         { cookieHeader: acc.cookieHeader, token: acc.token },
-        { allowBrowserFetch: useBrowser, fetchIdentity: true },
+        {
+          allowBrowserFetch: useBrowser,
+          fetchIdentity: true,
+          maxDiscoveryChunks: manual
+            ? MUSE_MANUAL_DISCOVERY_MAX_CHUNKS
+            : MUSE_AUTO_DISCOVERY_MAX_CHUNKS,
+          discoveryBudgetMs: manual
+            ? MUSE_MANUAL_DISCOVERY_BUDGET_MS
+            : MUSE_AUTO_DISCOVERY_BUDGET_MS,
+        },
       );
     } catch (e) {
       res = {
@@ -1193,12 +1247,16 @@ export async function refreshAccountQuota(
   }
 }
 
-/** Refresh every account's quota sequentially (manual 「全部刷新」). */
-export async function refreshAllAccountQuotas(ids?: string[]): Promise<{
+/** Refresh every account's quota sequentially (manual 「全部刷新」, with progress UI). */
+export async function refreshAllAccountQuotas(
+  ids?: string[],
+  opts?: { manual?: boolean },
+): Promise<{
   ok: number;
   failed: number;
   errors: string[];
 }> {
+  const manual = opts?.manual !== false;
   const pool = ensureAccountPoolMigrated();
   const targets = ids
     ? pool.accounts.filter((a) => ids.includes(a.id))
@@ -1207,12 +1265,14 @@ export async function refreshAllAccountQuotas(ids?: string[]): Promise<{
   let failed = 0;
   const errors: string[] = [];
   for (const acc of targets) {
-    const r = await refreshAccountQuota(acc.id, { allowBrowserFetch: true });
+    const r = await refreshAccountQuota(acc.id, { allowBrowserFetch: true, manual });
     if (r.ok) ok += 1;
     else {
       failed += 1;
       if (r.error) errors.push(`${acc.label}：${r.error}`);
     }
+    // Yield to the UI thread between accounts so taps/scroll stay responsive.
+    await delay(30);
   }
   return { ok, failed, errors };
 }
@@ -1220,27 +1280,45 @@ export async function refreshAllAccountQuotas(ids?: string[]): Promise<{
 /**
  * Auto-refresh stale or missing quota snapshots. On environments without a
  * native quota bridge (plain web) this is a no-op unless `opts.force`.
+ *
+ * v0.9.9: non-blocking — waits `delayMs` (default 1.2s) after mount before the
+ * first read, uses relaxed background discovery limits (max 8 chunks / 12s)
+ * and yields between accounts so the Home Page stays instantly responsive.
  */
 export async function refreshStaleAccountQuotas(
   maxAgeMs = 5 * 60 * 1000,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; delayMs?: number },
 ): Promise<{ ok: number; failed: number }> {
   if (!hasNativeMuseQuotaBridge() && !opts?.force) return { ok: 0, failed: 0 };
-  const pool = ensureAccountPoolMigrated();
-  const now = Date.now();
-  let ok = 0;
-  let failed = 0;
-  for (const acc of pool.accounts) {
-    const q = acc.quota;
-    const fresh = q && q.readAt && !q.error && hasMuseQuotaData(q) && now - q.readAt <= maxAgeMs;
-    if (fresh) continue;
-    const lastAttempt = lastQuotaAttemptAt.get(acc.id) ?? 0;
-    if (!opts?.force && now - lastAttempt < 45_000) continue;
-    const r = await refreshAccountQuota(acc.id, { allowBrowserFetch: Boolean(opts?.force) });
-    if (r.ok) ok += 1;
-    else failed += 1;
+  if (!opts?.force) await delay(opts?.delayMs ?? QUOTA_AUTO_REFRESH_DELAY_MS);
+  if (staleRefreshInFlight) return staleRefreshInFlight;
+  const task = (async (): Promise<{ ok: number; failed: number }> => {
+    const pool = ensureAccountPoolMigrated();
+    const now = Date.now();
+    let ok = 0;
+    let failed = 0;
+    for (const acc of pool.accounts) {
+      const q = acc.quota;
+      const fresh = q && q.readAt && !q.error && hasMuseQuotaData(q) && now - q.readAt <= maxAgeMs;
+      if (fresh) continue;
+      const lastAttempt = lastQuotaAttemptAt.get(acc.id) ?? 0;
+      if (!opts?.force && now - lastAttempt < 45_000) continue;
+      const r = await refreshAccountQuota(acc.id, {
+        allowBrowserFetch: Boolean(opts?.force),
+        manual: Boolean(opts?.force),
+      });
+      if (r.ok) ok += 1;
+      else failed += 1;
+      await delay(30);
+    }
+    return { ok, failed };
+  })();
+  staleRefreshInFlight = task;
+  try {
+    return await task;
+  } finally {
+    staleRefreshInFlight = null;
   }
-  return { ok, failed };
 }
 
 /** Last successful quota read timestamp for an account (0 when never). */

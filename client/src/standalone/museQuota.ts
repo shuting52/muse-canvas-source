@@ -1,4 +1,13 @@
-// v0.9.8 — Muse.ai live quota + account identity reader (on-device only).
+// v0.9.9 — Muse.ai live quota + account identity reader (on-device only).
+//
+// v0.9.9 hotfix: Android quota reads now go through the NON-BLOCKING
+// `fetchWithCookieAsync(reqId, url, optionsJson)` bridge + the
+// `window.__museFetchCallback(reqId, resultJson)` callback, wrapped in a
+// Promise with a 15s JS-side timeout. No network call ever runs synchronously
+// on the JavaBridge thread, so the Home Page / account card can never freeze.
+// Automatic background discovery is strictly capped (max 8 JS chunks, 12s
+// budget); a manual 「刷新额度 / 全部刷新」 click may scan up to 24 chunks
+// while showing its progress indicator.
 //
 // Muse.ai has no public REST `/api/usage` endpoint. Its settings dialog calls
 // the Next.js Server Action `fetchSubscriptionAction` via a POST to
@@ -28,8 +37,20 @@
 //     `muse-canvas-muse-sub-action-id` ONLY after a successful subscription
 //     response.
 
+import {
+  NATIVE_ASYNC_BRIDGE_TIMEOUT_MS,
+  callNativeAsyncBridge,
+} from "./nativeAsync";
+
 export const MUSE_QUOTA_ACTION_ID_CACHE_KEY = "muse-canvas-muse-sub-action-id";
 export const MUSE_ORIGIN = "https://muse.ai";
+
+/** Background (automatic) discovery limits — never scan dozens of chunks on startup. */
+export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 8;
+export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 12000;
+/** Manual 「刷新额度 / 全部刷新」 discovery limits (still bounded, with progress UI). */
+export const MUSE_MANUAL_DISCOVERY_MAX_CHUNKS = 24;
+export const MUSE_MANUAL_DISCOVERY_BUDGET_MS = 30000;
 
 /** Well-known `fetchSubscriptionAction` id (fallback before live discovery). */
 export const DEFAULT_MUSE_SUB_ACTION_ID = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
@@ -118,11 +139,16 @@ export type MuseQuotaReadOptions = {
   explicitActionId?: string | null;
   /** Missing identity to look up via /api/me (default true). */
   fetchIdentity?: boolean;
-  /** Max JS chunks to scan during action-id discovery (default 64). */
+  /** Max JS chunks to scan during action-id discovery (default 8, capped). */
   maxDiscoveryChunks?: number;
+  /** Overall time budget for the discovery phase in ms (default 12000). */
+  discoveryBudgetMs?: number;
 };
 
 type CookieFetchBridge = {
+  /** v0.9.9 Android: fire-and-forget, replies via window.__museFetchCallback. */
+  fetchWithCookieAsync?: (reqId: string, url: string, optionsJson: string) => void;
+  /** Electron (Promise) / legacy Android (sync — no longer called by the client). */
   fetchWithCookie?: (url: string, optionsJson: string) => string | Promise<string> | Record<string, unknown>;
 };
 
@@ -672,13 +698,14 @@ function normalizeHttpResponse(raw: unknown): MuseHttpResponse {
   };
 }
 
-/** Native bridge transport: explicit `Cookie` header per request (never touches CookieManager). */
+/**
+ * Native bridge transport: explicit `Cookie` header per request (never touches
+ * CookieManager). v0.9.9: prefers the async callback bridge so the Android
+ * JavaBridge thread never blocks on network I/O; every call is wrapped in a
+ * Promise with a JS-side timeout (max 15s).
+ */
 export function createNativeCookieTransport(bridge: CookieFetchBridge): MuseHttpTransport {
-  const fn = bridge.fetchWithCookie;
   return async (url, req, auth) => {
-    if (typeof fn !== "function") {
-      return { ok: false, status: 0, body: "", error: "原生额度读取接口不可用" };
-    }
     const optionsJson = JSON.stringify({
       method: req.method,
       headers: req.headers ?? {},
@@ -687,8 +714,44 @@ export function createNativeCookieTransport(bridge: CookieFetchBridge): MuseHttp
       cookieHeader: auth?.cookieHeader ?? "",
       token: auth?.token ?? "",
     });
+    const requested = req.timeoutMs && req.timeoutMs > 0 ? req.timeoutMs : NATIVE_ASYNC_BRIDGE_TIMEOUT_MS;
+    const jsTimeoutMs = Math.min(requested, NATIVE_ASYNC_BRIDGE_TIMEOUT_MS);
+    const asyncFn = bridge.fetchWithCookieAsync;
+    if (typeof asyncFn === "function") {
+      const raw = await callNativeAsyncBridge(
+        (reqId) => asyncFn.call(bridge, reqId, url, optionsJson),
+        jsTimeoutMs,
+      );
+      if (raw == null) {
+        return {
+          ok: false,
+          status: 0,
+          body: "",
+          error: `读取额度超时（${Math.round(jsTimeoutMs / 1000)} 秒），稍后再试`,
+        };
+      }
+      return normalizeHttpResponse(raw);
+    }
+    const fn = bridge.fetchWithCookie;
+    if (typeof fn !== "function") {
+      return { ok: false, status: 0, body: "", error: "原生额度读取接口不可用" };
+    }
+    // Electron (ipcRenderer.invoke → Promise) / test fallback. Never a sync
+    // Android call: Android always exposes fetchWithCookieAsync.
     try {
-      const raw = await fn.call(bridge, url, optionsJson);
+      const pending = Promise.resolve(fn.call(bridge, url, optionsJson));
+      const raw = await Promise.race([
+        pending,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), jsTimeoutMs)),
+      ]);
+      if (raw == null) {
+        return {
+          ok: false,
+          status: 0,
+          body: "",
+          error: `读取额度超时（${Math.round(jsTimeoutMs / 1000)} 秒），稍后再试`,
+        };
+      }
       return normalizeHttpResponse(raw);
     } catch (e) {
       return { ok: false, status: 0, body: "", error: e instanceof Error ? e.message : String(e) };
@@ -719,7 +782,13 @@ export function getNativeMuseQuotaBridge(): CookieFetchBridge | null {
   try {
     if (typeof window === "undefined") return null;
     const w = window as unknown as { MuseAndroid?: CookieFetchBridge; MuseDesktop?: CookieFetchBridge };
-    if (w.MuseAndroid && typeof w.MuseAndroid.fetchWithCookie === "function") return w.MuseAndroid;
+    if (
+      w.MuseAndroid &&
+      (typeof w.MuseAndroid.fetchWithCookieAsync === "function" ||
+        typeof w.MuseAndroid.fetchWithCookie === "function")
+    ) {
+      return w.MuseAndroid;
+    }
     if (w.MuseDesktop && typeof w.MuseDesktop.fetchWithCookie === "function") return w.MuseDesktop;
   } catch {
     /* ignore */
@@ -830,6 +899,7 @@ async function discoverMuseSubActionId(
   transport: MuseHttpTransport,
   auth: MuseHttpAuth,
   maxChunks: number,
+  budgetMs = MUSE_AUTO_DISCOVERY_BUDGET_MS,
 ): Promise<{ actionId?: string; identity?: MuseIdentity; loggedOut?: boolean; error?: string }> {
   const htmlRes = await transport(
     `${MUSE_ORIGIN}/`,
@@ -864,16 +934,19 @@ async function discoverMuseSubActionId(
     return { loggedOut: true, identity: htmlInfo.identity, error: "登录已失效，请重新登录" };
   }
   const identity = Object.keys(htmlInfo.identity).length ? htmlInfo.identity : undefined;
-  const paths = extractNextScriptPaths(htmlRes.body, Math.max(1, maxChunks));
+  const capChunks = Math.max(1, Math.min(maxChunks, 32));
+  const paths = extractNextScriptPaths(htmlRes.body, capChunks);
   const startedAt = Date.now();
+  const deadline = startedAt + Math.max(1000, budgetMs);
   for (const path of paths) {
-    if (Date.now() - startedAt > 45000) break;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
     const res = await transport(
       `${MUSE_ORIGIN}${path}`,
       {
         method: "GET",
         headers: { Accept: "*/*", "User-Agent": MUSE_BROWSER_UA },
-        timeoutMs: 10000,
+        timeoutMs: Math.min(10000, Math.max(1000, remaining)),
       },
       {}, // static chunks: no cookies needed
     );
@@ -927,8 +1000,15 @@ export async function readMuseQuotaAndIdentity(
   }
 
   // 2) If that failed (missing / stale action id or changed response), discover.
+  // v0.9.9: automatic/background reads scan at most 8 chunks within a 12s
+  // budget; manual refresh passes higher (still bounded) limits.
   if (!quota && !sessionExpired && !lastError) {
-    const discovery = await discoverMuseSubActionId(transport, auth, opts?.maxDiscoveryChunks ?? 64);
+    const discovery = await discoverMuseSubActionId(
+      transport,
+      auth,
+      opts?.maxDiscoveryChunks ?? MUSE_AUTO_DISCOVERY_MAX_CHUNKS,
+      opts?.discoveryBudgetMs ?? MUSE_AUTO_DISCOVERY_BUDGET_MS,
+    );
     identity = mergeIdentity(identity, discovery.identity);
     if (discovery.loggedOut) {
       sessionExpired = true;

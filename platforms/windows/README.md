@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.8（原项目独立版）
+# Muse无限画布 Windows 版 v0.9.9（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.9.9（2026-12-22）**：同步安卓 v0.9.9 紧急修复：额度查询/登录探测改为全异步非阻塞（`fetchWithCookieAsync` 风格回调桥 + 超时兜底，后台自动发现限 8 个 chunk / 12 秒，手动刷新限 24 个 chunk / 30 秒并显示进度；自动刷新延迟 1.2 秒），修复首页 Logo 下方杂散蓝色小竖条（打字机光标未打字时不显示）；版本号 0.9.9。
 
 - **v0.9.8（2026-12-22）**：同步安卓 v0.9.8：Muse 账号池实时额度显示（fetchSubscriptionAction，每号独立 Cookie 读取、进度条/重置时间/加购包、诚实降级不伪造 0%）、自动读取账号真实名字/邮箱（保留手动昵称，默认备注自动更新）、内置 Muse Logo 与紧凑扁平账号卡片；Windows 主进程新增 fetchWithCookie 原生桥；版本号 0.9.8。
 

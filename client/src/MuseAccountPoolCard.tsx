@@ -221,10 +221,12 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
 
   // v0.9.8: silently refresh stale/missing quota snapshots for all accounts
   // once the card is shown (no-op on plain web without the native bridge).
+  // v0.9.9: delayed 1.2s after mount and run fully asynchronously so the card
+  // is instantly interactive.
   const accountIdsKey = pool.accounts.map((a) => a.id).join(",");
   useEffect(() => {
     if (!pool.accounts.length) return;
-    void refreshStaleAccountQuotas(5 * 60 * 1000).catch(() => undefined);
+    void refreshStaleAccountQuotas(5 * 60 * 1000, { delayMs: 1200 }).catch(() => undefined);
   }, [accountIdsKey, pool.activeId]);
 
   const show = (text: string, tone: "info" | "ok" | "err" = "info") => {
@@ -244,8 +246,9 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
   const doRefresh = async (acc: MusePoolAccount) => {
     if (refreshingIds.has(acc.id)) return;
     markRefreshing(acc.id, true);
+    show(`正在刷新「${acc.label}」额度…`, "info");
     try {
-      const res = await refreshAccountQuota(acc.id, { allowBrowserFetch: true });
+      const res = await refreshAccountQuota(acc.id, { allowBrowserFetch: true, manual: true });
       if (res.ok) show(`已刷新「${acc.label}」额度`, "ok");
       else show(`「${acc.label}」暂未读取到额度：${res.error ?? "未知原因"}`, "err");
     } finally {
@@ -258,7 +261,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
     setRefreshingAll(true);
     show("正在刷新全部账号额度…", "info");
     try {
-      const res = await refreshAllAccountQuotas();
+      const res = await refreshAllAccountQuotas(undefined, { manual: true });
       if (res.ok > 0 && res.failed === 0) {
         show(`已刷新 ${res.ok} 个账号的额度`, "ok");
       } else if (res.ok > 0) {

@@ -1,19 +1,11 @@
-v0.9.8 账号池实时额度显示 + 自动读账号名 + Muse Logo
+v0.9.9 紧急修复：启动卡死（异步查额度）+ 首页杂散蓝竖条
 
-- Muse 账号池内置实时额度显示（直连 Muse fetchSubscriptionAction 服务器动作）：
-  - 每个账号（含待命的备用号）都用自己的 Cookie 单独读取，不切换、不打扰当前使用中的账号；安卓用 OkHttp 原生 fetchWithCookie，Windows 用 Electron 主进程 https 请求
-  - 显示套餐（Free / Power / Maximum 等）、已用百分比（剩 X%）、彩色进度条（<70% 天蓝、70–89% 琥珀、≥90% 红）、重置时间、加购包余额/已用
-  - 自动发现并缓存 Next-Action ID（muse-canvas-muse-sub-action-id，仅在订阅读取成功后缓存）；缓存失效时自动从 muse.ai 首页 + JS chunks 找回并重试一次
-  - 诚实降级：401 / prelude loggedOut 明确提示「登录已失效，请重新登录」；响应格式变化 / 403 风控 / 无原生桥显示「暂未读取到额度」+ 原因，绝不伪造 0%
-  - 「刷新额度」单号刷新 + 头部「全部刷新」；打开卡片自动刷新过期额度（5 分钟）
-  - 额度耗尽（≥100% 且无加购余额 / DEPLETED）在卡片上明确标记；自动切换账号时会跳过已知额度耗尽的备用号
-- 自动读取登录账号的真实名字/邮箱：
-  - 登录成功、同步账号池、刷新额度时从 muse.ai HTML prelude.user 与 /api/me 读取 name / email / username / id
-  - 未手动改名的账号自动把备注更新为真实名字（无名字时用邮箱前缀）；手动改过名的（如 测试1 / 测试2）保留原名，真实名/邮箱显示在下方灰色小字副标题
-- Muse Logo：账号池卡片头部与每个账号行左侧显示 Muse 官方圆角图标（内置本地资源，离线可显示；图标与协议参考开源项目「叠号」ldjx7/multi-agent-account-manager，Apache-2.0）
-- 账号池卡片改版为紧凑扁平原生风格（浅蓝白卡片，无液态玻璃）：
-  - 顶部：Muse Logo + Muse 账号池 + 可用 X / 共 Y + 当前账号 + 全部刷新
-  - 每个账号：Logo + 名称 + 状态胶囊（使用中 / 待命 / 额度耗尽 / 需重登）+ 真实名/邮箱副标题；中间额度条与重置时间；底部一行紧凑按钮（切换 / 恢复可用 / 刷新额度 / 改名 / 删除）
-- Android：MuseAccountPool.kt 新增 fetchWithCookie（OkHttp，仅允许 https://muse.ai 与 *.muse.ai，只发送指定账号的 Cookie，不写日志、不触碰 WebView CookieManager）；MuseAuthActivity 登录资料补存 id / username
-- 版本号 0.9.8（versionCode 31），继续使用同一永久发布签名证书（v1+v2+v3）
-- Windows 安装包同步升级到 v0.9.8（新增 fetchWithCookie 原生桥，支持读取待命账号额度）
+- 🚑 修复 v0.9.8 启动后直接卡死、啥也动不了（重点）：
+  - 原因：v0.9.8 新增的安卓原生桥 `fetchWithCookie` 在 `@JavascriptInterface` 线程里用 OkHttp 同步发网络请求；WebView 的 JS 必须等它返回才能继续执行，于是首页一挂载触发额度刷新（尤其 VPN 下 + 默认 action id 失效时最多扫 64 个 JS chunk）就把整个页面 JS/UI 线程堵死。
+  - v0.9.9 安卓端 `fetchWithCookieAsync(reqId, url, optionsJson)` 完全异步：@JavascriptInterface 只入队立即返回，网络请求跑在专用 4 线程守护线程池；结果通过 `webView.post { evaluateJavascript("window.__museFetchCallback(reqId, resultJson)") }` 回调给页面（JSON 转义，页面销毁时安全丢弃）。
+  - 严格单请求超时：连接 8 秒、读取 10 秒、整体调用 12 秒（多次重定向共享同一 12 秒截止时间）；JS 侧再用 Promise + 15 秒超时兜底，桥不回复也绝不卡住界面。
+  - 旧的同步 `fetchWithCookie` 与同步 `museFetch` 降级为「立即返回错误」的空壳（不做任何网络请求）；`museFetch` 也新增 `museFetchAsync` 异步版本，首页登录态检查/空间探测同样不再阻塞 JS 线程。
+  - 自动查额度全部非阻塞：`refreshStaleAccountQuotas()` / 切号后的自动刷新延迟 1.2 秒再在后台执行；后台自动发现最多扫描 8 个 JS chunk、12 秒预算；只有手动点「刷新额度 / 全部刷新」才允许最多 24 个 chunk、30 秒预算，并显示「更新中… / 读取中… / 刷新中…」进度提示；账号之间让出主线程，点击、滚动、切 Tab 始终跟手。
+- 🎨 修复首页顶部 Logo 下方那条杂散的蓝色小竖条 `|`：它是首页打字机标语的光标在文字还没开始打（count = 0）时单独渲染出来的；现在文字开始出现后才显示光标，空状态不再有任何蓝条。
+- 版本号 0.9.9（versionCode 32），继续使用同一永久发布签名证书（v1+v2+v3）。
+- Windows 安装包同步升级到 v0.9.9（共用同一套非阻塞异步请求与限流发现逻辑）。
