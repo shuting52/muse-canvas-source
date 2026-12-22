@@ -32,6 +32,14 @@ interface MuseNativeBridge {
    * returns JSON: { ok, status, body, error? }
    */
   museFetch?: (url: string, optionsJson: string) => string | Promise<string>;
+  /**
+   * v0.9.8: request muse.ai with an EXPLICIT per-account Cookie header (for
+   * reading standby accounts' quota/name WITHOUT touching the active WebView
+   * CookieManager session).
+   * optionsJson: { method, headers, body, timeoutMs, cookieHeader, token }
+   * returns JSON: { ok, status, body, finalUrl?, location?, error? }
+   */
+  fetchWithCookie?: (url: string, optionsJson: string) => string | Promise<string>;
   /** Electron only: subscribe to auth-changed pushes from the main process. */
   onAuthChanged?: (cb: () => void) => void;
   /**

@@ -68,6 +68,7 @@ import {
   onActiveAccountChanged,
   switchActiveAccount,
 } from "./museAccountPool";
+import { isMuseQuotaExhausted } from "./museQuota";
 import {
   applyDirectCanvasOpToLocalDoc,
   buildBlueprintCanvasOp,
@@ -1432,7 +1433,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.7",
+          version: "0.9.8",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1673,9 +1674,16 @@ async function runWithAccountFailover<T>(
       // 1. mark the active account.
       markAccountStatus(current.id, quota ? "exhausted" : "invalid", text);
 
-      // 2. next healthy standby account not tried yet.
+      // 2. next healthy standby account not tried yet (skip accounts whose
+      //    live quota snapshot says the weekly quota is used up / session dead).
       const afterMark = ensureAccountPoolMigrated();
-      const next = afterMark.accounts.find((a) => a.status === "standby" && !tried.has(a.id));
+      const next = afterMark.accounts.find(
+        (a) =>
+          a.status === "standby" &&
+          !tried.has(a.id) &&
+          !isMuseQuotaExhausted(a.quota) &&
+          a.quota?.sessionExpired !== true,
+      );
       if (!next) {
         const total = afterMark.accounts.length;
         throw new ActionError(

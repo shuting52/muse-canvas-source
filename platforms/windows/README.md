@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.9.7（原项目独立版）
+# Muse无限画布 Windows 版 v0.9.8（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.9.8（2026-12-22）**：同步安卓 v0.9.8：Muse 账号池实时额度显示（fetchSubscriptionAction，每号独立 Cookie 读取、进度条/重置时间/加购包、诚实降级不伪造 0%）、自动读取账号真实名字/邮箱（保留手动昵称，默认备注自动更新）、内置 Muse Logo 与紧凑扁平账号卡片；Windows 主进程新增 fetchWithCookie 原生桥；版本号 0.9.8。
 
 - **v0.9.7（2026-12-22）**：同步安卓 v0.9.7：修复直连异步视频/图片「生成失败」误判（识别受理回复并等待文件返回，超时诚实报错）；左上角 × 返回首页即时切换；彻底移除 LiquidGlass 液态玻璃主题（清爽扁平底部 Tab 栏 / 分段控件 / 菜单 / 白卡片，零 backdrop-filter）；版本号 0.9.7。
 

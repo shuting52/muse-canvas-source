@@ -15,6 +15,15 @@
 //     account's cookies (MuseAccountPool.kt on Android), so the WebView /
 //     native fetch / Noise WS always use exactly one account at a time.
 
+import {
+  hasMuseQuotaData,
+  hasNativeMuseQuotaBridge,
+  normalizeMuseQuotaSnapshot,
+  readMuseQuotaAndIdentity,
+  type MuseIdentity,
+  type MuseQuotaSnapshot,
+} from "./museQuota";
+
 export const ACCOUNT_POOL_STORAGE_KEY = "muse-canvas-account-pool-v1";
 export const ACCOUNT_POOL_CHANGED_EVENT = "muse-account-pool-changed";
 export const ACCOUNT_POOL_NOTICE_EVENT = "muse-account-pool-notice";
@@ -51,6 +60,12 @@ export type MusePoolAccount = {
   /** Extra profile metadata mirrored to native prefs on switch. */
   spaceAccess?: boolean;
   profile?: MusePoolProfile;
+  /** v0.9.8: auto-read real display name from Muse (shown as subtitle if renamed). */
+  displayName?: string;
+  /** v0.9.8: true when the user manually renamed the label (never auto-overwritten). */
+  customLabel?: boolean;
+  /** v0.9.8: live quota snapshot read via Muse `fetchSubscriptionAction`. */
+  quota?: MuseQuotaSnapshot;
 };
 
 export type MuseAccountPool = {
@@ -120,6 +135,25 @@ function normalizeProfile(v: unknown): MusePoolProfile | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function inferCustomLabel(
+  label: string | undefined,
+  displayName?: string,
+  email?: string,
+  profileName?: string,
+): boolean {
+  if (!label) return false;
+  if (/^账号\s*\d+$/.test(label)) return false;
+  if (/^Muse\s*账号$/.test(label) || label === "Muse账号") return false;
+  if (/^ID\s+\S+$/.test(label)) return false;
+  if (email) {
+    const low = email.toLowerCase();
+    if (label.toLowerCase() === low || label.toLowerCase() === low.split("@")[0]) return false;
+  }
+  if (displayName && label === displayName) return false;
+  if (profileName && label === profileName) return false;
+  return true;
+}
+
 function normalizePool(raw: unknown): MuseAccountPool {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const rawAccounts = Array.isArray(o.accounts) ? o.accounts : [];
@@ -137,11 +171,20 @@ function normalizePool(raw: unknown): MuseAccountPool {
         ? statusRaw
         : "standby";
     const profile = normalizeProfile(a.profile);
+    const labelRaw = optionalString(a.label)?.slice(0, 60) ?? `账号 ${accounts.length + 1}`;
+    const email = optionalString(a.email)?.slice(0, 120) ?? profile?.email;
+    const userId = optionalString(a.userId)?.slice(0, 80) ?? profile?.id;
+    const displayName = optionalString(a.displayName)?.slice(0, 80) ?? profile?.name;
+    const customLabel =
+      typeof a.customLabel === "boolean"
+        ? a.customLabel
+        : inferCustomLabel(labelRaw, displayName, email, profile?.name);
+    const quota = normalizeMuseQuotaSnapshot(a.quota);
     accounts.push({
       id,
-      label: optionalString(a.label)?.slice(0, 60) ?? `账号 ${accounts.length + 1}`,
-      email: optionalString(a.email)?.slice(0, 120),
-      userId: optionalString(a.userId)?.slice(0, 80),
+      label: labelRaw,
+      email,
+      userId,
       cookieHeader: typeof a.cookieHeader === "string" ? a.cookieHeader : "",
       token: optionalString(a.token),
       authSource: a.authSource === "paste" ? "paste" : "webview",
@@ -152,6 +195,9 @@ function normalizePool(raw: unknown): MuseAccountPool {
       createdAt: typeof a.createdAt === "number" ? a.createdAt : Date.now(),
       spaceAccess: a.spaceAccess === true ? true : undefined,
       profile,
+      displayName,
+      customLabel,
+      quota,
     });
   }
   let activeId = optionalString(o.activeId) ?? null;
@@ -399,10 +445,11 @@ export function emitPoolNotice(message: string): void {
 // ---------------------------------------------------------- account helpers
 
 function makeAutoLabel(pool: MuseAccountPool, profile: MusePoolProfile | undefined, email: string | undefined, userId: string | undefined): string {
+  const emailVal = optionalString(email) || optionalString(profile?.email);
   const candidate =
     optionalString(profile?.name) ||
-    optionalString(profile?.email) ||
-    optionalString(email) ||
+    (emailVal ? emailVal.split("@")[0] : "") ||
+    emailVal ||
     (userId ? `ID ${userId}` : "");
   if (candidate) return candidate.slice(0, 40);
   const used = new Set(pool.accounts.map((a) => a.label));
@@ -433,6 +480,8 @@ function accountFromSnapshot(
     lastUsedAt: now,
     spaceAccess: snap.spaceAccess === true ? true : undefined,
     profile,
+    displayName: optionalString(profile?.name),
+    customLabel: false,
   };
 }
 
@@ -444,6 +493,74 @@ function sameAccount(a: MusePoolAccount, snap: MusePoolNativeSnapshot, email?: s
   if (a.cookieHeader && snap.cookieHeader && a.cookieHeader === snap.cookieHeader) return true;
   if (a.token && snap.token && a.token === snap.token) return true;
   return false;
+}
+
+/** True when the user gave this account a custom name (never auto-overwrite). */
+export function isCustomAccountLabel(acc: Pick<MusePoolAccount, "label" | "customLabel">): boolean {
+  return acc.customLabel === true;
+}
+
+/**
+ * Merge auto-read Muse identity (name / email / id / avatar) into an account.
+ * When the account was NOT manually renamed, its label follows the real
+ * display name (prefer name, fall back to email local part). A manually
+ * renamed account keeps its label; the real identity is shown as subtitle.
+ */
+export function applyIdentityToAccount(acc: MusePoolAccount, identity?: MuseIdentity | null): boolean {
+  if (!identity) return false;
+  let changed = false;
+  const profile: MusePoolProfile = { ...(acc.profile ?? {}) };
+  if (identity.name) {
+    const name = identity.name.trim().slice(0, 80);
+    if (name && acc.displayName !== name) {
+      acc.displayName = name;
+      changed = true;
+    }
+    if (name && profile.name !== name) {
+      profile.name = name;
+      changed = true;
+    }
+  }
+  if (identity.email) {
+    const email = identity.email.trim().slice(0, 120);
+    if (email && acc.email !== email) {
+      acc.email = email;
+      changed = true;
+    }
+    if (email && profile.email !== email) {
+      profile.email = email;
+      changed = true;
+    }
+  }
+  if (identity.id) {
+    const id = identity.id.trim().slice(0, 80);
+    if (id && acc.userId !== id) {
+      acc.userId = id;
+      changed = true;
+    }
+    if (id && profile.id !== id) {
+      profile.id = id;
+      changed = true;
+    }
+  }
+  if (identity.avatarUrl && profile.avatarUrl !== identity.avatarUrl) {
+    profile.avatarUrl = identity.avatarUrl;
+    changed = true;
+  }
+  if (Object.keys(profile).length > 0) acc.profile = profile;
+  if (!acc.customLabel) {
+    const emailVal = identity.email ?? acc.email ?? acc.profile?.email;
+    const auto =
+      (identity.name ?? acc.displayName) ||
+      (emailVal ? emailVal.split("@")[0] : "") ||
+      acc.label;
+    const clean = String(auto ?? "").trim().slice(0, 40);
+    if (clean && clean !== acc.label) {
+      acc.label = clean;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /**
@@ -466,19 +583,31 @@ function upsertAccountFromSnapshot(
     if (snap.token) target.token = snap.token;
     const email = optionalString(snap.profile?.email);
     const userId = optionalString(snap.profile?.id);
+    const name = optionalString(snap.profile?.name);
     if (email) target.email = email;
     if (userId) target.userId = userId;
     if (snap.profile) target.profile = { ...target.profile, ...snap.profile };
+    applyIdentityToAccount(target, {
+      name,
+      email,
+      id: userId,
+      avatarUrl: optionalString(snap.profile?.avatarUrl),
+    });
     if (snap.spaceAccess !== undefined) target.spaceAccess = snap.spaceAccess === true ? true : undefined;
-    if (opts?.label && opts.label.trim()) target.label = opts.label.trim().slice(0, 60);
-    else if (/^账号\s*\d+$/.test(target.label)) {
+    if (opts?.label && opts.label.trim()) {
+      target.label = opts.label.trim().slice(0, 60);
+      target.customLabel = true;
+    } else if (/^账号\s*\d+$/.test(target.label)) {
       const better = makeAutoLabel(pool, target.profile, target.email, target.userId);
       if (!/^账号\s*\d+$/.test(better)) target.label = better;
     }
     if (activate && target.id !== pool.activeId) target.authSource = authSource;
   } else {
     target = accountFromSnapshot(pool, snap, authSource);
-    if (opts?.label && opts.label.trim()) target.label = opts.label.trim().slice(0, 60);
+    if (opts?.label && opts.label.trim()) {
+      target.label = opts.label.trim().slice(0, 60);
+      target.customLabel = true;
+    }
     pool.accounts.push(target);
   }
   if (activate) {
@@ -682,6 +811,7 @@ export function switchActiveAccount(id: string, opts?: { silent?: boolean }): bo
       reason: "switch",
     });
   }
+  autoRefreshQuotaIfStale(target.id);
   return true;
 }
 
@@ -722,6 +852,7 @@ export function renameAccount(id: string, label: string): boolean {
   const next = label.trim().slice(0, 60);
   if (!next) return false;
   acc.label = next;
+  acc.customLabel = true;
   writePool(pool);
   emitPoolChanged(pool);
   return true;
@@ -800,8 +931,12 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
         active.profile = nextProfile;
         changed = true;
       }
-      if (snap.profile.email && active.email !== snap.profile.email) {
-        active.email = snap.profile.email;
+      if (applyIdentityToAccount(active, {
+        name: optionalString(snap.profile.name),
+        email: optionalString(snap.profile.email),
+        id: optionalString(snap.profile.id),
+        avatarUrl: optionalString(snap.profile.avatarUrl),
+      })) {
         changed = true;
       }
     }
@@ -816,6 +951,7 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
       writePool(pool);
       emitPoolChanged(pool);
     }
+    autoRefreshQuotaIfStale(active.id);
     return pool;
   }
   // Different credentials than the active pool entry → a new/changed login.
@@ -833,6 +969,7 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
       reason: "sync",
     });
   }
+  autoRefreshQuota(acc.id);
   return pool;
 }
 
@@ -888,6 +1025,7 @@ export async function completePoolFreshLogin(snapIn?: MusePoolNativeSnapshot | n
       reason: "fresh-login",
     });
   }
+  autoRefreshQuota(acc.id);
   return pool;
 }
 
@@ -954,11 +1092,160 @@ export async function addPoolAccountFromPaste(raw: string): Promise<{
       previousLabel: prev?.label,
       reason: "paste",
     });
+    autoRefreshQuota(acc.id);
     return { ok: true, accountId: acc.id, note: res.status?.note };
   } catch (e) {
     syncActiveAccountToNative(previousPool);
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+// ---------------------------------------------------------- v0.9.8 live quota
+
+const quotaRefreshInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+const lastQuotaAttemptAt = new Map<string, number>();
+const lastQuotaSuccessAt = new Map<string, number>();
+
+function autoRefreshQuota(id: string): void {
+  if (!hasNativeMuseQuotaBridge()) return;
+  void refreshAccountQuota(id).catch(() => undefined);
+}
+
+function autoRefreshQuotaIfStale(id: string, maxAgeMs = 5 * 60 * 1000): void {
+  if (!hasNativeMuseQuotaBridge()) return;
+  const pool = ensureAccountPoolMigrated();
+  const acc = pool.accounts.find((a) => a.id === id);
+  if (!acc) return;
+  const q = acc.quota;
+  if (q && q.readAt && !q.error && hasMuseQuotaData(q) && Date.now() - q.readAt < maxAgeMs) return;
+  const lastAttempt = lastQuotaAttemptAt.get(id) ?? 0;
+  if (Date.now() - lastAttempt < 45_000) return;
+  void refreshAccountQuota(id).catch(() => undefined);
+}
+
+/**
+ * Read one account's live Muse quota + real name/email using THAT account's
+ * cookies (native `fetchWithCookie` bridge; never disturbs the active session).
+ * Never invents a quota on failure — `quota.error` explains what happened.
+ */
+export async function refreshAccountQuota(
+  id: string,
+  opts?: { allowBrowserFetch?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
+  const running = quotaRefreshInFlight.get(id);
+  if (running) return running;
+  const task = (async (): Promise<{ ok: boolean; error?: string }> => {
+    const pool0 = ensureAccountPoolMigrated();
+    const acc = pool0.accounts.find((a) => a.id === id);
+    if (!acc) return { ok: false, error: "账号不存在" };
+    lastQuotaAttemptAt.set(id, Date.now());
+    const isActive = pool0.activeId === id;
+    const useBrowser = opts?.allowBrowserFetch === true && isActive && !hasNativeMuseQuotaBridge();
+    let res: {
+      ok: boolean;
+      quota: MuseQuotaSnapshot;
+      identity?: MuseIdentity;
+      sessionExpired?: boolean;
+    };
+    try {
+      res = await readMuseQuotaAndIdentity(
+        { cookieHeader: acc.cookieHeader, token: acc.token },
+        { allowBrowserFetch: useBrowser, fetchIdentity: true },
+      );
+    } catch (e) {
+      res = {
+        ok: false,
+        quota: { readAt: 0, error: e instanceof Error ? e.message : String(e) },
+      };
+    }
+    const pool = ensureAccountPoolMigrated();
+    const target = pool.accounts.find((a) => a.id === id);
+    if (!target) return { ok: false, error: "账号已被删除" };
+    let changed = false;
+    const prev = target.quota;
+    if (res.ok) {
+      target.quota = res.quota;
+      lastQuotaSuccessAt.set(id, res.quota.readAt || Date.now());
+      changed = true;
+    } else {
+      target.quota = {
+        ...(prev ?? {}),
+        readAt: prev?.readAt ?? 0,
+        error: res.quota.error ?? "暂未读取到额度",
+        sessionExpired: res.sessionExpired === true ? true : prev?.sessionExpired === true ? true : undefined,
+      };
+      changed = true;
+    }
+    if (res.identity) {
+      if (applyIdentityToAccount(target, res.identity)) changed = true;
+    }
+    if (changed) {
+      writePool(pool);
+      emitPoolChanged(pool);
+    }
+    return { ok: res.ok, error: res.ok ? undefined : (res.quota.error ?? undefined) };
+  })();
+  quotaRefreshInFlight.set(id, task);
+  try {
+    return await task;
+  } finally {
+    quotaRefreshInFlight.delete(id);
+  }
+}
+
+/** Refresh every account's quota sequentially (manual 「全部刷新」). */
+export async function refreshAllAccountQuotas(ids?: string[]): Promise<{
+  ok: number;
+  failed: number;
+  errors: string[];
+}> {
+  const pool = ensureAccountPoolMigrated();
+  const targets = ids
+    ? pool.accounts.filter((a) => ids.includes(a.id))
+    : pool.accounts.slice();
+  let ok = 0;
+  let failed = 0;
+  const errors: string[] = [];
+  for (const acc of targets) {
+    const r = await refreshAccountQuota(acc.id, { allowBrowserFetch: true });
+    if (r.ok) ok += 1;
+    else {
+      failed += 1;
+      if (r.error) errors.push(`${acc.label}：${r.error}`);
+    }
+  }
+  return { ok, failed, errors };
+}
+
+/**
+ * Auto-refresh stale or missing quota snapshots. On environments without a
+ * native quota bridge (plain web) this is a no-op unless `opts.force`.
+ */
+export async function refreshStaleAccountQuotas(
+  maxAgeMs = 5 * 60 * 1000,
+  opts?: { force?: boolean },
+): Promise<{ ok: number; failed: number }> {
+  if (!hasNativeMuseQuotaBridge() && !opts?.force) return { ok: 0, failed: 0 };
+  const pool = ensureAccountPoolMigrated();
+  const now = Date.now();
+  let ok = 0;
+  let failed = 0;
+  for (const acc of pool.accounts) {
+    const q = acc.quota;
+    const fresh = q && q.readAt && !q.error && hasMuseQuotaData(q) && now - q.readAt <= maxAgeMs;
+    if (fresh) continue;
+    const lastAttempt = lastQuotaAttemptAt.get(acc.id) ?? 0;
+    if (!opts?.force && now - lastAttempt < 45_000) continue;
+    const r = await refreshAccountQuota(acc.id, { allowBrowserFetch: Boolean(opts?.force) });
+    if (r.ok) ok += 1;
+    else failed += 1;
+  }
+  return { ok, failed };
+}
+
+/** Last successful quota read timestamp for an account (0 when never). */
+export function getLastQuotaSuccessAt(id: string): number {
+  return lastQuotaSuccessAt.get(id) ?? 0;
 }
 
 // Global hooks called by the Android / Electron bridge.

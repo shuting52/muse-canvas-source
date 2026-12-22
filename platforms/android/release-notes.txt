@@ -1,19 +1,19 @@
-v0.9.7 修异步视频误判 + 秒返首页 + 移除液态玻璃主题
+v0.9.8 账号池实时额度显示 + 自动读账号名 + Muse Logo
 
-- 修复直连模式视频/图片/音频「生成失败」误判：
-  - 识别 Muse「已经开始生成了：9:16 竖屏…」这类受理回复（isAsyncAcceptedReply，中英文常见说法全覆盖），不再把第一句纯文字回复当成立即失败
-  - 等待期间继续监听实时 chat/subscribe 流，同时每 ~4.5 秒轮询 chat/history（只匹配本条请求之后的回复，不会误认旧消息），收到对应视频/图片/音频文件后自动下载并回填到画布节点
-  - 宽松等待窗口：视频/合成 8 分钟，图片/音频 3 分钟；进度提示显示「Muse 已开始生成，正在等待文件返回…」
-  - 等待超时才诚实失败并附上最后一条回复原话；额度不足/401 仍立即触发账号池自动切号重试；明确拒绝/报错立即失败不空等
-- 修复左上角 × 返回首页延迟：
-  - 点击后立即切换回首页（下一帧就渲染首页），不再等整份画布保存完成
-  - 画布保存/历史记录更新延迟到后台执行（setTimeout 0 / unmount 时后台补存），不影响返回速度
-  - 移除安卓原生 AGSL 液态玻璃底栏 PopupWindow + PixelCopy 采样开销，页面切换更跟手
-- 彻底移除 LiquidGlass 液态玻璃主题（保留浅蓝渐变首页与清爽白卡片）：
-  - 删除安卓原生 NativeLiquidTabBar.kt（AGSL RuntimeShader 折射/色散、PixelCopy 实时采样、弹簧物理全部移除）
-  - 原生更新弹窗 GlassDialogs.kt 改为干净的扁平浅蓝/白圆角卡片（无模糊、无液态玻璃高光边框、无渐变按钮）
-  - 网页/Windows/Android 统一显示清爽扁平的 DOM 底部 Tab 栏：白/浅色胶囊（rgba(255,255,255,0.92) + 1px 浅色边框）、天蓝选中胶囊 #E6F2FF / 图标文字 #0F7AF5、柔和扁平阴影；零 backdrop-filter、零彩虹色散边、零回弹/水滴动画
-  - .home-light 卡片、分段控件（.lg-segmented）、底部 Tab 栏（.lg-tabbar）、菜单（.lg-menu）和画布顶栏按钮（×、标题胶囊、右侧胶囊）全部改为扁平圆角样式，移除所有彩虹边、镜面高光、弹簧高亮胶囊
-  - 代码里不再存在 @moerat/liquid-glass / GlassScene / WebGL2 / AGSL / PixelCopy 运行路径
-- 版本号 0.9.7（versionCode 30），继续使用同一永久发布签名证书（v1+v2+v3）
-- Windows 安装包同步升级到 v0.9.7
+- Muse 账号池内置实时额度显示（直连 Muse fetchSubscriptionAction 服务器动作）：
+  - 每个账号（含待命的备用号）都用自己的 Cookie 单独读取，不切换、不打扰当前使用中的账号；安卓用 OkHttp 原生 fetchWithCookie，Windows 用 Electron 主进程 https 请求
+  - 显示套餐（Free / Power / Maximum 等）、已用百分比（剩 X%）、彩色进度条（<70% 天蓝、70–89% 琥珀、≥90% 红）、重置时间、加购包余额/已用
+  - 自动发现并缓存 Next-Action ID（muse-canvas-muse-sub-action-id，仅在订阅读取成功后缓存）；缓存失效时自动从 muse.ai 首页 + JS chunks 找回并重试一次
+  - 诚实降级：401 / prelude loggedOut 明确提示「登录已失效，请重新登录」；响应格式变化 / 403 风控 / 无原生桥显示「暂未读取到额度」+ 原因，绝不伪造 0%
+  - 「刷新额度」单号刷新 + 头部「全部刷新」；打开卡片自动刷新过期额度（5 分钟）
+  - 额度耗尽（≥100% 且无加购余额 / DEPLETED）在卡片上明确标记；自动切换账号时会跳过已知额度耗尽的备用号
+- 自动读取登录账号的真实名字/邮箱：
+  - 登录成功、同步账号池、刷新额度时从 muse.ai HTML prelude.user 与 /api/me 读取 name / email / username / id
+  - 未手动改名的账号自动把备注更新为真实名字（无名字时用邮箱前缀）；手动改过名的（如 测试1 / 测试2）保留原名，真实名/邮箱显示在下方灰色小字副标题
+- Muse Logo：账号池卡片头部与每个账号行左侧显示 Muse 官方圆角图标（内置本地资源，离线可显示；图标与协议参考开源项目「叠号」ldjx7/multi-agent-account-manager，Apache-2.0）
+- 账号池卡片改版为紧凑扁平原生风格（浅蓝白卡片，无液态玻璃）：
+  - 顶部：Muse Logo + Muse 账号池 + 可用 X / 共 Y + 当前账号 + 全部刷新
+  - 每个账号：Logo + 名称 + 状态胶囊（使用中 / 待命 / 额度耗尽 / 需重登）+ 真实名/邮箱副标题；中间额度条与重置时间；底部一行紧凑按钮（切换 / 恢复可用 / 刷新额度 / 改名 / 删除）
+- Android：MuseAccountPool.kt 新增 fetchWithCookie（OkHttp，仅允许 https://muse.ai 与 *.muse.ai，只发送指定账号的 Cookie，不写日志、不触碰 WebView CookieManager）；MuseAuthActivity 登录资料补存 id / username
+- 版本号 0.9.8（versionCode 31），继续使用同一永久发布签名证书（v1+v2+v3）
+- Windows 安装包同步升级到 v0.9.8（新增 fetchWithCookie 原生桥，支持读取待命账号额度）

@@ -14,11 +14,33 @@
 package top.muse.canvas
 
 import android.content.Context
+import android.net.Uri
 import android.webkit.CookieManager
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.net.URL
+import java.util.concurrent.TimeUnit
 
 object MuseAccountPool {
     private const val PREFS = "muse-canvas"
+    private const val MUSE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val httpClientLazy = lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+    private val httpClient: OkHttpClient by httpClientLazy
     private const val PREF_LOGGED_IN = "muse_logged_in"
     private const val PREF_SPACE_ACCESS = "muse_space_access"
     private const val PREF_PROFILE = "muse_profile_json"
@@ -211,5 +233,124 @@ object MuseAccountPool {
             .putString(PREF_PROFILE, profile.toString())
             .putLong(PREF_CHECKED_AT, System.currentTimeMillis())
             .apply()
+    }
+
+    // ---- v0.9.8 per-account HTTP request (no CookieManager mutation) ----
+
+    /**
+     * Perform one HTTPS request to muse.ai with an EXPLICIT Cookie / Bearer
+     * header from the caller — used to read a standby account's quota + real
+     * name WITHOUT touching the WebView CookieManager (active session stays
+     * intact). Cookies are never logged.
+     *
+     * Input optionsJson: { method, headers, body, timeoutMs, cookieHeader, token }
+     * Returns JSON: { ok, status, body, finalUrl, location, error? }
+     */
+    fun fetchWithCookie(url: String, optionsJson: String): JSONObject {
+        return try {
+            val uri = Uri.parse(url)
+            val host = (uri.host ?: "").lowercase()
+            if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) {
+                return JSONObject()
+                    .put("ok", false).put("status", 0).put("body", "")
+                    .put("error", "只允许请求 https://muse.ai 或 *.muse.ai")
+            }
+            val parsed = if (optionsJson.isBlank()) JSONObject() else JSONObject(optionsJson)
+            val method = parsed.optString("method", "GET").uppercase()
+            val timeoutMs = parsed.optInt("timeoutMs", 20000).coerceIn(3000, 60000)
+            val cookieHeader = parsed.optString("cookieHeader", "").trim()
+            val token = parsed.optString("token", "").trim()
+            val headersObj = parsed.optJSONObject("headers")
+            val bodyRaw = parsed.opt("body")
+            val bodyText: String? = if (bodyRaw == null || bodyRaw === JSONObject.NULL) null else bodyRaw.toString()
+
+            val extraHeaders = LinkedHashMap<String, String>()
+            var hasUa = false
+            var hasOrigin = false
+            var hasReferer = false
+            var hasAuth = false
+            if (headersObj != null) {
+                val keys = headersObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val low = k.lowercase()
+                    if (low == "cookie" || low == "host" || low == "content-length") continue
+                    val v = headersObj.optString(k, "")
+                    extraHeaders[k] = v
+                    if (low == "user-agent") hasUa = true
+                    if (low == "origin") hasOrigin = true
+                    if (low == "referer") hasReferer = true
+                    if (low == "authorization") hasAuth = true
+                }
+            }
+            if (!hasUa) extraHeaders["User-Agent"] = MUSE_UA
+            if (!hasOrigin) extraHeaders["Origin"] = "https://muse.ai"
+            if (!hasReferer) extraHeaders["Referer"] = "https://muse.ai/"
+            if (cookieHeader.isNotEmpty()) extraHeaders["Cookie"] = cookieHeader
+            if (token.isNotEmpty() && !hasAuth) extraHeaders["Authorization"] = "Bearer $token"
+
+            var currentUrl = url
+            var redirects = 0
+            var result: JSONObject? = null
+            while (result == null) {
+                val builder = Request.Builder().url(currentUrl)
+                for ((k, v) in extraHeaders) builder.header(k, v)
+                val requestBody = if (method == "GET" || method == "HEAD") {
+                    null
+                } else {
+                    val media = (headersObj?.optString("Content-Type", "")?.takeIf { it.isNotBlank() }
+                        ?: "text/plain;charset=UTF-8").toMediaType()
+                    (bodyText ?: "").toByteArray(Charsets.UTF_8).toRequestBody(media)
+                }
+                builder.method(method, requestBody)
+                val client = httpClient.newBuilder()
+                    .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                    .build()
+                var followTarget: String? = null
+                client.newCall(builder.build()).execute().use { resp ->
+                    val code = resp.code
+                    val text = if (code in 300..399) "" else (resp.body?.string() ?: "")
+                    val location = resp.header("Location") ?: ""
+                    val resolvedUrl = resp.request.url.toString()
+                    if (code in 300..399 && location.isNotBlank() && redirects < 3) {
+                        val target = runCatching { URL(URL(resolvedUrl), location).toString() }.getOrNull()
+                        val targetHost = runCatching { Uri.parse(target ?: "").host?.lowercase() ?: "" }.getOrDefault("")
+                        val isMuseHost = targetHost == "muse.ai" || targetHost.endsWith(".muse.ai")
+                        val isAuthHost = targetHost == "auth.muse.ai" || targetHost.endsWith(".auth.muse.ai")
+                        if (target != null && isMuseHost && !isAuthHost) {
+                            followTarget = target
+                        } else {
+                            result = JSONObject()
+                                .put("ok", false).put("status", code).put("body", "")
+                                .put("finalUrl", resolvedUrl)
+                                .put("location", location)
+                        }
+                    } else {
+                        result = JSONObject()
+                            .put("ok", code in 200..299)
+                            .put("status", code)
+                            .put("body", text)
+                            .put("finalUrl", resolvedUrl)
+                            .put("location", location)
+                    }
+                }
+                val next = followTarget
+                if (result == null) {
+                    if (next != null) {
+                        currentUrl = next
+                        redirects += 1
+                    } else {
+                        result = JSONObject()
+                            .put("ok", false).put("status", 0).put("body", "")
+                            .put("error", "重定向处理失败")
+                    }
+                }
+            }
+            return result ?: JSONObject().put("ok", false).put("status", 0).put("body", "")
+        } catch (e: Exception) {
+            JSONObject()
+                .put("ok", false).put("status", 0).put("body", "")
+                .put("error", e.message ?: e.javaClass.simpleName)
+        }
     }
 }

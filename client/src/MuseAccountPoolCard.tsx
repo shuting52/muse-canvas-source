@@ -1,19 +1,30 @@
-// v0.9.6 — 「Muse 账号池」 management card.
+// v0.9.8 — 「Muse 账号池」 management card (compact flat layout).
 //
-// Reusable light-blue glass card embedded in the 我的 tab (homePage.tsx) and
-// the Muse account modal (MuseCredentialImport.tsx, also used inside
-// backendSettings.tsx). Supports:
-//   • active account label + 「可用 X / 共 Y」count badge
+// Reusable light-blue card embedded in the 我的 tab (homePage.tsx) and the
+// Muse account modal (MuseCredentialImport.tsx, also used inside
+// backendSettings.tsx). Features:
+//   • Header: Muse logo + 「Muse 账号池」 + 「可用 X / 共 Y」 + 「全部刷新」
 //   • toggle 「额度不足自动切换下一个号」 (default ON)
-//   • per-account rows: editable label, status pill, exhausted reason/time,
-//     buttons 切换 (standby) / 恢复可用 (exhausted|invalid) / 删除
+//   • Compact account rows (flat, no glass):
+//       [Muse logo]  label  [状态胶囊]  + 真实名 / email subtitle
+//       quota bar + 「Free · 已用 X%（剩 Y%）」+ 重置时间 + 加购包
+//       horizontal pill actions: 切换 / 恢复可用 / 刷新额度 / 改名 / 删除
+//   • Honest quota UX: failed reads show 「暂未读取到额度」 + reason — never a
+//     fake 0%.
 //   • footer: 「+ 登录新账号」 (fresh session) and 「+ 粘贴 Cookie/Token」
+//
+// Muse logo asset: `assets/muse-logo.png` copied from the open-source 「叠号」
+// project (ldjx7/multi-agent-account-manager, Apache-2.0, public/logos/muse.png).
 import { useEffect, useMemo, useState } from "react";
+import museLogo from "./assets/muse-logo.png";
 import {
   addPoolAccountFromPaste,
   ensureAccountPoolMigrated,
   getPoolSummary,
   openMuseLoginForPool,
+  refreshAccountQuota,
+  refreshAllAccountQuotas,
+  refreshStaleAccountQuotas,
   removeAccount,
   renameAccount,
   resetAccountToStandby,
@@ -23,6 +34,11 @@ import {
   type MuseAccountPool,
   type MusePoolAccount,
 } from "./standalone/museAccountPool";
+import {
+  formatMuseResetLabel,
+  hasMuseQuotaData,
+  isMuseQuotaExhausted,
+} from "./standalone/museQuota";
 import { refreshMuseAuth } from "./standalone/museClient";
 
 export function useAccountPool(): {
@@ -39,19 +55,37 @@ export function useAccountPool(): {
   return { pool, summary };
 }
 
-const STATUS_LABEL: Record<MusePoolAccount["status"], string> = {
+type DisplayStatus = "active" | "standby" | "exhausted" | "invalid";
+
+const STATUS_LABEL: Record<DisplayStatus, string> = {
   active: "使用中",
   standby: "待命",
   exhausted: "额度耗尽",
   invalid: "需重登",
 };
 
-const STATUS_CLASS: Record<MusePoolAccount["status"], string> = {
+const STATUS_CLASS: Record<DisplayStatus, string> = {
   active: "border-emerald-300/30 bg-emerald-400/15 text-emerald-200",
   standby: "border-cyan-300/25 bg-cyan-300/10 text-cyan-200",
   exhausted: "border-amber-300/30 bg-amber-300/10 text-amber-200",
   invalid: "border-rose-300/30 bg-rose-400/10 text-rose-200",
 };
+
+function deriveDisplayStatus(acc: MusePoolAccount): DisplayStatus {
+  if (acc.status === "invalid" || acc.quota?.sessionExpired) return "invalid";
+  if (acc.status === "exhausted" || isMuseQuotaExhausted(acc.quota)) return "exhausted";
+  if (acc.status === "active") return "active";
+  return "standby";
+}
+
+function identitySubtitle(acc: MusePoolAccount): string {
+  const name = acc.displayName || acc.profile?.name || "";
+  const email = acc.email || acc.profile?.email || "";
+  const parts: string[] = [];
+  if (name && name !== acc.label) parts.push(name);
+  if (email && email !== acc.label && email !== name) parts.push(email);
+  return parts.join(" · ");
+}
 
 function formatTime(ts?: number): string {
   if (!ts) return "";
@@ -67,6 +101,105 @@ function formatTime(ts?: number): string {
   }
 }
 
+function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boolean }) {
+  const q = acc.quota;
+  const hasData = hasMuseQuotaData(q);
+  if (!hasData) {
+    if (refreshing) {
+      return <p className="mt-2 text-[11px] font-medium text-cyan-200">正在读取 Muse 实时额度…</p>;
+    }
+    return (
+      <div className="mt-2 rounded-lg border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-2">
+        <p className="text-[11px] text-white/55">暂未读取到额度</p>
+        {q?.error && (
+          <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/45">{q.error}</p>
+        )}
+        {acc.exhaustedReason && (
+          <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/45">
+            {acc.exhaustedReason}
+            {acc.exhaustedAt ? ` · ${formatTime(acc.exhaustedAt)}` : ""}
+          </p>
+        )}
+        {!q && (
+          <p className="mt-0.5 text-[10px] text-white/35">点下方「刷新额度」读取该账号的实时额度</p>
+        )}
+      </div>
+    );
+  }
+
+  const pct = typeof q?.percentUsed === "number" ? q.percentUsed : null;
+  const remaining = pct != null ? Math.max(0, 100 - pct) : null;
+  const tier = q?.tier || "Muse";
+  const statusText = q?.unlimited
+    ? "无限额度"
+    : pct != null
+      ? `已用 ${pct}%（剩 ${remaining}%）`
+      : q?.planValue || "额度已读取";
+  const barColor = pct == null ? "#38bdf8" : pct < 70 ? "#38bdf8" : pct < 90 ? "#f59e0b" : "#ef4444";
+  const reset = formatMuseResetLabel(q?.resetsAt ?? null);
+  const exhausted = isMuseQuotaExhausted(q);
+  const topupText = q?.topupLabel
+    ? q.topupTitle && q.topupTitle !== "额外的使用额度"
+      ? `${q.topupTitle}：${q.topupLabel}`
+      : `加购包：${q.topupLabel}`
+    : "";
+  const metaParts: string[] = [];
+  if (reset) metaParts.push(`重置：${reset}`);
+  if (q?.tokensLeftLabel) metaParts.push(q.tokensLeftLabel);
+
+  return (
+    <div className="mt-2 rounded-lg border border-white/10 bg-white/[0.02] px-2.5 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+        <p className="text-[11px] font-bold text-white">
+          {tier} <span className="font-normal text-white/45">·</span> {statusText}
+        </p>
+        {refreshing && <span className="text-[10px] text-cyan-200">更新中…</span>}
+      </div>
+      {pct != null && (
+        <div
+          className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct}
+          aria-label={`已用额度 ${pct}%`}
+        >
+          <div
+            className="h-full rounded-full transition-all"
+            style={{ width: `${Math.max(pct > 0 ? 3 : 0, Math.min(100, pct))}%`, background: barColor }}
+          />
+        </div>
+      )}
+      {metaParts.length > 0 && (
+        <p className="mt-1 break-words text-[10px] leading-relaxed text-white/50">
+          {metaParts.join(" · ")}
+        </p>
+      )}
+      {topupText && (
+        <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/50">{topupText}</p>
+      )}
+      {exhausted && (
+        <p className="mt-0.5 text-[10px] font-semibold text-amber-200">
+          本周期额度已用尽 · 等待重置或加购
+        </p>
+      )}
+      {q?.sessionExpired && (
+        <p className="mt-0.5 text-[10px] font-semibold text-rose-200">
+          Muse 登录已失效，请重新登录该账号
+        </p>
+      )}
+      {q?.error && (
+        <p className="mt-0.5 break-words text-[10px] leading-relaxed text-amber-200">
+          更新失败：{q.error}（显示上次读取结果）
+        </p>
+      )}
+      {q?.readAt ? (
+        <p className="mt-0.5 text-[10px] text-white/30">上次读取：{formatTime(q.readAt)}</p>
+      ) : null}
+    </div>
+  );
+}
+
 export function MuseAccountPoolCard({ className = "" }: { className?: string }) {
   const { pool, summary } = useAccountPool();
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -77,6 +210,8 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"info" | "ok" | "err">("info");
+  const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
+  const [refreshingAll, setRefreshingAll] = useState(false);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -84,9 +219,61 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
     return () => window.clearTimeout(timer);
   }, [confirmDeleteId]);
 
+  // v0.9.8: silently refresh stale/missing quota snapshots for all accounts
+  // once the card is shown (no-op on plain web without the native bridge).
+  const accountIdsKey = pool.accounts.map((a) => a.id).join(",");
+  useEffect(() => {
+    if (!pool.accounts.length) return;
+    void refreshStaleAccountQuotas(5 * 60 * 1000).catch(() => undefined);
+  }, [accountIdsKey, pool.activeId]);
+
   const show = (text: string, tone: "info" | "ok" | "err" = "info") => {
     setMessage(text);
     setMessageTone(tone);
+  };
+
+  const markRefreshing = (id: string, on: boolean) => {
+    setRefreshingIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const doRefresh = async (acc: MusePoolAccount) => {
+    if (refreshingIds.has(acc.id)) return;
+    markRefreshing(acc.id, true);
+    try {
+      const res = await refreshAccountQuota(acc.id, { allowBrowserFetch: true });
+      if (res.ok) show(`已刷新「${acc.label}」额度`, "ok");
+      else show(`「${acc.label}」暂未读取到额度：${res.error ?? "未知原因"}`, "err");
+    } finally {
+      markRefreshing(acc.id, false);
+    }
+  };
+
+  const doRefreshAll = async () => {
+    if (refreshingAll) return;
+    setRefreshingAll(true);
+    show("正在刷新全部账号额度…", "info");
+    try {
+      const res = await refreshAllAccountQuotas();
+      if (res.ok > 0 && res.failed === 0) {
+        show(`已刷新 ${res.ok} 个账号的额度`, "ok");
+      } else if (res.ok > 0) {
+        show(
+          `已刷新 ${res.ok} 个账号，${res.failed} 个暂未读取到${res.errors.length ? `：${res.errors.slice(0, 2).join("；")}` : ""}`,
+          "info",
+        );
+      } else if (res.failed > 0) {
+        show(`未能读取到额度${res.errors.length ? `：${res.errors.slice(0, 2).join("；")}` : ""}`, "err");
+      } else {
+        show("账号池还是空的", "info");
+      }
+    } finally {
+      setRefreshingAll(false);
+    }
   };
 
   const doSwitch = (id: string) => {
@@ -166,6 +353,11 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
       aria-label="Muse 账号池"
     >
       <div className="flex flex-wrap items-center gap-2">
+        <img
+          src={museLogo}
+          alt="Muse"
+          className="h-7 w-7 shrink-0 rounded-[9px] object-cover shadow-[0_2px_6px_rgba(15,76,129,0.18)]"
+        />
         <p className="text-sm font-bold text-white">Muse 账号池</p>
         <span
           className="rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-0.5 text-[11px] font-semibold text-cyan-200"
@@ -178,6 +370,15 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
             当前：{summary.activeLabel}
           </span>
         )}
+        <button
+          type="button"
+          aria-label="刷新全部账号额度"
+          disabled={refreshingAll || pool.accounts.length === 0}
+          onClick={() => void doRefreshAll()}
+          className="ml-auto min-h-8 shrink-0 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200 disabled:opacity-45"
+        >
+          {refreshingAll ? "刷新中…" : "全部刷新"}
+        </button>
       </div>
 
       {/* Auto-switch toggle */}
@@ -212,79 +413,81 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
         <ul className="mt-3 space-y-2" aria-label="账号池账号列表">
           {pool.accounts.map((acc) => {
             const editing = editingId === acc.id;
+            const displayStatus = deriveDisplayStatus(acc);
+            const statusLabel = STATUS_LABEL[displayStatus];
+            const subtitle = identitySubtitle(acc);
+            const refreshing = refreshingIds.has(acc.id);
             return (
               <li
                 key={acc.id}
-                className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5"
+                className="rounded-2xl border border-white/10 bg-white/[0.04] px-3 py-2.5"
                 aria-label={`账号 ${acc.label}`}
               >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${STATUS_CLASS[acc.status]}`}
-                  >
-                    {STATUS_LABEL[acc.status]}
-                  </span>
-                  {editing ? (
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <input
-                        aria-label="账号备注输入框"
-                        value={editingLabel}
-                        onChange={(e) => setEditingLabel(e.target.value)}
-                        maxLength={60}
-                        autoComplete="off"
-                        className="min-h-8 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-2 text-xs text-white outline-none focus:border-cyan-300"
-                      />
-                      <button
-                        type="button"
-                        aria-label="保存账号备注"
-                        onClick={() => saveRename(acc.id)}
-                        className="min-h-8 shrink-0 rounded-full bg-cyan-300 px-2.5 text-[11px] font-bold text-black"
-                      >
-                        保存
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="取消编辑账号备注"
-                        onClick={() => {
-                          setEditingId(null);
-                          setEditingLabel("");
-                        }}
-                        className="min-h-8 shrink-0 rounded-full border border-white/15 px-2.5 text-[11px] text-white/70"
-                      >
-                        取消
-                      </button>
-                    </span>
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate text-xs font-bold text-white">
-                      {acc.label}
-                      {acc.email && acc.email !== acc.label && (
-                        <span className="ml-1.5 font-normal text-white/45">{acc.email}</span>
+                {/* Top row: Muse logo + label + status pill + real identity subtitle */}
+                <div className="flex items-start gap-2.5">
+                  <img
+                    src={museLogo}
+                    alt=""
+                    aria-hidden="true"
+                    className="mt-0.5 h-7 w-7 shrink-0 rounded-[8px] object-cover"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {editing ? (
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <input
+                            aria-label="账号备注输入框"
+                            value={editingLabel}
+                            onChange={(e) => setEditingLabel(e.target.value)}
+                            maxLength={60}
+                            autoComplete="off"
+                            className="min-h-8 min-w-0 flex-1 rounded-lg border border-white/15 bg-black/25 px-2 text-xs text-white outline-none focus:border-cyan-300"
+                          />
+                          <button
+                            type="button"
+                            aria-label="保存账号备注"
+                            onClick={() => saveRename(acc.id)}
+                            className="min-h-8 shrink-0 rounded-full bg-cyan-300 px-2.5 text-[11px] font-bold text-black"
+                          >
+                            保存
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="取消编辑账号备注"
+                            onClick={() => {
+                              setEditingId(null);
+                              setEditingLabel("");
+                            }}
+                            className="min-h-8 shrink-0 rounded-full border border-white/15 px-2.5 text-[11px] text-white/70"
+                          >
+                            取消
+                          </button>
+                        </span>
+                      ) : (
+                        <>
+                          <span className="min-w-0 max-w-full truncate text-xs font-bold text-white">
+                            {acc.label}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${STATUS_CLASS[displayStatus]}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </>
                       )}
-                    </span>
-                  )}
-                  {!editing && (
-                    <button
-                      type="button"
-                      aria-label={`重命名账号 ${acc.label}`}
-                      onClick={() => {
-                        setEditingId(acc.id);
-                        setEditingLabel(acc.label);
-                      }}
-                      className="min-h-8 shrink-0 rounded-full border border-white/10 px-2.5 text-[11px] text-white/55"
-                    >
-                      改名
-                    </button>
-                  )}
+                    </div>
+                    {!editing && subtitle && (
+                      <p className="mt-0.5 truncate text-[10px] text-white/45" title={subtitle}>
+                        {subtitle}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
-                {(acc.status === "exhausted" || acc.status === "invalid") &&
-                  (acc.exhaustedReason || acc.exhaustedAt) && (
-                    <p className="mt-1.5 break-words text-[10px] leading-relaxed text-white/45">
-                      {acc.exhaustedReason ? `${acc.exhaustedReason} · ` : ""}
-                      {formatTime(acc.exhaustedAt)}
-                    </p>
-                  )}
+                {/* Middle row: live quota bar + reset time + top-up */}
+                <QuotaBlock acc={acc} refreshing={refreshing} />
 
+                {/* Bottom action row: horizontal compact pills */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {acc.status === "standby" && (
                     <button
@@ -301,16 +504,38 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                       type="button"
                       aria-label={`恢复账号 ${acc.label} 可用`}
                       onClick={() => doReset(acc.id)}
-                      className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-3 text-[11px] font-semibold text-cyan-200"
+                      className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200"
                     >
                       恢复可用
                     </button>
                   )}
                   <button
                     type="button"
+                    aria-label={`刷新账号 ${acc.label} 额度`}
+                    disabled={refreshing}
+                    onClick={() => void doRefresh(acc)}
+                    className="min-h-8 rounded-full border border-cyan-300/30 bg-cyan-300/10 px-2.5 text-[11px] font-semibold text-cyan-200 disabled:opacity-50"
+                  >
+                    {refreshing ? "读取中…" : "刷新额度"}
+                  </button>
+                  {!editing && (
+                    <button
+                      type="button"
+                      aria-label={`重命名账号 ${acc.label}`}
+                      onClick={() => {
+                        setEditingId(acc.id);
+                        setEditingLabel(acc.label);
+                      }}
+                      className="min-h-8 rounded-full border border-white/10 px-2.5 text-[11px] text-white/55"
+                    >
+                      改名
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     aria-label={`删除账号 ${acc.label}`}
                     onClick={() => doDelete(acc.id)}
-                    className={`ml-auto min-h-8 rounded-full border px-3 text-[11px] font-semibold ${
+                    className={`ml-auto min-h-8 rounded-full border px-2.5 text-[11px] font-semibold ${
                       confirmDeleteId === acc.id
                         ? "border-rose-300/50 bg-rose-400/20 text-rose-200"
                         : "border-white/10 text-white/55"

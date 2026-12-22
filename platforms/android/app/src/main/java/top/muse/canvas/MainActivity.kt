@@ -514,6 +514,16 @@ class MainActivity : Activity() {
                         .put("error", e.message ?: e.javaClass.simpleName).toString()
                 }
             }
+            /**
+             * v0.9.8: per-account request with an EXPLICIT Cookie header, so
+             * the account pool can read every standby account's live Muse
+             * quota + real name without changing the active CookieManager
+             * session. Only https://muse.ai / *.muse.ai are allowed; cookies
+             * are never logged.
+             */
+            @android.webkit.JavascriptInterface
+            fun fetchWithCookie(url: String, optionsJson: String): String =
+                MuseAccountPool.fetchWithCookie(url, optionsJson).toString()
         }, "MuseAndroid")
 
         root.addView(webView, FrameLayout.LayoutParams(

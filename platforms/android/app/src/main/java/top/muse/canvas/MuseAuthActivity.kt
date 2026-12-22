@@ -794,7 +794,7 @@ class MuseAuthActivity : Activity() {
         val oldProfile = try { JSONObject(prefs.getString(PREF_PROFILE, "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         // Prefer freshly extracted values, keep previously saved ones missing now.
         val merged = JSONObject()
-        for (k in listOf("name", "email", "avatarUrl")) {
+        for (k in listOf("name", "email", "avatarUrl", "id", "username")) {
             val v = profile.optString(k, "").ifBlank { oldProfile.optString(k, "") }
             if (v.isNotBlank()) merged.put(k, v)
         }

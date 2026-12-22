@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Menu, dialog, shell, ipcMain, session } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const https = require("https");
 
 let win = null;
 let settingsWin = null;
@@ -184,6 +185,123 @@ async function museFetchJson(url, optionsJson) {
       error: e && e.message ? e.message : String(e),
     });
   }
+}
+
+// v0.9.8: per-account Muse request with an EXPLICIT Cookie / Bearer header
+// (reads standby accounts' quota + name without touching the active Electron
+// session partition cookies). Only https://muse.ai / *.muse.ai are allowed;
+// cookies are never logged.
+function museFetchWithCookieJson(url, optionsJson) {
+  return new Promise((resolve) => {
+    let opts = {};
+    try {
+      opts = JSON.parse(String(optionsJson || "{}")) || {};
+    } catch {
+      opts = {};
+    }
+    const method = String(opts.method || "GET").toUpperCase();
+    const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 20000, 3000), 60000);
+    const cookieHeader = String(opts.cookieHeader || "").trim();
+    const token = String(opts.token || "").trim();
+    const headers = { ...(opts.headers || {}) };
+    const lowerKeys = Object.keys(headers).map((k) => k.toLowerCase());
+    if (!lowerKeys.includes("user-agent")) {
+      headers["User-Agent"] =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    }
+    if (!lowerKeys.includes("origin")) headers.Origin = "https://muse.ai";
+    if (!lowerKeys.includes("referer")) headers.Referer = "https://muse.ai/";
+    if (cookieHeader) headers.Cookie = cookieHeader;
+    if (token && !lowerKeys.includes("authorization")) headers.Authorization = `Bearer ${token}`;
+
+    const isValidHost = (h) => h === "muse.ai" || (h || "").endsWith(".muse.ai");
+    const isAuthHost = (h) => h === "auth.muse.ai" || (h || "").endsWith(".auth.muse.ai");
+    const bodyBuf =
+      method === "GET" || method === "HEAD" || opts.body == null
+        ? null
+        : Buffer.from(String(opts.body), "utf8");
+    if (bodyBuf && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+      headers["Content-Type"] = "text/plain;charset=UTF-8";
+    }
+    if (bodyBuf) headers["Content-Length"] = String(bodyBuf.length);
+
+    let redirects = 0;
+    const run = (targetUrl) => {
+      let u;
+      try {
+        u = new URL(targetUrl);
+      } catch (e) {
+        resolve(JSON.stringify({ ok: false, status: 0, body: "", error: "无效 URL" }));
+        return;
+      }
+      if (u.protocol !== "https:" || !isValidHost(u.hostname.toLowerCase())) {
+        resolve(
+          JSON.stringify({ ok: false, status: 0, body: "", error: "只允许请求 https://muse.ai 或 *.muse.ai" }),
+        );
+        return;
+      }
+      const req = https.request(
+        {
+          method,
+          hostname: u.hostname,
+          port: 443,
+          path: `${u.pathname}${u.search}`,
+          headers,
+          timeout: timeoutMs,
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () => {
+            const status = res.statusCode || 0;
+            const location = res.headers.location || "";
+            if (status >= 300 && status < 400 && location && redirects < 3) {
+              let next;
+              try {
+                next = new URL(location, targetUrl);
+              } catch {
+                next = null;
+              }
+              const nh = (next && next.hostname ? next.hostname : "").toLowerCase();
+              if (next && isValidHost(nh) && !isAuthHost(nh)) {
+                redirects += 1;
+                run(next.toString());
+                return;
+              }
+              resolve(JSON.stringify({ ok: false, status, body: "", finalUrl: targetUrl, location }));
+              return;
+            }
+            const body = status >= 300 && status < 400 ? "" : Buffer.concat(chunks).toString("utf8");
+            resolve(
+              JSON.stringify({
+                ok: status >= 200 && status < 300,
+                status,
+                body,
+                finalUrl: targetUrl,
+                location,
+              }),
+            );
+          });
+        },
+      );
+      req.on("timeout", () => {
+        req.destroy(new Error("timeout"));
+      });
+      req.on("error", (e) => {
+        resolve(
+          JSON.stringify({
+            ok: false,
+            status: 0,
+            body: "",
+            error: e && e.message ? e.message : String(e),
+          }),
+        );
+      });
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+    };
+    run(String(url));
+  });
 }
 
 // Probe each candidate slug in order until one answers HTTP 2xx, then read
@@ -435,6 +553,9 @@ ipcMain.handle("muse-logout", async () => {
   notifyMuseAuthChanged(await computeMuseAuthStatus());
 });
 ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
+ipcMain.handle("muse-fetch-with-cookie", async (_event, url, optionsJson) =>
+  museFetchWithCookieJson(url, optionsJson),
+);
 
 // 「粘贴 Cookie / Token 绑定」 — auto-detect Cookie-Editor JSON / raw Cookie
 // header / Bearer token, write into the persisted Electron session, and return

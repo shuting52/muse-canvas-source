@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld("MuseDesktop", {
   importMuseCredentials: (raw) => ipcRenderer.invoke("muse-import-credentials", raw),
   logoutMuse: () => ipcRenderer.invoke("muse-logout"),
   museFetch: (url, optionsJson) => ipcRenderer.invoke("muse-fetch", url, optionsJson),
+  fetchWithCookie: (url, optionsJson) => ipcRenderer.invoke("muse-fetch-with-cookie", url, optionsJson),
   onAuthChanged: (cb) => {
     if (typeof cb !== "function") return;
     const listener = (_event, status) => {
