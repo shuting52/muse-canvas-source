@@ -42,6 +42,12 @@ import {
   type DirectCanvasOp,
 } from "./standalone/directCanvas";
 import {
+  CANVAS_BUILT_AUTOCLOSE_DELAY_MS,
+  canvasBuiltToastText,
+  createCanvasBuiltAutoCloser,
+  type CanvasBuiltAutoCloser,
+} from "./standalone/canvasBuiltAutoClose";
+import {
   AUTOPILOT_EVENT,
   autopilotFailedNodeIds,
   autopilotStageLabel,
@@ -5430,7 +5436,47 @@ export function CanvasWorkspace({
     for (const item of publishQueue) seenPublishIdsRef.current.add(item.id);
   }, [publishQueue]);
 
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(""), 3000);
+  }, []);
+
+  // v0.10.5: id of the Agent run currently executing (fed by AgentPanel), so
+  // the backend canvas-poll path can key its one-time auto-close per run.
+  const agentActiveRunIdRef = useRef<string | null>(null);
+
+  // v0.10.5: auto-close the full-screen Agent panel ~600ms after a fresh
+  // build actually created nodes on the canvas (per-runId once-guard).
+  // The workspace remounts per canvasId, so the guard + timer belong to one
+  // canvas; unmount / canvas switch resets them.
+  const canvasAutoCloseRef = useRef<CanvasBuiltAutoCloser | null>(null);
+  if (!canvasAutoCloseRef.current) {
+    canvasAutoCloseRef.current = createCanvasBuiltAutoCloser({
+      isPanelOpen: () => Boolean(stateRef.current.agentOpen),
+      delayMs: CANVAS_BUILT_AUTOCLOSE_DELAY_MS,
+      onAutoClose: (event) => {
+        setAgentOpen(false);
+        let autopilotRunning = false;
+        try {
+          const auto = getAutopilotState(canvasId);
+          const summary = autopilotStageLabel(stateRef.current.nodes, auto);
+          autopilotRunning =
+            auto.enabled &&
+            summary.total > 0 &&
+            summary.running + summary.pending > 0 &&
+            summary.failed < summary.total;
+        } catch {
+          /* ignore autopilot probe */
+        }
+        showToast(canvasBuiltToastText(event.createdNodeCount, autopilotRunning));
+      },
+    });
+  }
+
   const openAgent = useCallback((signal?: Omit<NonNullable<AgentSignal>, "seq">) => {
+    // Explicit user re-open: never auto-collapse the panel right after.
+    canvasAutoCloseRef.current?.cancelPending();
     setAgentOpen(true);
     setStudioOpen(false);
     setRailPanel(null);
@@ -5439,6 +5485,7 @@ export function CanvasWorkspace({
   }, []);
 
   const openStudio = useCallback(() => {
+    canvasAutoCloseRef.current?.cancelPending();
     setStudioOpen(true);
     setAgentOpen(false);
     setRailPanel(null);
@@ -5446,11 +5493,62 @@ export function CanvasWorkspace({
     setStartCardsOpen(false);
   }, []);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(""), 3000);
+  const closeAgentPanel = useCallback(() => {
+    canvasAutoCloseRef.current?.cancelPending();
+    setAgentOpen(false);
   }, []);
+
+  // Cancel a pending auto-close cleanly when the panel is closed by any
+  // path, another panel takes over, or the canvas changes / unmounts.
+  useEffect(() => {
+    if (!agentOpen) canvasAutoCloseRef.current?.cancelPending();
+  }, [agentOpen]);
+  useEffect(() => {
+    if (
+      studioOpen ||
+      publishOpen ||
+      skillCenterOpen ||
+      powerToolsKind ||
+      apiKeysOpen ||
+      artTextOpen ||
+      ecommerceMasterOpen ||
+      dramaMasterOpen ||
+      inspirationOpen ||
+      usageOpen ||
+      startCardsOpen ||
+      templatePickerOpen ||
+      reviewListOpen
+    ) {
+      canvasAutoCloseRef.current?.cancelPending();
+    }
+  }, [
+    studioOpen,
+    publishOpen,
+    skillCenterOpen,
+    powerToolsKind,
+    apiKeysOpen,
+    artTextOpen,
+    ecommerceMasterOpen,
+    dramaMasterOpen,
+    inspirationOpen,
+    usageOpen,
+    startCardsOpen,
+    templatePickerOpen,
+    reviewListOpen,
+  ]);
+  useEffect(() => {
+    return () => {
+      canvasAutoCloseRef.current?.reset();
+    };
+  }, [canvasId]);
+
+  const handleAgentRunActiveChange = useCallback(
+    (active: boolean, activeRunId?: string | null) => {
+      agentActiveRunIdRef.current = activeRunId ?? null;
+      setAgentActive(active);
+    },
+    [],
+  );
 
   // 节点加入对话： open the Agent panel with these nodes as reference
   // chips in the composer (node id + type + title + prompt/media),
@@ -6523,8 +6621,13 @@ export function CanvasWorkspace({
       let edgesAdded = 0;
       const createdIds: string[] = [];
       const createdByRun = new Map<string, string[]>();
+      // v0.10.5: nodes ACTUALLY added to the live canvas in this apply, per
+      // runId — the signal that a fresh build landed (0 = updates/backfill
+      // only, never auto-closes the Agent panel).
+      const freshCreatedByRun = new Map<string, number>();
       for (const op of ops) {
         const runNodes: string[] = [];
+        let opCreated = 0;
         for (const rawNode of op.nodes ?? []) {
           const node = rawNode as unknown as CanvasNode;
           const id = typeof node.id === "string" ? node.id : "";
@@ -6540,6 +6643,13 @@ export function CanvasWorkspace({
           createdIds.push(id);
           runNodes.push(id);
           created += 1;
+          opCreated += 1;
+        }
+        if (opCreated > 0 && op.runId) {
+          freshCreatedByRun.set(
+            op.runId,
+            (freshCreatedByRun.get(op.runId) ?? 0) + opCreated,
+          );
         }
         if (runNodes.length && op.runId) {
           const list = createdByRun.get(op.runId) ?? [];
@@ -6593,6 +6703,15 @@ export function CanvasWorkspace({
         void frameTimer;
       } else if (updated > 0) {
         showToast(`Muse 已回填 ${updated} 个节点的生成内容`);
+      }
+      // v0.10.5: a fresh build run actually created nodes → fire onCanvasBuilt
+      // (guarded per runId inside so re-renders / polling / reopened history
+      // never collapse the panel again). App waits ~600ms, then closes the
+      // Agent panel and leaves autopilot running on the visible canvas.
+      if (freshCreatedByRun.size > 0) {
+        for (const [runId, createdNodeCount] of freshCreatedByRun) {
+          canvasAutoCloseRef.current?.onCanvasBuilt({ runId, createdNodeCount });
+        }
       }
       return true;
     },
@@ -9064,6 +9183,23 @@ export function CanvasWorkspace({
         if (freshGroups.length) setGroups([...current.groups, ...freshGroups]);
         if (fresh.length > 0) {
           showToast(`Agent 已在画布建好 ${fresh.length} 个新节点`);
+          // v0.10.5: backend Agent builds commit fresh nodes through this
+          // poll (direct mode fires from applyDirectCanvasOps instead — skip
+          // it here so one build never keys two auto-closes).
+          let directMode = false;
+          try {
+            directMode = getMuseConnectionMode() === "direct";
+          } catch {
+            /* ignore connection-mode probe */
+          }
+          if (!directMode) {
+            canvasAutoCloseRef.current?.onCanvasBuilt({
+              runId:
+                agentActiveRunIdRef.current ||
+                `server-build-${fresh[0]?.id ?? "batch"}`,
+              createdNodeCount: fresh.length,
+            });
+          }
         }
         // 待发布 results/copies the Agent wrote back: per item the
         // newer updatedAt wins, so local edits are never clobbered.
@@ -12136,7 +12272,7 @@ export function CanvasWorkspace({
         if (o.startCardsOpen && o.nodes.length > 0) { setStartCardsOpen(false); return; }
         if (o.detailNodeId) { setDetailNodeId(null); return; }
         if (editing) return;
-        if (o.agentOpen) { setAgentOpen(false); return; }
+        if (o.agentOpen) { closeAgentPanel(); return; }
         if (o.studioOpen) { setStudioOpen(false); return; }
         closeMenus();
         setSelectedIds([]);
@@ -16347,17 +16483,17 @@ export function CanvasWorkspace({
         permission={permission}
         signal={agentSignal}
         nodes={nodes}
-        onClose={() => setAgentOpen(false)}
+        onClose={closeAgentPanel}
         onCreateMediaNode={createMediaNodeFromAttachment}
         onApplyDirectCanvasOps={applyDirectCanvasOps}
-        onRunActiveChange={setAgentActive}
+        onRunActiveChange={handleAgentRunActiveChange}
         onLocateNode={(nodeId) => {
           const node = stateRef.current.nodes.find((n) => n.id === nodeId);
           if (!node) {
             showToast("这个节点已经不在画布上了");
             return;
           }
-          if (stateRef.current.size.w <= 768) setAgentOpen(false);
+          if (stateRef.current.size.w <= 768) closeAgentPanel();
           locateNode(node);
         }}
         onOpenStudio={openStudio}

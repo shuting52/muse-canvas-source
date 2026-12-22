@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.10.4（原项目独立版）
+# Muse无限画布 Windows 版 v0.10.5（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.10.5（2026-12-22）**：同步安卓 v0.10.5：画布搭好后自动收起 Agent 面板——Muse 蓝图 / 后端 Agent 真正在画布上建出节点后约 0.6 秒自动收起全屏 Agent 面板回到画布，轻提示「已搭好画布（N 个节点），正在全自动生成…」；按 runId 去重每个运行仅收起一次，0 个新节点或纯文字回复不触发，手动关闭 / 打开其他面板 / 切换画布取消待执行收起；版本号 0.10.5。
 
 - **v0.10.4（2026-12-22）**：同步安卓 v0.10.4：深度修复视频直连生成——等待视频期间 WS 断线改为退避自动重连并继续轮询 /chat/history；下载前自动重连重试（视频/音频超时 180s）；媒体提取支持 sandbox://workspace/、/media/...、外部 https CDN 直链、{ video_url } / { url+mime_type } 对象与 data:video/...；大媒体（>512KB 或所有视频/音频）存入 IndexedDB 并仅存 idb-media:// 小引用（QuotaExceeded 逐级瘦身兜底）；失败卡片显示真实错误；视频提示词明确要求 MP4；版本号 0.10.4。
 

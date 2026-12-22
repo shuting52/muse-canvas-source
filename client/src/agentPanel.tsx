@@ -230,7 +230,9 @@ export function AgentPanel({
   // the live React canvas state. Returns false if the canvas isn't ready yet
   // (the ops stay queued and are retried on the next poll).
   onApplyDirectCanvasOps?: (ops: DirectCanvasOp[]) => boolean;
-  onRunActiveChange: (active: boolean) => void;
+  // v0.10.5: also report the active run id so App can key its one-time
+  // Agent-panel auto-close per run (backend canvas-poll path).
+  onRunActiveChange: (active: boolean, activeRunId?: string | null) => void;
   onLocateNode: (nodeId: string) => void;
   onOpenStudio: () => void;
   showToast: (msg: string) => void;
@@ -362,7 +364,7 @@ export function AgentPanel({
   }, [open, fetchData, fetchSkills]);
 
   useEffect(() => {
-    onRunActiveChange(Boolean(activeRun));
+    onRunActiveChange(Boolean(activeRun), activeRun?.id ?? null);
   }, [activeRun, onRunActiveChange]);
 
   useEffect(() => {
