@@ -4,7 +4,7 @@ v0.11.2：客户端安全加固（R8 混淆 + 防重签 + 加密存储 + 退避�
 - 🔐 加密原生授权存储（防改 localStorage 绕过）：授权记录保存在 Android 私有加密存储（AndroidKeyStore AES-256-GCM 密钥 muse_canvas_lic_key + 私有 SharedPreferences muse_lic_sec，GCM AAD 绑定本机设备指纹；极端 ROM Keystore 不可用时回退 HMAC 派生的设备绑定 AES-GCM）。新增 saveLicenseRecord / loadLicenseRecord / clearLicenseRecord 桥接方法；Android 端优先使用原生加密存储，自动把旧版 localStorage 有效记录迁移进原生加密存储并删除明文副本；换机复制或篡改的记录会被干净拒绝。
 - ⏳ 防爆破退避冷却（防连点）：连续 /activate 失败按 3s → 10s → 30s → 60s → 300s 指数退避并跨刷新持久化（Android 走原生加密存储 / Web 走 localStorage）；手绘按钮实时倒计时「请等待 Xs 后重试」；有效激活立即重置计数。真正的防爆破限流仍由服务端（加固版 Cloudflare Worker）负责。
 - 🔏 Ed25519 服务端令牌验签就绪：内置 verifyServerToken(token, publicKeySpkiB64)（Web Crypto Ed25519 + @noble/curves 纯验签回退），严格验签、exp 与 mh === machineHash；LICENSE_ED25519_PUBLIC_KEY_B64 暂为空（未伪造公钥），保持与现网 https://license.chengshuting.eu.cc 完全兼容，待加固 Worker 部署后填入真实公钥即可无缝启用。
-- 🗜️ R8 / ProGuard 代码压缩与混淆：release 构建启用 isMinifyEnabled / isShrinkResources，只保留 @JavascriptInterface 桥接（MainActivity$*、NativeWsBridge、MuseAccountPool、LicenseBridge、KeepAliveService、MuseSpace、MuseCredentials、GlassDialogs）及 OkHttp / Kotlin 反射所需规则，内部逻辑干净混淆；CI「Build Android APK」同步改为 assembleRelease。
+- 🗜️ R8 / ProGuard 代码压缩与混淆：release 构建启用 isMinifyEnabled / isShrinkResources，只保留 @JavascriptInterface 桥接（MainActivity$*、NativeWsBridge、MuseAccountPool、LicenseBridge、KeepAliveService、MuseSpace、MuseCredentials、GlassDialogs）及 OkHttp / Kotlin 反射所需规则，内部逻辑干净混淆（本地离线 assembleRelease 已通过并校验签名与混淆产物；CI 工作流切换 assembleRelease 的补丁已备好，因当前 GitHub App 缺少 workflows 权限暂未写入仓库）。
 - 保留 v0.11.1 的手绘可爱卡密弹窗、**** 脱敏、纯白极简首页、音画同步与 KeepAliveService 后台保活。
 - 版本号 0.11.2（versionCode 41），继续使用同一永久发布签名证书（v1+v2+v3）。
 - Windows 安装包同步升级到 v0.11.2。
