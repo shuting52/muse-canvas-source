@@ -118,8 +118,6 @@ import {
 } from "./liquidGlass";
 import {
   WatermarkImportModal,
-  WatermarkSettingsCard,
-  WM_SETTINGS_JUMP_KEY,
   WM_PENDING_KEY,
   type WatermarkInsertPayload,
 } from "./WatermarkImportModal";
@@ -692,6 +690,7 @@ type HotModel = {
   id:
     | "auto"
     | "video"
+    | "muse-video-2.0"
     | "image"
     | "audio"
     | "kling"
@@ -707,12 +706,15 @@ type HotModel = {
   badge: string;
   /** Which modelByKind bucket this card writes in muse-canvas-gen-prefs-v1. */
   prefKind?: "video" | "image" | "audio";
+  /** v0.11.6: stored genModel value when it differs from the display name. */
+  modelValue?: string;
   /** External models route through the user's configured API Key / backend. */
   external?: boolean;
 };
 
 const HOT_MODELS: HotModel[] = [
   { id: "auto", name: "智能模型", desc: "全自动调度", badge: "一键出片" },
+  { id: "muse-video-2.0", name: "Muse Video 2", desc: "30s 音画同步", badge: "新", prefKind: "video", modelValue: "muse-video-2.0" },
   { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
   { id: "image", name: "Muse Image", desc: "高质量生图", badge: "2K 高清", prefKind: "image" },
   { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
@@ -729,7 +731,7 @@ const HOT_MODELS: HotModel[] = [
 ];
 
 function hotModelIcon(id: HotModel["id"]) {
-  if (id === "video") return <IconVideo size={22} />;
+  if (id === "video" || id === "muse-video-2.0") return <IconVideo size={22} />;
   if (id === "image") return <IconImage size={22} />;
   if (id === "audio") return <IconAudio size={22} />;
   if (id === "kling" || id === "veo3" || id === "sora2" || id === "seedance" || id === "wan" || id === "runway") {
@@ -757,7 +759,7 @@ function persistHotModelPick(id: HotModel["id"]): void {
       prev.audio = "智能模型";
       prev.text = "智能模型";
     } else if (picked.prefKind) {
-      prev[picked.prefKind] = picked.name;
+      prev[picked.prefKind] = picked.modelValue ?? picked.name;
     }
     localStorage.setItem(
       GEN_PREFS_KEY,
@@ -892,9 +894,8 @@ export function HomePage({
   const [tab, setTab] = useState<HomeTab>("home");
   // v0.10.1: 设置页「直连模式」默认折叠收纳（与账号池卡片一致，打开设置页清爽可扫）。
   const [directOpen, setDirectOpen] = useState(false);
-  // v0.11.5: 首页「去水印」弹窗 + 设置页无水印下载服务卡片展开信号
+  // v0.11.6: 首页「去水印」弹窗（内置免配置解析，无任何服务/API 设置）
   const [wmOpen, setWmOpen] = useState(false);
-  const [wmSettingsSignal, setWmSettingsSignal] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
@@ -963,7 +964,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.11.5");
+  const [versionName, setVersionName] = useState("0.11.6");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1104,7 +1105,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.11.5");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.11.6");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1195,24 +1196,6 @@ export function HomePage({
       scrollRef.current?.scrollTo({ top: 0 });
     }, 0);
   }, []);
-
-  // v0.11.5: 画布去水印弹窗点「去配置」→ 回主页自动切到设置并展开「无水印下载服务」
-  useEffect(() => {
-    try {
-      if (localStorage.getItem(WM_SETTINGS_JUMP_KEY)) {
-        localStorage.removeItem(WM_SETTINGS_JUMP_KEY);
-        switchTab("me");
-        setWmSettingsSignal((n) => n + 1);
-        window.setTimeout(() => {
-          document
-            .getElementById("wm-settings-card")
-            ?.scrollIntoView({ behavior: "smooth", block: "center" });
-        }, 160);
-      }
-    } catch {
-      /* localStorage unavailable */
-    }
-  }, [switchTab]);
 
   const startMuseLogin = useCallback(() => {
     if (museBusy) return;
@@ -3365,11 +3348,7 @@ export function HomePage({
       {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
       <MuseAccountPoolCard className="mt-4" />
 
-      {/* v0.11.5: 无水印下载服务（默认折叠，手绘涂鸦卡片） */}
-      <div id="wm-settings-card" className="scroll-mt-24">
-        <WatermarkSettingsCard className="mt-4" openSignal={wmSettingsSignal} />
-      </div>
-
+      {/* v0.11.6: 设置页不再有任何去水印服务/API 配置卡片 —— 解析全部内置 */}
       {/* v0.11.0: card-key license status + Android background keep-alive whitelist */}
       <LicenseStatusCard />
       <KeepAliveStatusCard />
@@ -3631,16 +3610,6 @@ export function HomePage({
           setWmOpen(false);
           setTab("home");
           window.setTimeout(() => scanRef.current?.click(), 120);
-        }}
-        onOpenParserSettings={() => {
-          setWmOpen(false);
-          switchTab("me");
-          setWmSettingsSignal((n) => n + 1);
-          window.setTimeout(() => {
-            document
-              .getElementById("wm-settings-card")
-              ?.scrollIntoView({ behavior: "smooth", block: "center" });
-          }, 120);
         }}
         showToast={(msg) => {
           setHotModelHint(msg);
@@ -4292,7 +4261,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.11.5</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.11.6</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

@@ -1,4 +1,6 @@
 // v0.11.5 — Watermark-free media downloader helpers (Android gallery + clipboard).
+// v0.11.6 — also routes built-in zero-config share-link parsing
+//           (`parseShareUrlAsync` → BuiltinMediaParser) on a background pool.
 //
 // Exposed through `window.MuseAndroid.*` (see MainActivity):
 //   • saveMediaToGalleryAsync(reqId, urlOrBase64, mimeType, fileName)
@@ -68,6 +70,11 @@ object MediaGalleryBridge {
         val js = "window.__museGalleryCallback && window.__museGalleryCallback(" +
             JSONObject.quote(reqId) + "," + JSONObject.quote(payload.toString()) + ")"
         runCatching { webView.post { runCatching { webView.evaluateJavascript(js, null) } } }
+    }
+
+    /** Enqueue one built-in share-link parse; answers `window.__museParseCallback`. */
+    fun parseShareUrlAsync(webView: WebView, reqId: String, url: String) {
+        BuiltinMediaParser.parseShareUrlAsync(webView, reqId, url)
     }
 
     /** Enqueue one gallery save; returns immediately (never blocks JS). */
@@ -158,10 +165,25 @@ object MediaGalleryBridge {
             return Pair(bytes, resolvedMime)
         }
         if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
+            val host = runCatching { java.net.URI(raw).host?.lowercase().orEmpty() }.getOrDefault("")
+            // Some platform CDNs (Bilibili / Douyin / Xiaohongshu / Kuaishou) check
+            // the Referer of the mobile browser that played the media.
+            val referer = when {
+                host.endsWith("bilibili.com") || host.endsWith("bilivideo.com") || host.endsWith("bilivideo.cn") ->
+                    "https://www.bilibili.com/"
+                host.endsWith("douyin.com") || host.endsWith("douyinvod.com") || host.endsWith("iesdouyin.com") ->
+                    "https://www.douyin.com/"
+                host.endsWith("xiaohongshu.com") || host.endsWith("xhscdn.com") ->
+                    "https://www.xiaohongshu.com/"
+                host.endsWith("kuaishou.com") || host.endsWith("kwaicdn.com") || host.endsWith("gifshow.com") ->
+                    "https://www.kuaishou.com/"
+                else -> null
+            }
             val request = Request.Builder()
                 .url(raw)
                 .header("User-Agent", UA)
                 .header("Accept", "*/*")
+                .apply { if (referer != null) header("Referer", referer) }
                 .build()
             http.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("媒体下载失败 HTTP ${resp.code}")

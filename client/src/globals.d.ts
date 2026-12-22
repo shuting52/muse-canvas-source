@@ -99,6 +99,14 @@ interface MuseNativeBridge {
   ) => void;
   /** Read clipboard text once (user tap only) → JSON { ok, text, url }. */
   peekClipboardUrl?: () => string;
+  // ---- v0.11.6 zero-config built-in share-link parsers (BuiltinMediaParser) ----
+  /** True when the Android APK ships built-in platform parsers (always true on v0.11.6+). */
+  hasBuiltinParser?: () => boolean;
+  /**
+   * Fire-and-forget built-in parse for a pasted share link (background OkHttp,
+   * never blocks JS). Result arrives at `window.__museParseCallback(reqId, resultJson)`.
+   */
+  parseShareUrlAsync?: (reqId: string, url: string) => void;
 }
 
 interface Window {
@@ -106,6 +114,8 @@ interface Window {
   MuseDesktop?: MuseNativeBridge;
   /** v0.11.5 gallery save callback: (reqId, resultJson). */
   __museGalleryCallback?: (reqId: string, resultJson: string) => void;
+  /** v0.11.6 built-in parser callback: (reqId, resultJson). */
+  __museParseCallback?: (reqId: string, resultJson: string) => void;
   __museAuthChanged?: () => void;
   /** Native WebSocket bridge -> JS event hook: (connId, type, payloadJson). */
   __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;

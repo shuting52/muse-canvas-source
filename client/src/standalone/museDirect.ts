@@ -1506,7 +1506,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.11.5",
+          version: "0.11.6",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -3246,6 +3246,7 @@ const BLUEPRINT_INSTRUCTION = [
   '{"title":"作品标题","nodes":[{"id":"n1","type":"script","title":"脚本","text":"..."},{"id":"n2","type":"image","title":"主图","prompt":"可直接用于生成的完整提示词","aspect":"9:16"}],"edges":[{"from":"n1","to":"n2"}]}',
   "节点 type 只能用 text/script/image/video/audio/compose（角色、场景都用 image）；prompt 写清主体/场景/光线/风格/镜头与时长；文字说明写在代码块外面。",
   "多个独立镜头视频（如 段1、段2…）请并列排布，不要把视频首尾连成依赖链——视频之间不需要互相等待，可以同时生成；只有需要参考上游角色图/场景图/分镜图时才把图片连到视频，需要把镜头拼成成片时再建一个 compose 节点把视频都连进去。",
+  "需要 15–30 秒长镜头或台词/音效与画面口型同步（音画同步）时，video 节点可写 \"model\":\"muse-video-2.0\"（Muse Video 2）、\"duration\":4–30（整数秒）、\"aspect\":\"9:16\"|\"16:9\"|\"3:4\"|\"4:3\"|\"1:1\"|\"21:9\"；Muse Video 2 输出 720p 24fps H.264 + AAC 原生音画同步。",
   "蓝图里的节点会直接建到我的画布上；需要生成的图片/视频，生成好后请直接把文件发我（或先发文字，生成好了再发给我）。",
 ].join("\n");
 
@@ -3662,7 +3663,12 @@ async function directSendAgentMessage(
 
     try {
       const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
-      const fullPrompt = wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt;
+      // v0.11.6: when the panel picked Muse Video 2, tell Muse explicitly.
+      const settingsModel = typeof settings?.model === "string" ? settings.model : "";
+      const museVideo2Note = normalizeMuseVideo2Model(settingsModel)
+        ? "\n【视频模型】本次视频请使用 Muse Video 2（muse-video-2.0）：时长 4–30 整秒（默认 10 秒）、画幅 9:16/16:9/3:4/4:3/1:1/21:9、720p 24fps H.264 + 原生音画同步 AAC 音轨（台词用引号标注说话人并口型逐字对齐，加入自然音效）。参考图 @Image1…@Image20 · 参考视频 @Video1…@Video5 · 参考音频 @Audio1…@Audio5；保留 @Video1 原声：Keep @Video1's original audio unchanged.；照搬 @Audio1 配乐：Copy the audio from @Audio1 as is.（不可与 previous_video 连用）。"
+        : "";
+      const fullPrompt = (wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt) + museVideo2Note;
       const res = await runWithAccountFailover(
         () =>
           driver.ask(fullPrompt, {
@@ -4207,6 +4213,9 @@ const DEFAULT_GENERATION_TIMINGS = {
   imageMs: 180000,
   imageSettleMs: 3000,
   videoMs: 480000,
+  // v0.11.6: Muse Video 2 (muse-video-2.0) 20–30s clips render in ~1–4+ min,
+  // so duration >= 20s waits at least 10 minutes.
+  videoLongMs: 600000,
   videoSettleMs: 3000,
   audioMs: 180000,
   audioSettleMs: 3000,
@@ -4309,6 +4318,45 @@ export function parseScriptShotsFromText(
   return shots;
 }
 
+// v0.11.6 — Muse Video 2 (muse-video-2.0): 4–30 whole seconds, 720p 24fps
+// H.264 + synchronized AAC audio, ratios 9:16 / 16:9 / 3:4 / 4:3 / 1:1 / 21:9.
+export function normalizeMuseVideo2Model(model: unknown): boolean {
+  const s = typeof model === "string" ? model.trim().toLowerCase() : "";
+  if (!s) return false;
+  return (
+    s === "muse-video-2.0" ||
+    s === "muse-video-2" ||
+    s === "muse video 2" ||
+    s.includes("muse video 2") ||
+    s.includes("muse-video-2") ||
+    s.includes("30s 音画同步")
+  );
+}
+
+export function clampMuseVideo2Duration(duration: number): number {
+  const n = Number.isFinite(duration) ? Math.round(duration) : 10;
+  return Math.min(30, Math.max(4, n));
+}
+
+const MUSE_VIDEO2_RATIOS = ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"] as const;
+
+export function normalizeMuseVideo2Ratio(aspect: string): string {
+  const raw = String(aspect ?? "").trim();
+  if ((MUSE_VIDEO2_RATIOS as readonly string[]).includes(raw)) return raw;
+  const map: Record<string, string> = {
+    "智能": "16:9",
+    "3:2": "16:9",
+    "2:3": "9:16",
+    "4:5": "3:4",
+    "竖版": "9:16",
+    "竖屏": "9:16",
+    "横版": "16:9",
+    "横屏": "16:9",
+    "方形": "1:1",
+  };
+  return map[raw] ?? "16:9";
+}
+
 function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
   const nodeType = job.nodeType;
   const params = job.params;
@@ -4316,6 +4364,7 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   const resolution = typeof params.resolution === "string" ? params.resolution : "2K";
   const duration = typeof params.duration === "number" ? params.duration : 10;
   const count = typeof params.count === "number" ? params.count : 1;
+  const model = typeof params.model === "string" ? params.model : "";
   const prompt = String(args.prompt ?? job.prompt ?? job.title ?? "").trim();
   const refs = Array.isArray(job.referenceMedia) ? job.referenceMedia : [];
   const refTitles = refs
@@ -4343,6 +4392,26 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
           ? (args.params as Record<string, unknown>).avPacing
           : null,
       );
+    // v0.11.6: Muse Video 2 (muse-video-2.0) — 4–30s synchronized audio-video.
+    const isMuseVideo2 = normalizeMuseVideo2Model(model);
+    if (isMuseVideo2) {
+      const videoDuration = clampMuseVideo2Duration(duration);
+      const ratio = normalizeMuseVideo2Ratio(aspect);
+      const refHint =
+        refs.length > 0
+          ? `参考素材已随本请求带入${refTitles.length ? `（${refTitles.map((t) => `「${t}」`).join("、")}）` : ""}：参考图请按 @Image1…@Image20 引用，参考视频按 @Video1…@Video5，参考音频按 @Audio1…@Audio5；保留 @Video1 原声用 "Keep @Video1's original audio unchanged."，照搬 @Audio1 配乐用 "Copy the audio from @Audio1 as is."（不可与 previous_video 连用）。`
+          : "参考素材：后续补参考图/参考视频/参考音频时请用 @Image1…@Image20 / @Video1…@Video5 / @Audio1…@Audio5 引用；保留 @Video1 原声用 \"Keep @Video1's original audio unchanged.\"，照搬 @Audio1 配乐用 \"Copy the audio from @Audio1 as is.\"（不可与 previous_video 连用）；需要无缝延续上一段视频时用 previous_video。";
+      return (
+        `请直接用你的视频生成工具生成一条视频（最终输出 MP4 视频文件），不要只写脚本、分镜或提示词，也不要反问。\n` +
+        `视频模型：Muse Video 2（muse-video-2.0，30 秒音画同步）。请务必用 Muse Video 2（muse-video-2.0）生成，不要换其他模型。\n` +
+        `画面要求：${prompt}\n` +
+        `画幅/比例：${ratio}（支持 9:16 / 16:9 / 3:4 / 4:3 / 1:1 / 21:9）；时长：${videoDuration} 秒（4–30 整秒）；分辨率：720p 24fps H.264 + 原生音画同步 AAC 音轨；数量：1 条。\n` +
+        `音画同步要求：台词用引号写明并标注说话人（例：小美：“别走！”），口型与台词逐字对齐（lip-sync），加入与画面匹配的自然环境音与动作音效（SFX），人声、音效与画面保持同一时间轴。\n` +
+        `${refHint}\n` +
+        (avBlock ? `${avBlock}\n` : "") +
+        `生成完成后，请务必把最终视频（.mp4 视频文件 / 视频卡片或附件）直接发给我；如果还在渲染，可以先回复“已开始生成”，完成后再把视频文件发回来。${refNote}`
+      );
+    }
     return (
       `请直接用你的视频生成工具生成一条视频（最终输出 MP4 视频文件），不要只写脚本、分镜或提示词，也不要反问。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；时长：${duration} 秒；分辨率：${resolution}；数量：1 条。\n` +
@@ -4364,8 +4433,7 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   return `请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
 }
 
-function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): DirectMediaRef[] {
-  if (nodeType === "image") return media.filter((m) => m.kind === "image");
+function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): DirectMediaRef[] {  if (nodeType === "image") return media.filter((m) => m.kind === "image");
   if (nodeType === "video" || nodeType === "compose") return media.filter((m) => m.kind === "video");
   if (nodeType === "audio") return media.filter((m) => m.kind === "audio");
   return media.filter((m) => m.kind === "image" || m.kind === "video" || m.kind === "audio");
@@ -4474,6 +4542,7 @@ type AsyncGenerationWaitResult = {
  * re-attaches to the new gateway, and `/chat/history` is polled right away.
  *
  *   - video / compose: wait up to timings.videoMs (default 8 min)
+ *   - video / compose with duration >= 20s (Muse Video 2 20–30s): timings.videoLongMs (default 10 min)
  *   - image / audio:   wait up to timings.imageMs / audioMs (default 3 min)
  */
 async function waitForAsyncGenerationMedia(params: {
@@ -4481,6 +4550,8 @@ async function waitForAsyncGenerationMedia(params: {
   messageId: string;
   /** v0.11.4: assistant reply ids of this turn (reply_to attribution). */
   assistantMessageIds?: string[];
+  /** v0.11.6: video duration (s) — 20–30s Muse Video 2 clips get the 10-min window. */
+  durationSec?: number;
   initialText: string;
   startedAt: number;
   signal?: AbortSignal;
@@ -4488,9 +4559,14 @@ async function waitForAsyncGenerationMedia(params: {
 }): Promise<AsyncGenerationWaitResult> {
   const driver = getDirectTurnDriver();
   const timings = generationTimings;
+  const longVideo =
+    (params.nodeType === "video" || params.nodeType === "compose") &&
+    (params.durationSec ?? 0) >= 20;
   const waitMs =
     params.nodeType === "video" || params.nodeType === "compose"
-      ? timings.videoMs
+      ? longVideo
+        ? timings.videoLongMs
+        : timings.videoMs
       : params.nodeType === "image"
         ? timings.imageMs
         : timings.audioMs;
@@ -4852,9 +4928,16 @@ async function directEnqueueGeneration(
       const instruction = buildGenerationPrompt(args, job);
       const isMedia = nodeType === "image" || nodeType === "video" || nodeType === "audio" || nodeType === "compose";
       const timings = generationTimings;
+      const jobDurationSec =
+        typeof job.params.duration === "number" && Number.isFinite(job.params.duration)
+          ? Math.round(job.params.duration)
+          : 10;
+      const longVideo = (nodeType === "video" || nodeType === "compose") && jobDurationSec >= 20;
       const timeoutMs =
         nodeType === "video" || nodeType === "compose"
-          ? timings.videoMs
+          ? longVideo
+            ? timings.videoLongMs
+            : timings.videoMs
           : nodeType === "image"
             ? timings.imageMs
             : nodeType === "audio"
@@ -4911,6 +4994,7 @@ async function directEnqueueGeneration(
           nodeType,
           messageId: r.messageId || "",
           assistantMessageIds: r.assistantMessageIds ?? [],
+          durationSec: jobDurationSec,
           initialText: replyText,
           startedAt: askStartedAt,
           signal: controller.signal,
@@ -5227,6 +5311,13 @@ export const __museDirectTestHooks = {
     const out: DirectMediaRef[] = [];
     extractMediaRefs(value, out);
     return out;
+  },
+  /* v0.11.6: prompt builder access for /workspace/.research/muse-video-2-test.ts */
+  buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
+    return buildGenerationPrompt(args, job);
+  },
+  defaultGenerationTimings(): typeof DEFAULT_GENERATION_TIMINGS {
+    return { ...DEFAULT_GENERATION_TIMINGS };
   },
   readJobs(): DirectJob[] {
     return readJobs();

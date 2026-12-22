@@ -439,6 +439,36 @@ class MainActivity : Activity() {
 
             // ---- v0.11.5 watermark-free downloader: gallery save + clipboard peek ----
             /**
+             * v0.11.6: true — built-in zero-config share-link parsers are shipped
+             * in the APK (BuiltinMediaParser.kt; no API / service configuration).
+             */
+            @android.webkit.JavascriptInterface
+            fun hasBuiltinParser(): Boolean = true
+
+            /**
+             * v0.11.6: fire-and-forget built-in share-link parse (OkHttp on a
+             * background thread pool; never blocks the WebView JS thread).
+             * Answers `window.__museParseCallback(reqId, resultJson)`.
+             */
+            @android.webkit.JavascriptInterface
+            fun parseShareUrlAsync(reqId: String, url: String) {
+                runCatching {
+                    MediaGalleryBridge.parseShareUrlAsync(webView, reqId, url)
+                }.onFailure { e ->
+                    runCatching {
+                        val js = "window.__museParseCallback && window.__museParseCallback(" +
+                            JSONObject.quote(reqId) + "," +
+                            JSONObject.quote(
+                                JSONObject()
+                                    .put("ok", false)
+                                    .put("error", e.message ?: "解析失败")
+                                    .toString(),
+                            ) + ")"
+                        webView.post { runCatching { webView.evaluateJavascript(js, null) } }
+                    }
+                }
+            }
+            /**
              * Fire-and-forget gallery save: enqueued on a background executor
              * (never blocks the WebView JS thread). Answers
              * `window.__museGalleryCallback(reqId, resultJson)`.

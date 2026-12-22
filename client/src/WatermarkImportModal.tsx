@@ -1,50 +1,40 @@
-// v0.11.5 — 无水印下载全链路 UI（手绘可爱涂鸦风）：
-//   • WatermarkImportModal — paste link → detect platform → parse (cobalt /
-//     custom yt-dlp / direct media) → download → optional gallery save (Android
-//     MediaStore bridge) → optional auto-insert into the canvas → optional
-//     一键二创. Honest stage text, honest errors, never fakes success.
-//   • WatermarkSettingsCard — default-collapsed 设置 →「无水印下载服务」card
-//     (protocol toggle, endpoint, dev toggle, validate + save + clear).
+// v0.11.6 — 无水印下载全链路 UI（手绘可爱涂鸦风）：
+//   • 零配置：没有任何 API / 服务地址 / endpoint 设置项。平台解析全部内置
+//     （安卓 App 走原生 BuiltinMediaParser，网页预览对 X / TikTok 走公共
+//     零认证 JSON，直链永远可用）。
+//   • 流程：粘贴分享文案或链接 → 识别平台 → 内置解析 → 下载媒体 →
+//     可选保存到手机相册（Android MediaStore）→ 可选自动放入画布 →
+//     可选一键「用它二创」。
+//   • 诚实：微信视频号说明加密不支持纯链接（一键改用本地视频/图片二创）；
+//     任何失败都给出真实原因，绝不伪造成功。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   IconCheck,
-  IconChevronDown,
-  IconChevronUp,
   IconDownload,
   IconLink,
-  IconSettings,
   IconSparkles,
   IconVideo,
   IconImage,
   IconX,
 } from "./icons";
 import {
-  PARSER_PROTOCOL_DOCS,
-  PARSER_PROTOCOL_LABELS,
   PLATFORM_LABELS,
   buildGalleryFileName,
-  clearParserConfig,
   detectDirectMedia,
   detectPlatform,
   guessMimeFromUrl,
+  hasBuiltinParserBridge,
   hasGalleryBridge,
-  loadParserConfig,
   normalizePastedUrl,
   peekClipboardUrl,
   resolveMediaLink,
   saveMediaToGallery,
-  saveParserConfig,
-  validateParserEndpoint,
   type MediaKind,
   type MediaPlatform,
   type ParsedMediaItem,
-  type ParserConfig,
-  type ParserProtocol,
 } from "./standalone/mediaDownloader";
 import { blobToDataUrl, externalizeMediaUrl, storeBlobMedia } from "./standalone/mediaStore";
 
-/** localStorage flag: canvas 去水印弹窗「去配置」→ 回主页自动切到设置并展开卡片。 */
-export const WM_SETTINGS_JUMP_KEY = "muse-canvas-open-wm-settings";
 /** localStorage: 主页「去水印」下载后待放入新画布的媒体引用（小 JSON，无二进制）。 */
 export const WM_PENDING_KEY = "muse-canvas-pending-watermark-media";
 
@@ -64,7 +54,7 @@ export type WatermarkInsertPayload = {
 type StageKey = "detect" | "parse" | "download" | "gallery" | "insert" | "remix";
 const STAGE_ORDER: Array<{ key: StageKey; label: string }> = [
   { key: "detect", label: "识别链接" },
-  { key: "parse", label: "服务端解析" },
+  { key: "parse", label: "内置解析" },
   { key: "download", label: "下载媒体" },
   { key: "gallery", label: "保存相册" },
   { key: "insert", label: "放入画布" },
@@ -79,8 +69,6 @@ export type WatermarkImportModalProps = {
   onInsertToCanvas: (payload: WatermarkInsertPayload) => Promise<string | null> | string | null;
   /** Open the local file picker (image/video) to put on the canvas. */
   onPickLocal: () => void;
-  /** Jump to 设置 → 无水印下载服务. */
-  onOpenParserSettings: () => void;
   /** Open the Agent panel prefilled to remix (二创) this node. */
   onStartRemix?: (nodeId: string, nodeTitle: string) => void;
   showToast?: (msg: string) => void;
@@ -91,7 +79,6 @@ export function WatermarkImportModal({
   onClose,
   onInsertToCanvas,
   onPickLocal,
-  onOpenParserSettings,
   onStartRemix,
   showToast,
 }: WatermarkImportModalProps) {
@@ -103,7 +90,6 @@ export function WatermarkImportModal({
   const [stages, setStages] = useState<Partial<Record<StageKey, StageState>>>({});
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [errorCanConfigure, setErrorCanConfigure] = useState(false);
   const [errorCanLocal, setErrorCanLocal] = useState(false);
   const [items, setItems] = useState<ParsedMediaItem[] | null>(null);
   const [resultNote, setResultNote] = useState<string | null>(null);
@@ -121,6 +107,7 @@ export function WatermarkImportModal({
   const isDirect = useMemo(() => Boolean(detectedUrl && detectDirectMedia(detectedUrl)), [detectedUrl]);
   const isWechat = platform === "wechat_channels";
   const isAndroidGallery = useMemo(() => (open ? hasGalleryBridge() : false), [open]);
+  const hasNativeParser = useMemo(() => (open ? hasBuiltinParserBridge() : false), [open]);
 
   const reset = useCallback(() => {
     runSeq.current += 1;
@@ -129,7 +116,6 @@ export function WatermarkImportModal({
     setStages({});
     setRunning(false);
     setError(null);
-    setErrorCanConfigure(false);
     setErrorCanLocal(false);
     setItems(null);
     setResultNote(null);
@@ -156,9 +142,8 @@ export function WatermarkImportModal({
   const setStage = (key: StageKey, state: StageState) =>
     setStages((cur) => ({ ...cur, [key]: state }));
 
-  const fail = (message: string, opts?: { canConfigure?: boolean; canLocal?: boolean }) => {
+  const fail = (message: string, opts?: { canLocal?: boolean }) => {
     setError(message);
-    setErrorCanConfigure(Boolean(opts?.canConfigure));
     setErrorCanLocal(Boolean(opts?.canLocal));
   };
 
@@ -200,7 +185,7 @@ export function WatermarkImportModal({
     }
     setStage("download", mediaBlob ? "done" : "skip");
     if (!mediaBlob) {
-      setResultNote("浏览器没能直接读取媒体字节（可能被跨域拦截）；画布会先引用原链接。");
+      setResultNote("浏览器没能直接读取媒体字节（可能被跨域拦截）；画布会先引用原链接，安卓相册保存仍走原生下载。");
     }
 
     // Optional poster for video nodes (best-effort; App's poster extractor retries).
@@ -316,7 +301,6 @@ export function WatermarkImportModal({
     runSeq.current = seq;
     setRunning(true);
     setError(null);
-    setErrorCanConfigure(false);
     setErrorCanLocal(false);
     setItems(null);
     setResultNote(null);
@@ -338,7 +322,7 @@ export function WatermarkImportModal({
     if (!direct && plat === "wechat_channels") {
       setStage("parse", "error");
       fail(
-        "微信视频号有微信端加密，纯链接无法去水印下载。请把视频先保存/转发到本机，再点下面「选本地视频上画布二创」。",
+        "微信视频号有微信端加密，纯链接无法去水印下载。请把视频先保存/转发到本机，再点下面「选本地视频/图片二创」。",
         { canLocal: true },
       );
       finish();
@@ -349,7 +333,7 @@ export function WatermarkImportModal({
     if (seq !== runSeq.current) return;
     if (!result.ok) {
       setStage("parse", "error");
-      fail(result.message, { canConfigure: result.canConfigure, canLocal: result.canLocalImport });
+      fail(result.message, { canLocal: result.canLocalImport });
       finish();
       return;
     }
@@ -387,7 +371,7 @@ export function WatermarkImportModal({
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-[17px] font-black leading-tight tracking-tight">无水印下载</h2>
-            <p className="text-[11px] leading-tight opacity-60">粘贴分享链接 → 去水印下载 → 相册 / 画布 / 一键二创</p>
+            <p className="text-[11px] leading-tight opacity-60">内置解析 · 免配置 · 下载后进相册 / 画布 / 一键二创</p>
           </div>
           <button
             type="button"
@@ -430,7 +414,7 @@ export function WatermarkImportModal({
               }}
               disabled={running}
               rows={3}
-              placeholder={"例如：\n复制打开抖音… https://v.douyin.com/xxxx/\n或直接贴 .mp4 / .jpg 直链（无需解析服务）"}
+              placeholder={"例如：\n复制打开抖音… https://v.douyin.com/xxxx/\n或直接贴 .mp4 / .jpg 直链（无需解析）"}
               className="wm-input w-full resize-none rounded-2xl px-3 py-2.5 text-[13px] leading-relaxed outline-none"
             />
           </label>
@@ -441,17 +425,17 @@ export function WatermarkImportModal({
               <>
                 <span className="wm-badge">
                   {isDirect
-                    ? `直链 · ${detectDirectMedia(detectedUrl)?.kind === "video" ? "视频" : "图片"}（无需解析服务）`
+                    ? `直链 · ${detectDirectMedia(detectedUrl)?.kind === "video" ? "视频" : "图片"}（无需解析）`
                     : `识别到：${PLATFORM_LABELS[platform ?? "unknown"]}`}
                 </span>
                 {!isDirect && !isWechat && (
                   <span className="wm-badge wm-badge-soft">
-                    {loadParserConfig() ? "解析服务已配置" : "未配置解析服务"}
+                    {hasNativeParser ? "内置解析 · 免配置" : "免配置 · App 内支持全部平台"}
                   </span>
                 )}
               </>
             ) : (
-              <span className="text-[11px] opacity-50">支持抖音 / 快手 / YouTube / TikTok / X / 小红书 / B站 · 视频号请用本地上画布</span>
+              <span className="text-[11px] opacity-50">内置支持抖音 / 快手 / YouTube / TikTok / X / 小红书 / B站 · 视频号请用本地上画布</span>
             )}
           </div>
           {isWechat && (
@@ -515,18 +499,6 @@ export function WatermarkImportModal({
             <div className="wm-error mt-3 rounded-2xl px-3 py-2.5 text-[12px] leading-relaxed" role="alert">
               <p className="font-bold">{error}</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {errorCanConfigure && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenParserSettings();
-                    }}
-                    className="wm-btn wm-btn-butter"
-                  >
-                    <IconSettings size={13} /> 去设置 → 无水印下载服务
-                  </button>
-                )}
                 {errorCanLocal && (
                   <button
                     type="button"
@@ -543,7 +515,7 @@ export function WatermarkImportModal({
             </div>
           )}
 
-          {/* Picker result items (cobalt picker) */}
+          {/* Picker result items (multi media) */}
           {items && items.length > 1 && (
             <div className="mt-3 grid gap-2">
               {items.map((it, i) => (
@@ -617,7 +589,7 @@ export function WatermarkImportModal({
             )}
           </div>
           <p className="mt-2 text-[11px] leading-relaxed opacity-50">
-            本机不内置公共解析服务：平台链接需要你在「设置 → 无水印下载服务」配置自己的 cobalt 或 yt-dlp 地址；.mp4 / .jpg 直链不需要。
+            解析全部内置、不用填任何 API 或服务地址：安卓 App 内使用原生内置解析；.mp4 / .jpg 直链哪里都能直接下载；微信视频号请用「选本地视频/图片二创」。
           </p>
         </div>
       </div>
@@ -655,152 +627,5 @@ function ToggleRow({
         <span className="block text-[10.5px] leading-snug opacity-60">{hint}</span>
       </span>
     </label>
-  );
-}
-
-/* ---------------- Settings →「无水印下载服务」collapsible card ---------------- */
-
-export function WatermarkSettingsCard({
-  className = "",
-  openSignal = 0,
-}: {
-  className?: string;
-  openSignal?: number;
-}) {
-  const [open, setOpen] = useState(false);
-  const [protocol, setProtocol] = useState<ParserProtocol>("cobalt");
-  const [endpoint, setEndpoint] = useState("");
-  const [devAllowPrivate, setDevAllowPrivate] = useState(false);
-  const [saved, setSaved] = useState<ParserConfig | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    const cfg = loadParserConfig();
-    if (cfg) {
-      setProtocol(cfg.protocol);
-      setEndpoint(cfg.endpoint);
-      setDevAllowPrivate(Boolean(cfg.devAllowPrivate));
-      setSaved(cfg);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (openSignal > 0) setOpen(true);
-  }, [openSignal]);
-
-  const onSave = () => {
-    setErr(null);
-    setMsg(null);
-    const trimmed = endpoint.trim();
-    if (trimmed) {
-      const check = validateParserEndpoint(trimmed, { devAllowPrivate });
-      if (!check.ok) {
-        setErr(check.message);
-        return;
-      }
-    }
-    const cfg = saveParserConfig({ protocol, endpoint: trimmed, devAllowPrivate });
-    setSaved(cfg.endpoint ? cfg : null);
-    setMsg(cfg.endpoint ? `已保存：${PARSER_PROTOCOL_LABELS[cfg.protocol]}` : "已清空解析服务地址");
-  };
-
-  const onClear = () => {
-    clearParserConfig();
-    setSaved(null);
-    setEndpoint("");
-    setMsg("已清空解析服务地址");
-    setErr(null);
-  };
-
-  return (
-    <section className={`wm-settings rounded-[24px] ${className}`} aria-label="无水印下载服务">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label="无水印下载服务（展开或收起）"
-        onClick={() => setOpen((v) => !v)}
-        className="flex min-h-12 w-full items-center gap-2.5 px-4 py-3 text-left"
-      >
-        <span className="wm-sticker grid h-8 w-8 shrink-0 place-items-center rounded-full">
-          <IconDownload size={15} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-black leading-tight">无水印下载服务</span>
-          <span className="block truncate text-[11px] opacity-60">
-            {saved ? `已配置 · ${PARSER_PROTOCOL_LABELS[saved.protocol]}` : "未配置 · 平台链接需先填解析地址"}
-          </span>
-        </span>
-        <span aria-hidden="true" className="opacity-60">
-          {open ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
-        </span>
-      </button>
-      {open && (
-        <div className="wm-settings-body border-t px-4 pb-4 pt-3">
-          <p className="text-[11px] leading-relaxed opacity-70">
-            支持平台：抖音 / 快手 / YouTube / TikTok / X / 小红书 / B站（平台链接经由你自己配置的解析服务）；.mp4 / .jpg 直链无需服务；微信视频号不支持纯链接，请用「选本地视频上画布二创」。
-          </p>
-          <div className="mt-2.5 flex flex-wrap gap-1.5" role="radiogroup" aria-label="解析服务协议">
-            {(Object.keys(PARSER_PROTOCOL_LABELS) as ParserProtocol[]).map((p) => (
-              <button
-                key={p}
-                type="button"
-                role="radio"
-                aria-checked={protocol === p}
-                aria-label={`使用 ${PARSER_PROTOCOL_LABELS[p]}`}
-                onClick={() => setProtocol(p)}
-                className={`wm-pill ${protocol === p ? "is-on" : ""}`}
-              >
-                {PARSER_PROTOCOL_LABELS[p]}
-              </button>
-            ))}
-          </div>
-          <label className="mt-2.5 block">
-            <span className="mb-1 block text-[12px] font-bold">解析服务地址（https://…）</span>
-            <input
-              type="url"
-              inputMode="url"
-              aria-label="无水印解析服务地址"
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-              placeholder={protocol === "cobalt" ? "https://你的-cobalt-域名/api/json" : "https://你的-ytdlp-域名/parse"}
-              className="wm-input w-full rounded-2xl px-3 py-2.5 text-[13px] outline-none"
-            />
-          </label>
-          <div className="wm-proto-doc mt-2 rounded-xl px-3 py-2 text-[10.5px] leading-relaxed">
-            <p className="font-bold">{PARSER_PROTOCOL_LABELS[protocol]}</p>
-            <p>请求：{PARSER_PROTOCOL_DOCS[protocol].request}</p>
-            <p>返回：{PARSER_PROTOCOL_DOCS[protocol].response}</p>
-          </div>
-          <label className="mt-2 flex items-center gap-2 text-[12px] font-semibold">
-            <input
-              type="checkbox"
-              aria-label="允许本机或私有地址（仅本地开发）"
-              checked={devAllowPrivate}
-              onChange={(e) => setDevAllowPrivate(e.target.checked)}
-            />
-            允许本机 / 私有地址（仅本地开发，默认禁止）
-          </label>
-          {err && (
-            <p className="wm-error mt-2 rounded-xl px-3 py-2 text-[12px] font-semibold" role="alert">
-              {err}
-            </p>
-          )}
-          {msg && (
-            <p className="wm-success mt-2 rounded-xl px-3 py-2 text-[12px] font-semibold" role="status">
-              {msg}
-            </p>
-          )}
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" aria-label="保存无水印下载服务设置" onClick={onSave} className="wm-btn wm-btn-primary">
-              <IconCheck size={14} /> 保存并校验
-            </button>
-            <button type="button" aria-label="清空无水印下载服务地址" onClick={onClear} className="wm-btn wm-btn-ghost">
-              清空
-            </button>
-          </div>
-        </div>
-      )}
-    </section>
   );
 }

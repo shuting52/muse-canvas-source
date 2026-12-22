@@ -125,7 +125,7 @@ const nodeSchema = z.object({
   x: z.number().finite(),
   y: z.number().finite(),
   // v2 additions; defaults keep v1 documents parseable.
-  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).default("16:9"),
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3", "21:9"]).default("16:9"),
   duration: z.number().min(1).max(60).default(10),
   count: z.number().int().min(1).max(8).default(1),
   resolution: z.string().max(20).default("2K"),
@@ -513,7 +513,7 @@ type TextLock = z.infer<typeof textLockSchema>;
 
 const generationParamsSchema = z.object({
   model: z.string().max(60),
-  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]),
+  aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3", "21:9"]),
   resolution: z.string().max(20),
   duration: z.number().min(1).max(60),
   count: z.number().int().min(1).max(8),
@@ -2175,7 +2175,7 @@ function agentTaskMessage(args: {
       ? [
           `5. 全自动生成（自主走完整链，突破单轮限额靠分批续跑，不要只排队就汇报完成）：`,
           `5.1 列生成清单：把本次要生成的全部媒体节点（图片/视频/音频，含合成与封面）按依赖排序（资产三视图/场景/道具→分镜图→镜头视频→配音→合成成片→封面），总数记为 y，分镜图单独记为「分镜图 x/y」。只要任务里有镜头视频，就必须先有对应分镜图节点并排在视频之前生成，绝不跳过分镜图。纯整理画布、纯文本/脚本任务跳过生成、合成与封面，排完/写完直接汇报。`,
-          `5.2 分批生成：逐批调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia/agentRunId，canvasId 必须传 "${args.canvasId}"，agentRunId 必须传 "${args.runId}"，「停止全自动」靠它取消未开始的生成）。每批并发上限：图片≤4、视频≤2、音频≤1。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}，url 用真实 mediaUrl：分镜图必须带出场三视图（role=character-three-view）+场景（role=scene）+道具（role=prop），镜头视频必须带对应分镜图（role=storyboard-frame，首帧）+三视图（role=character-three-view，锁脸），且等上一阶段 done（有 mediaUrl）后才 enqueue 下一阶段。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio。分辨率：图片用 2K，视频默认 720p（清晰度 1080P 才用 1080p，480P/720P 用 720p）；时长默认 10 秒（5/10/15 三档，用户设置优先）。参考图最多 10 张：一个节点的 referenceMedia 里图片超过 10 张服务端会拒绝生成，只挑最关键的 ≤10 张。标了 referenceVideo 的视频节点是用户设的参考视频：连到生成配置/视频节点时计入参考视频槽位，生成时 referenceMedia 必须带上它（role=reference-video，真实 mediaUrl），参考其动作/运镜/节奏生成新视频。不要对 config 节点本身调 enqueueGeneration，要生成就对它的下游目标节点调。`,
+          `5.2 分批生成：逐批调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia/agentRunId，canvasId 必须传 "${args.canvasId}"，agentRunId 必须传 "${args.runId}"，「停止全自动」靠它取消未开始的生成）。每批并发上限：图片≤4、视频≤2、音频≤1。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}，url 用真实 mediaUrl：分镜图必须带出场三视图（role=character-three-view）+场景（role=scene）+道具（role=prop），镜头视频必须带对应分镜图（role=storyboard-frame，首帧）+三视图（role=character-three-view，锁脸），且等上一阶段 done（有 mediaUrl）后才 enqueue 下一阶段。模型名：图片 Muse Image、视频 Muse Video（15–30 秒长镜头或需要台词/音画同步时用 muse-video-2.0 · Muse Video 2，时长 4–30 整秒、720p 24fps H.264 + AAC）、音频 Muse Audio。分辨率：图片用 2K，视频默认 720p（清晰度 1080P 才用 1080p，480P/720P 用 720p）；时长默认 10 秒（5/10/15 三档，用户设置优先）。参考图最多 10 张：一个节点的 referenceMedia 里图片超过 10 张服务端会拒绝生成，只挑最关键的 ≤10 张。标了 referenceVideo 的视频节点是用户设的参考视频：连到生成配置/视频节点时计入参考视频槽位，生成时 referenceMedia 必须带上它（role=reference-video，真实 mediaUrl），参考其动作/运镜/节奏生成新视频。不要对 config 节点本身调 enqueueGeneration，要生成就对它的下游目标节点调。`,
           `5.3 等批完成再续下一批：一批排完后轮询 generationStatus（参数 {"canvasId":"${args.canvasId}"}，返回本画布最近 job 的 status/error/resultMediaUrl），exec sleep 20-30 秒查一次，直到这一批全部 done/failed（单批最多等约 25 分钟）；每完成一批发进度「【全自动·生成 x/y】已完成 x 个（分镜图 a/b），正在生成<下一批节点标题>」（x=累计已完成数，a/b=分镜图已完成/总数，没有分镜图就省略括号）。全部批次跑完才进入合成/封面，不要因为超过 4 图/2 视频就停下让用户发「继续」。`,
           `5.4 失败自动重试：某 job failed 先看 error。普通失败（工具抖动、内容被拒）对同一 nodeId 自动重试 1 次（内容被拒就微调 prompt 避开被拒元素再重试）；额度不足/限流/排队等待类：exec sleep 90 秒后重试，最多 3 轮等待续跑。仍不行才暂停：发进度「【全自动·暂停】卡在<节点标题>：<原因>，已完成 x/y，还剩<节点标题+nodeId 清单>」，然后按第 7 步 status=failed 汇报，用户点「继续全自动」会复用已完成节点续跑。`,
           `5.5 合成成片：任务含 ≥2 条视频片段、或用户要成片/整集/拼起来时，建 compose 节点「成片-<主题>」（已有 timeline/合成节点就用它），把片段视频与配音音频连入（applyCanvasOps edges），发进度「【全自动·合成】…」，enqueueGeneration 合成（nodeType=compose，referenceMedia 放片段+配音，带 agentRunId）并轮询等 done；合成失败按 5.4 重试。单条视频任务跳过合成，该视频即成片。`,
@@ -2184,7 +2184,7 @@ function agentTaskMessage(args: {
           `5.8 继续/复用：用户需求以「继续全自动」开头时，先 getCanvas 盘点已有节点：status=done 且有 mediaUrl 的直接复用、绝不重复生成，只补生成 draft/failed/缺失的节点和未完成的合成/封面；汇报写清复用了几个、新生成几个。`,
         ].join("\n")
       : s.mode === "auto"
-        ? `5. 自动模式生成：对新建的媒体节点逐个调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia，canvasId 必须传 "${args.canvasId}"）。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}（分镜图带三视图+场景、镜头视频带分镜图+三视图，url 用真实 mediaUrl；上一阶段没生成好就不要 enqueue 下一阶段，在汇报里说明续跑方式）。模型名：图片 Muse Image、视频 Muse Video、音频 Muse Audio、脚本 Muse 脚本、文本 Muse 文本。分辨率：图片用 2K（清晰度 1080P 也用 2K），视频默认 720p（清晰度 1080P 才用 1080p）；时长默认 10 秒（5/10/15 三档）。参考图最多 10 张，超过服务端会拒绝生成。标了 referenceVideo 的视频节点是参考视频，referenceMedia 带上它（role=reference-video）参考动作/运镜/节奏生成。单次运行上限：图片最多生成 6 张（资产三视图/场景优先，其次分镜图）、视频最多 2 条（且对应分镜图已生成）、音频最多 1 条；超出的节点只建不生成，在汇报里说明用户可点节点上的「立即生成」，或切「全自动」模式一句话跑完整链。脚本/文本节点内容你已经写好就不用再生成。生成前先 postAgentReply 进度「正在生成：…」。注意 enqueueGeneration 只是排队，后台会自动生成并回填节点，你不用等它完成。不要对 config（生成配置）节点本身调 enqueueGeneration，要生成就对它的下游目标节点调（没有下游就先建一个对应类型节点连在它右侧）。`
+        ? `5. 自动模式生成：对新建的媒体节点逐个调用 enqueueGeneration（参数 canvasId/nodeId/nodeType/title/content/prompt/params{model,aspect,resolution,duration,count}/referenceMedia，canvasId 必须传 "${args.canvasId}"）。prompt 把节点提示词、@引用与上游上下文拼完整；referenceMedia 放上游/引用节点的 {nodeId,title,type,url,content,role}（分镜图带三视图+场景、镜头视频带分镜图+三视图，url 用真实 mediaUrl；上一阶段没生成好就不要 enqueue 下一阶段，在汇报里说明续跑方式）。模型名：图片 Muse Image、视频 Muse Video（15–30 秒长镜头或需要台词/音画同步时用 muse-video-2.0 · Muse Video 2，时长 4–30 整秒、720p 24fps H.264 + AAC）、音频 Muse Audio、脚本 Muse 脚本、文本 Muse 文本。分辨率：图片用 2K（清晰度 1080P 也用 2K），视频默认 720p（清晰度 1080P 才用 1080p）；时长默认 10 秒（5/10/15 三档）。参考图最多 10 张，超过服务端会拒绝生成。标了 referenceVideo 的视频节点是参考视频，referenceMedia 带上它（role=reference-video）参考动作/运镜/节奏生成。单次运行上限：图片最多生成 6 张（资产三视图/场景优先，其次分镜图）、视频最多 2 条（且对应分镜图已生成）、音频最多 1 条；超出的节点只建不生成，在汇报里说明用户可点节点上的「立即生成」，或切「全自动」模式一句话跑完整链。脚本/文本节点内容你已经写好就不用再生成。生成前先 postAgentReply 进度「正在生成：…」。注意 enqueueGeneration 只是排队，后台会自动生成并回填节点，你不用等它完成。不要对 config（生成配置）节点本身调 enqueueGeneration，要生成就对它的下游目标节点调（没有下游就先建一个对应类型节点连在它右侧）。`
         : `5. 确认模式：不要调用 enqueueGeneration，只建节点和提示词，在汇报里告诉用户检查后点节点「立即生成」。`,
     s.mode === "fullauto"
       ? `6. 全部完成后先发进度「【全自动·完成】生成 x/y，成片与封面已就绪」，再用 postAgentReply 汇报：{"runId":"${args.runId}","kind":"reply","status":"done","content":"<汇报>"}。汇报必须包含可点击定位行（格式严格，每行一个，nodeId 用真实节点 id）：成片节点：<nodeId>「<标题>」；封面节点：<nodeId>「<标题>」（没有成片/封面就省略对应行）。再列建了哪些节点、生成 x/y、分镜图 a/b（有分镜图就必须单列）、失败重试过什么。汇报简洁具体，用中文。`
@@ -4562,7 +4562,7 @@ ${args.content}`)
             thumbUrl: z.string().max(4000).default(""),
             x: z.number().finite(),
             y: z.number().finite(),
-            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).default("16:9"),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3", "21:9"]).default("16:9"),
             duration: z.number().min(1).max(60).default(10),
             count: z.number().int().min(1).max(8).default(1),
             resolution: z.string().max(20).default("2K"),
@@ -4598,7 +4598,7 @@ ${args.content}`)
             thumbUrl: z.string().max(4000).optional(),
             x: z.number().finite().optional(),
             y: z.number().finite().optional(),
-            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"]).optional(),
+            aspect: z.enum(["9:16", "16:9", "1:1", "3:4", "4:5", "4:3", "21:9"]).optional(),
             duration: z.number().min(1).max(60).optional(),
             count: z.number().int().min(1).max(8).optional(),
             resolution: z.string().max(20).optional(),

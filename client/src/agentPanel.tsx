@@ -148,10 +148,18 @@ const ASPECTS: Settings["aspect"][] = ["智能", "21:9", "16:9", "4:3", "1:1", "
 const RESOLUTIONS: Settings["resolution"][] = ["智能", "480P", "720P", "1080P"];
 const STYLES = ["", "电影感", "写实", "动漫", "广告大片", "治愈清新", "赛博朋克"];
 const MODELS: Record<Settings["mediaKind"], string[]> = {
-  video: ["智能模型", "Muse Video"],
+  // v0.11.6: Muse Video 2 (muse-video-2.0) is the top/default video model option.
+  video: ["智能模型", "muse-video-2.0", "Muse Video"],
   image: ["智能模型", "Muse Image"],
   "3d": ["智能模型", "Muse Image · 3D风格渲染"],
 };
+const MODEL_LABELS: Record<string, string> = {
+  "muse-video-2.0": "Muse Video 2（30s 音画同步）",
+  "Muse Video": "Muse Video（经典）",
+};
+function agentModelLabel(model: string): string {
+  return MODEL_LABELS[model] ?? model;
+}
 
 function aspectRect(aspect: Settings["aspect"]): { w: number; h: number } {
   if (aspect === "智能") return { w: 16, h: 16 };
@@ -1097,7 +1105,7 @@ export function AgentPanel({
                 <button
                   key={model}
                   type="button"
-                  aria-label={`模型 ${model}`}
+                  aria-label={`模型 ${agentModelLabel(model)}`}
                   aria-pressed={settings.model === model}
                   onClick={() => setSettings((s) => ({ ...s, model }))}
                   className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left text-[13px] transition ${
@@ -1107,7 +1115,7 @@ export function AgentPanel({
                   <span className="shrink-0 text-[var(--dim)]">
                     <IconCube size={15} />
                   </span>
-                  <span className="min-w-0 flex-1 leading-snug">{model}</span>
+                  <span className="min-w-0 flex-1 leading-snug">{agentModelLabel(model)}</span>
                   {settings.model === model && <IconCheck size={14} />}
                 </button>
               ))}
@@ -1175,7 +1183,7 @@ export function AgentPanel({
           <div>
             <p className="px-1 pb-1.5 text-[11px] text-[var(--dim)]">时长</p>
             <div className="flex rounded-full bg-black/30 p-0.5">
-              {[5, 10, 15].map((d) => (
+              {[5, 10, 15, 20, 30].map((d) => (
                 <button
                   key={d}
                   type="button"
@@ -1463,7 +1471,7 @@ export function AgentPanel({
                         {" · 权限 "}
                         {PERMISSION_META[message.settings.permission ?? "auto"].label}
                         {" · "}
-                        {message.settings.model}
+                        {agentModelLabel(message.settings.model)}
                         {" · 比例 "}
                         {message.settings.aspect}
                         {" · "}

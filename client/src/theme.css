@@ -172,6 +172,12 @@ button {
   overscroll-behavior: contain;
   scrollbar-width: none;
   outline: none;
+  /* v0.11.6: `.lg-menu-layer` is pointer-events:none and pointer-events IS
+     INHERITED. Without this override the whole menu inherited `none`, taps
+     fell through to the canvas behind, and the document capture pointerdown
+     listener closed the menu before any item could receive its click. */
+  pointer-events: auto;
+  touch-action: manipulation;
   color: #eef4ff;
   background: transparent;
   border: none;
@@ -185,6 +191,7 @@ button {
 .lg-menu-item {
   position: relative;
   z-index: 1;
+  touch-action: manipulation;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1453,32 +1460,4 @@ button {
   background: #fffdf7;
   box-shadow: none;
   border-style: dashed;
-}
-.wm-pill {
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1.8px solid #2d2a26;
-  background: #fffdf7;
-  color: #2d2a26;
-  font-size: 12px;
-  font-weight: 700;
-}
-.wm-pill.is-on {
-  background: #7cc4fa;
-  box-shadow: 1.5px 1.5px 0 #2d2a26;
-}
-.wm-proto-doc {
-  background: #f4f0e6;
-  border: 1.5px dashed rgba(45, 42, 38, 0.3);
-  color: #2d2a26;
-  word-break: break-word;
-}
-.wm-settings {
-  background: #fffdf7;
-  color: #2d2a26;
-  border: 2px solid #2d2a26;
-  box-shadow: 3px 4px 0 #2d2a26;
-}
-.wm-settings-body {
-  border-color: rgba(45, 42, 38, 0.18);
 }

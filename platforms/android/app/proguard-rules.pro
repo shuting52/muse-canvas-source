@@ -28,6 +28,8 @@
 -keep class top.muse.canvas.MuseSpace { *; }
 -keep class top.muse.canvas.MuseCredentials { *; }
 -keep class top.muse.canvas.GlassDialogs { *; }
+-keep class top.muse.canvas.MediaGalleryBridge { *; }
+-keep class top.muse.canvas.BuiltinMediaParser { *; }
 
 # AndroidX Core FileProvider + WebKit used from MainActivity.
 -keep class androidx.core.content.FileProvider { *; }

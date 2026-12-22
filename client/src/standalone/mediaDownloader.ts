@@ -1,21 +1,19 @@
-// v0.11.5 — Watermark-free media downloader (client-side link parser).
+// v0.11.6 — Zero-config watermark-free media downloader.
 //
-// The app ships NO bundled/shared parser server and never fakes a download.
-// Behaviour:
-//   • Pasted text / share copy (e.g. 「复制打开抖音… https://v.douyin.com/xxxx/」)
-//     → extract clean https URLs, detect the platform.
-//   • Direct .mp4 / .webm / .mov / .jpg / .png / .webp links → no server needed.
-//   • WeChat Channels (视频号) → honestly reported as unsupported for pure-link
-//     watermark-free parsing (WeChat encrypts the media); the UI offers local
-//     file import instead.
-//   • Any other platform link → requires the user's own parser endpoint
-//     configured in 设置 → 无水印下载服务 (localStorage):
-//       1. cobalt JSON API  — POST { url, videoQuality: "1080", downloadMode: "auto" }
-//          responses: tunnel / redirect / picker (or error)
-//       2. custom yt-dlp JSON API — POST { url }
-//          response: { ok, title, kind: "video"|"image", mediaUrl, coverUrl?, items? }
-//   • Endpoint URLs are validated: https only by default, private / localhost
-//     hosts blocked unless the user explicitly enables the dev toggle.
+// The app ships NO parser server and asks the user for NO API / endpoint /
+// service configuration: every platform resolver is built in.
+//
+//   • Android App: `window.MuseAndroid.parseShareUrlAsync(reqId, url)` runs the
+//     built-in native OkHttp parsers (platforms/android/.../BuiltinMediaParser.kt)
+//     on a background thread pool — transparent redirects, mobile UA, zero CORS
+//     issues. Result arrives at `window.__museParseCallback(reqId, resultJson)`.
+//   • Web preview (no native bridge): direct media URLs always work; X / Twitter
+//     (api.fxtwitter.com → api.vxtwitter.com) and TikTok (www.tikwm.com) get a
+//     clean JS fetch fallback when CORS allows; other platforms answer honestly
+//     that the built-in native parser lives in the Android App.
+//   • WeChat Channels (视频号) → honest message (WeChat encrypts the link) with
+//     a one-tap local-file import path.
+//   • Never fabricates success: every failure carries an honest code + message.
 
 export type MediaPlatform =
   | "douyin"
@@ -29,16 +27,6 @@ export type MediaPlatform =
   | "unknown";
 
 export type MediaKind = "video" | "image";
-export type ParserProtocol = "cobalt" | "ytdlp";
-
-export const MEDIA_PARSER_STORAGE_KEY = "muse-canvas-media-parser-v1";
-
-export type ParserConfig = {
-  protocol: ParserProtocol;
-  endpoint: string;
-  /** Explicit opt-in for http:// / localhost / private-network parser endpoints (local dev only). */
-  devAllowPrivate?: boolean;
-};
 
 export const PLATFORM_LABELS: Record<MediaPlatform, string> = {
   douyin: "抖音",
@@ -52,22 +40,6 @@ export const PLATFORM_LABELS: Record<MediaPlatform, string> = {
   unknown: "其他链接",
 };
 
-export const PARSER_PROTOCOL_LABELS: Record<ParserProtocol, string> = {
-  cobalt: "cobalt JSON API",
-  ytdlp: "自定义 yt-dlp JSON API",
-};
-
-export const PARSER_PROTOCOL_DOCS: Record<ParserProtocol, { request: string; response: string }> = {
-  cobalt: {
-    request: 'POST {endpoint} · { "url": "<链接>", "videoQuality": "1080", "downloadMode": "auto" }',
-    response: 'status: "tunnel" | "redirect" → { url } ；"picker" → picker[] 列表；"error" → error.code',
-  },
-  ytdlp: {
-    request: 'POST {endpoint} · { "url": "<链接>" }',
-    response: '{ ok, title, kind: "video"|"image", mediaUrl, coverUrl?, items?: [{ kind, mediaUrl, coverUrl? }] }',
-  },
-};
-
 export type ParsedMediaItem = {
   kind: MediaKind;
   mediaUrl: string;
@@ -78,21 +50,18 @@ export type ParsedMediaItem = {
 export type ResolveErrorCode =
   | "empty"
   | "invalid_url"
-  | "invalid_endpoint"
-  | "insecure_endpoint"
-  | "blocked_url"
   | "wechat_channels_unsupported"
-  | "no_parser_configured"
+  | "unsupported_platform"
+  | "native_unavailable"
   | "request_failed"
   | "http_error"
-  | "parse_failed"
-  | "parser_error";
+  | "parse_failed";
 
 export type ResolveResult =
   | {
       ok: true;
       platform: MediaPlatform;
-      protocol: "direct" | ParserProtocol;
+      protocol: "direct" | "builtin";
       title?: string;
       items: ParsedMediaItem[];
     }
@@ -101,7 +70,7 @@ export type ResolveResult =
       code: ResolveErrorCode;
       message: string;
       platform: MediaPlatform;
-      canConfigure: boolean;
+      canConfigure: false;
       canLocalImport: boolean;
     };
 
@@ -131,7 +100,7 @@ const BARE_SHORT_RE = new RegExp(
 function cleanUrlTail(raw: string): string {
   let s = raw.replace(/[\u200b-\u200f\u2028-\u202f\ufeff]/g, "").trim();
   // Balanced-bracket trimming: keep a trailing ")" only when the URL opened one (rare).
-  while (/[.,;:!?)\]}>，。！？、；：）】》」』]+$/.test(s)) {
+  while (/[.,;:!?)\]}〉，。！？、；：）】》」』]+$/.test(s)) {
     const last = s.slice(-1);
     if (last === ")" && (s.match(/\(/g)?.length ?? 0) >= (s.match(/\)/g)?.length ?? 0)) break;
     s = s.slice(0, -1);
@@ -239,7 +208,7 @@ export function detectPlatform(url: string): MediaPlatform {
 const VIDEO_EXT = /\.(mp4|m4v|mov|webm)(?:$|[?#])/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|avif|bmp)(?:$|[?#])/i;
 
-/** Direct media file URL (no parser server needed) → its kind. */
+/** Direct media file URL (no parser needed) → its kind. */
 export function detectDirectMedia(url: string): { kind: MediaKind } | null {
   let pathname = "";
   try {
@@ -252,134 +221,7 @@ export function detectDirectMedia(url: string): { kind: MediaKind } | null {
   return null;
 }
 
-/* ---------------- Endpoint validation ---------------- */
-
-function isPrivateHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  if (!h) return true;
-  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local")) return true;
-  if (h === "::1" || h === "::" || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) {
-    return true;
-  }
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) {
-    const parts = h.split(".").map((n) => Number(n));
-    const a = parts[0] ?? 0;
-    const b = parts[1] ?? 0;
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    return false;
-  }
-  if (h === "metadata.google.internal") return true;
-  return false;
-}
-
-export type EndpointValidation =
-  | { ok: true; url: string }
-  | { ok: false; code: "invalid_endpoint" | "insecure_endpoint" | "blocked_url"; message: string };
-
-/**
- * Validate a parser endpoint. https only by default; private / localhost hosts
- * are blocked unless the user explicitly enabled the dev toggle.
- */
-export function validateParserEndpoint(
-  endpoint: string,
-  opts?: { devAllowPrivate?: boolean },
-): EndpointValidation {
-  const raw = String(endpoint ?? "").trim();
-  if (!raw) return { ok: false, code: "invalid_endpoint", message: "解析服务地址不能为空" };
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch {
-    return { ok: false, code: "invalid_endpoint", message: "解析服务地址格式不正确，需要完整的 https:// 地址" };
-  }
-  const host = parsed.hostname.toLowerCase();
-  const priv = isPrivateHost(host);
-  if (parsed.protocol !== "https:") {
-    if (parsed.protocol === "http:" && priv && opts?.devAllowPrivate) {
-      return { ok: true, url: parsed.toString() };
-    }
-    return {
-      ok: false,
-      code: parsed.protocol === "http:" ? "insecure_endpoint" : "invalid_endpoint",
-      message:
-        parsed.protocol === "http:"
-          ? "解析服务默认只允许 https://（本机开发地址请在下方勾选「允许本机 / 私有地址」）"
-          : "解析服务地址只支持 http(s) 链接",
-    };
-  }
-  if (priv && !opts?.devAllowPrivate) {
-    return {
-      ok: false,
-      code: "blocked_url",
-      message: "出于安全考虑，默认禁止把解析请求发往本机 / 私有网络地址（如确为本地开发请勾选「允许本机 / 私有地址」）",
-    };
-  }
-  return { ok: true, url: parsed.toString() };
-}
-
-/* ---------------- Parser config (localStorage) ---------------- */
-
-function storageOrNull(): Storage | null {
-  try {
-    if (typeof localStorage === "undefined" || !localStorage) return null;
-    return localStorage;
-  } catch {
-    return null;
-  }
-}
-
-export function normalizeParserConfig(input: Partial<ParserConfig> | null | undefined): ParserConfig {
-  const protocol: ParserProtocol = input?.protocol === "ytdlp" ? "ytdlp" : "cobalt";
-  return {
-    protocol,
-    endpoint: String(input?.endpoint ?? "").trim(),
-    devAllowPrivate: Boolean(input?.devAllowPrivate),
-  };
-}
-
-export function loadParserConfig(storage?: Storage | null): ParserConfig | null {
-  const s = storage === undefined ? storageOrNull() : storage;
-  if (!s) return null;
-  try {
-    const raw = s.getItem(MEDIA_PARSER_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ParserConfig>;
-    const cfg = normalizeParserConfig(parsed);
-    if (!cfg.endpoint) return null;
-    return cfg;
-  } catch {
-    return null;
-  }
-}
-
-export function saveParserConfig(config: Partial<ParserConfig>, storage?: Storage | null): ParserConfig {
-  const cfg = normalizeParserConfig(config);
-  const s = storage === undefined ? storageOrNull() : storage;
-  if (s) {
-    try {
-      if (!cfg.endpoint) s.removeItem(MEDIA_PARSER_STORAGE_KEY);
-      else s.setItem(MEDIA_PARSER_STORAGE_KEY, JSON.stringify(cfg));
-    } catch {
-      /* storage full / private mode — keep in-memory config returned below */
-    }
-  }
-  return cfg;
-}
-
-export function clearParserConfig(storage?: Storage | null): void {
-  const s = storage === undefined ? storageOrNull() : storage;
-  try {
-    s?.removeItem(MEDIA_PARSER_STORAGE_KEY);
-  } catch {
-    /* ignore */
-  }
-}
-
-/* ---------------- Response parsers ---------------- */
+/* ---------------- Response helpers ---------------- */
 
 function asHttpUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -398,258 +240,216 @@ function fail(
   code: ResolveErrorCode,
   message: string,
   platform: MediaPlatform,
-  extra?: Partial<{ canConfigure: boolean; canLocalImport: boolean }>,
+  extra?: Partial<{ canLocalImport: boolean }>,
 ): ResolveResult {
   return {
     ok: false,
     code,
     message,
     platform,
-    canConfigure: extra?.canConfigure ?? true,
+    canConfigure: false,
     canLocalImport: extra?.canLocalImport ?? true,
   };
 }
 
-const COBALT_ERROR_TEXT: Record<string, string> = {
-  "error.api.link.invalid": "这个链接解析服务无法识别",
-  "error.api.content.video.unavailable": "内容不可用（可能已删除、私密或地区限制）",
-  "error.api.content.video.empty": "没取到可下载的媒体",
-  "error.api.content.audio.missing": "该内容没有可用音轨",
-  "error.api.rate_limit": "解析服务被限流，请稍后再试",
-  "error.api.auth.jwt.missing": "解析服务需要登录（cobalt：缺少访问令牌）",
-  "error.api.auth.jwt.invalid": "解析服务的访问令牌无效",
-  "error.api.unsupported": "解析服务不支持这个平台或链接",
-};
-
-/** Parse a cobalt JSON API response (tunnel / redirect / picker / error). */
-export function parseCobaltResponse(json: unknown, platform: MediaPlatform = "unknown"): ResolveResult {
-  if (!json || typeof json !== "object") {
-    return fail("parse_failed", "解析服务返回的不是 JSON 对象", platform);
-  }
-  const obj = json as Record<string, unknown>;
-  const status = typeof obj.status === "string" ? obj.status.toLowerCase() : "";
-  if (status === "error" || typeof obj.error === "object" || typeof obj.error === "string") {
-    const errCode =
-      typeof obj.error === "object" && obj.error
-        ? String((obj.error as Record<string, unknown>).code ?? "")
-        : String(obj.error ?? "");
-    const text =
-      COBALT_ERROR_TEXT[errCode] ??
-      (typeof obj.text === "string" && obj.text.trim() ? obj.text.trim() : "") ??
-      "";
-    return fail(
-      "parser_error",
-      `解析服务返回错误：${text || errCode || "未知错误"}${errCode && text ? `（${errCode}）` : ""}`,
-      platform,
-    );
-  }
-  if (status === "picker" && Array.isArray(obj.picker)) {
-    const items: ParsedMediaItem[] = [];
-    for (const entry of obj.picker as Array<Record<string, unknown>>) {
-      if (!entry || typeof entry !== "object") continue;
-      const url = asHttpUrl(entry.url);
-      if (!url) continue;
-      const type = String(entry.type ?? "video").toLowerCase();
-      const cover = asHttpUrl(entry.thumb);
-      items.push({
-        kind: type === "photo" || type === "image" ? "image" : "video",
-        mediaUrl: url,
-        ...(cover ? { coverUrl: cover } : {}),
-      });
-    }
-    if (!items.length) return fail("parse_failed", "解析服务返回了空列表（picker 里没有可用媒体）", platform);
-    return { ok: true, platform, protocol: "cobalt", items };
-  }
-  // tunnel / redirect — both carry a final media url. Older/minimal servers
-  // simply omit status and return { url }.
-  const url = asHttpUrl(obj.url);
-  if ((status === "tunnel" || status === "redirect" || status === "") && url) {
-    const filename = typeof obj.filename === "string" && obj.filename.trim() ? obj.filename.trim() : undefined;
-    const directKind = detectDirectMedia(url)?.kind;
-    return {
-      ok: true,
-      platform,
-      protocol: "cobalt",
-      title: filename,
-      items: [{ kind: directKind ?? "video", mediaUrl: url }],
-    };
-  }
-  return fail("parse_failed", "无法识别解析服务返回格式（需要 cobalt 的 tunnel / redirect / picker）", platform);
+function normalizeItemKind(value: unknown, url: string): MediaKind {
+  if (value === "image" || value === "photo") return "image";
+  if (value === "video" || value === "gif") return "video";
+  return detectDirectMedia(url)?.kind ?? "video";
 }
 
-/** Parse a custom yt-dlp JSON API response: { ok, title, kind, mediaUrl, coverUrl?, items? }. */
-export function parseYtdlpResponse(json: unknown, platform: MediaPlatform = "unknown"): ResolveResult {
-  if (!json || typeof json !== "object") {
-    return fail("parse_failed", "解析服务返回的不是 JSON 对象", platform);
-  }
-  const obj = json as Record<string, unknown>;
-  if (obj.ok === false) {
-    const msg = typeof obj.error === "string" && obj.error.trim() ? obj.error.trim() : "解析服务返回失败";
-    return fail("parser_error", `解析服务返回错误：${msg}`, platform);
-  }
-  const kindOf = (value: unknown, url: string): MediaKind => {
-    if (value === "image" || value === "video") return value;
-    return detectDirectMedia(url)?.kind ?? "video";
+function itemFrom(urlValue: unknown, kindValue: unknown, coverValue?: unknown, titleValue?: unknown): ParsedMediaItem | null {
+  const url = asHttpUrl(urlValue);
+  if (!url) return null;
+  const cover = asHttpUrl(coverValue);
+  const title = typeof titleValue === "string" && titleValue.trim() ? titleValue.trim().slice(0, 120) : undefined;
+  return {
+    kind: normalizeItemKind(kindValue, url),
+    mediaUrl: url,
+    ...(cover ? { coverUrl: cover } : {}),
+    ...(title ? { title } : {}),
   };
-  const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : undefined;
+}
+
+/* ---------------- Built-in parser responses (shared shape with Kotlin) ---- */
+
+export type BuiltinParsePayload = {
+  ok?: boolean;
+  platform?: string;
+  title?: string;
+  items?: Array<Record<string, unknown>>;
+  error?: string;
+  code?: string;
+  canLocalImport?: boolean;
+};
+
+/**
+ * Parse the JSON returned by the native `parseShareUrlAsync` bridge
+ * (BuiltinMediaParser.kt) — `{ ok, platform, title?, items:[{kind,mediaUrl,
+ * coverUrl?,title?}], error? }` — into a ResolveResult. Never fabricates ok.
+ */
+export function parseBuiltinPayload(payload: unknown, platformHint: MediaPlatform = "unknown"): ResolveResult {
+  let obj: BuiltinParsePayload | null = null;
+  if (typeof payload === "string") {
+    try {
+      obj = JSON.parse(payload) as BuiltinParsePayload;
+    } catch {
+      obj = null;
+    }
+  } else if (payload && typeof payload === "object") {
+    obj = payload as BuiltinParsePayload;
+  }
+  const platform = ((): MediaPlatform => {
+    const p = typeof obj?.platform === "string" ? obj.platform : "";
+    return (Object.keys(PLATFORM_LABELS) as MediaPlatform[]).includes(p as MediaPlatform)
+      ? (p as MediaPlatform)
+      : platformHint;
+  })();
+  if (!obj) return fail("parse_failed", "内置解析返回的数据格式不对（不是有效 JSON）", platform);
+  if (obj.ok !== true) {
+    const msg = typeof obj.error === "string" && obj.error.trim() ? obj.error.trim() : "内置解析没有拿到可下载的媒体";
+    const code = (typeof obj.code === "string" && obj.code ? obj.code : "parse_failed") as ResolveErrorCode;
+    return fail(code, msg, platform, { canLocalImport: obj.canLocalImport !== false });
+  }
   const items: ParsedMediaItem[] = [];
   if (Array.isArray(obj.items)) {
-    for (const entry of obj.items as Array<Record<string, unknown>>) {
-      if (!entry || typeof entry !== "object") continue;
-      const url = asHttpUrl(entry.mediaUrl ?? entry.url);
-      if (!url) continue;
-      const cover = asHttpUrl(entry.coverUrl ?? entry.thumbUrl ?? entry.thumbnail);
-      items.push({
-        kind: kindOf(entry.kind ?? entry.type, url),
-        mediaUrl: url,
-        ...(cover ? { coverUrl: cover } : {}),
-        ...(typeof entry.title === "string" && entry.title.trim() ? { title: entry.title.trim() } : {}),
-      });
+    for (const raw of obj.items) {
+      if (!raw || typeof raw !== "object") continue;
+      const it = itemFrom(
+        (raw as Record<string, unknown>).mediaUrl ?? (raw as Record<string, unknown>).url,
+        (raw as Record<string, unknown>).kind ?? (raw as Record<string, unknown>).type,
+        (raw as Record<string, unknown>).coverUrl ?? (raw as Record<string, unknown>).thumb,
+        (raw as Record<string, unknown>).title,
+      );
+      if (it) items.push(it);
     }
   }
   if (!items.length) {
-    const url = asHttpUrl(obj.mediaUrl ?? obj.url);
-    if (!url) {
-      return fail("parse_failed", "解析服务没有返回可用的 mediaUrl，或缺少 kind / items 字段", platform);
+    return fail("parse_failed", "内置解析没有拿到可下载的媒体链接（可能内容已删除、私密或平台页面结构调整）", platform);
+  }
+  const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim().slice(0, 120) : undefined;
+  return {
+    ok: true,
+    platform,
+    protocol: "builtin",
+    ...(title ? { title } : {}),
+    items,
+  };
+}
+
+/* ---------------- Public zero-auth JSON parsers (X / TikTok) ---------------- */
+
+/** Parse an api.fxtwitter.com/... response into watermark-free media items. */
+export function parseFxTwitterResponse(json: unknown): ResolveResult {
+  const platform: MediaPlatform = "x";
+  if (!json || typeof json !== "object") return fail("parse_failed", "X 解析返回格式不正确", platform);
+  const root = json as Record<string, any>;
+  if (root.code !== undefined && Number(root.code) !== 200) {
+    return fail("parse_failed", `X 解析失败：${String(root.message ?? root.code ?? "未知错误")}`, platform);
+  }
+  const tweet = root.tweet && typeof root.tweet === "object" ? root.tweet : null;
+  if (!tweet) return fail("parse_failed", "X 推文里没有找到媒体信息", platform);
+  const title = typeof tweet.text === "string" ? tweet.text.trim().slice(0, 120) : undefined;
+  const items: ParsedMediaItem[] = [];
+  const media = tweet.media && typeof tweet.media === "object" ? tweet.media : {};
+  const all: Array<Record<string, any>> = Array.isArray(media.all)
+    ? media.all
+    : [
+        ...(Array.isArray(media.videos) ? media.videos : []),
+        ...(Array.isArray(media.photos) ? media.photos : []),
+      ];
+  for (const entry of all) {
+    if (!entry || typeof entry !== "object") continue;
+    const type = String(entry.type ?? "").toLowerCase();
+    if (type === "photo" || type === "image") {
+      const it = itemFrom(entry.url, "image", entry.thumbnail_url ?? entry.url, title);
+      if (it) items.push(it);
+      continue;
     }
-    const cover = asHttpUrl(obj.coverUrl ?? obj.thumbUrl ?? obj.thumbnail);
-    items.push({
-      kind: kindOf(obj.kind ?? obj.type, url),
-      mediaUrl: url,
-      ...(cover ? { coverUrl: cover } : {}),
-      ...(title ? { title } : {}),
-    });
-  }
-  return { ok: true, platform, protocol: "ytdlp", title, items };
-}
-
-export function parseParserResponse(
-  protocol: ParserProtocol,
-  json: unknown,
-  platform: MediaPlatform = "unknown",
-): ResolveResult {
-  return protocol === "ytdlp" ? parseYtdlpResponse(json, platform) : parseCobaltResponse(json, platform);
-}
-
-/* ---------------- Orchestration ---------------- */
-
-export type ResolveOptions = {
-  config?: ParserConfig | null;
-  fetchImpl?: typeof fetch;
-  timeoutMs?: number;
-};
-
-export function buildParserRequestBody(protocol: ParserProtocol, url: string): Record<string, unknown> {
-  return protocol === "ytdlp"
-    ? { url }
-    : { url, videoQuality: "1080", downloadMode: "auto" };
-}
-
-/**
- * Resolve one pasted link to downloadable media.
- * Never fabricates success: every failure carries an honest code + message.
- */
-export async function resolveMediaLink(input: string, opts?: ResolveOptions): Promise<ResolveResult> {
-  const url = normalizePastedUrl(input);
-  if (!url) {
-    const text = String(input ?? "").trim();
-    if (!text) return fail("empty", "请先粘贴分享链接或直接媒体地址", "unknown");
-    return fail("invalid_url", "没有在里面找到有效的链接（需要 http/https 开头的地址）", "unknown");
-  }
-  const platform = detectPlatform(url);
-
-  // 1) Direct media URL — no parser needed.
-  const direct = detectDirectMedia(url);
-  if (direct) {
-    return { ok: true, platform, protocol: "direct", items: [{ kind: direct.kind, mediaUrl: url }] };
-  }
-
-  // 2) WeChat Channels — honestly unsupported for pure-link watermark-free parsing.
-  if (platform === "wechat_channels") {
-    return fail(
-      "wechat_channels_unsupported",
-      "微信视频号有微信端加密，纯链接无法去水印下载。可以把视频先保存/转发到本机，再用「选本地视频上画布二创」直接放进画布。",
-      platform,
-      { canConfigure: false, canLocalImport: true },
-    );
-  }
-
-  // 3) Any platform link needs the user's parser endpoint.
-  const config = opts?.config === undefined ? loadParserConfig() : opts.config;
-  if (!config || !config.endpoint) {
-    return fail(
-      "no_parser_configured",
-      `这是${PLATFORM_LABELS[platform]}链接，需要先到「设置 → 无水印下载服务」配置你自己的解析服务地址（cobalt 或自定义 yt-dlp）。本机不内置公共解析服务，也不会伪造下载结果；也可以直接贴 .mp4 / .jpg 直链，或先用「选本地视频/图片二创」。`,
-      platform,
-      { canConfigure: true, canLocalImport: true },
-    );
-  }
-  const endpointCheck = validateParserEndpoint(config.endpoint, {
-    devAllowPrivate: config.devAllowPrivate,
-  });
-  if (!endpointCheck.ok) {
-    return fail(endpointCheck.code, endpointCheck.message, platform, {
-      canConfigure: true,
-      canLocalImport: true,
-    });
-  }
-
-  // 4) Call the parser server.
-  const doFetch = opts?.fetchImpl ?? (typeof fetch === "function" ? fetch : null);
-  if (!doFetch) {
-    return fail("request_failed", "当前环境无法发起网络请求", platform);
-  }
-  const protocol: ParserProtocol = config.protocol === "ytdlp" ? "ytdlp" : "cobalt";
-  const body = buildParserRequestBody(protocol, url);
-  let res: Response;
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timeoutMs = opts?.timeoutMs ?? 45000;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    res = await doFetch(endpointCheck.url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(body),
-      signal: controller?.signal,
-    });
-  } catch (e) {
-    if (timer) clearTimeout(timer);
-    const reason = e instanceof Error ? e.message : String(e);
-    return fail(
-      "request_failed",
-      `连不上解析服务（${reason || "网络错误"}）。请检查地址是否可访问，或在「设置 → 无水印下载服务」重新测试。`,
-      platform,
-    );
-  }
-  if (timer) clearTimeout(timer);
-
-  let json: unknown = null;
-  let rawText = "";
-  try {
-    rawText = await res.text();
-    json = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    json = null;
-  }
-  if (!res.ok) {
-    // Cobalt may answer with a JSON error object on non-2xx.
-    if (json && typeof json === "object") {
-      const parsed = parseParserResponse(protocol, json, platform);
-      if (parsed.ok === false && parsed.code === "parser_error") return parsed;
+    // video / gif — pick the highest-bitrate MP4 variant.
+    const variants: Array<Record<string, any>> = Array.isArray(entry.variants) ? entry.variants : [];
+    let bestUrl = "";
+    let bestBitrate = -1;
+    for (const v of variants) {
+      const vu = asHttpUrl(v?.url);
+      if (!vu) continue;
+      const contentType = String(v?.content_type ?? v?.contentType ?? "").toLowerCase();
+      if (contentType && !contentType.includes("mp4")) continue;
+      const br = Number(v?.bitrate ?? 0);
+      if (br > bestBitrate) {
+        bestBitrate = br;
+        bestUrl = vu;
+      }
     }
-    return fail(
-      "http_error",
-      `解析服务返回 HTTP ${res.status}${rawText ? `：${rawText.slice(0, 120)}` : ""}`,
-      platform,
-    );
+    if (!bestUrl) bestUrl = asHttpUrl(entry.url) ?? "";
+    if (!bestUrl) continue;
+    const it = itemFrom(bestUrl, "video", entry.thumbnail_url ?? entry.poster ?? undefined, title);
+    if (it) items.push(it);
   }
-  if (json === null) {
-    return fail("parse_failed", "解析服务返回的不是有效 JSON（检查地址是否指向 API 根路径）", platform);
-  }
-  return parseParserResponse(protocol, json, platform);
+  if (!items.length) return fail("parse_failed", "这条 X 推文里没有可下载的视频或图片", platform);
+  return { ok: true, platform, protocol: "builtin", ...(title ? { title } : {}), items };
 }
 
-/* ---------------- Android gallery bridge wrappers ---------------- */
+/** Parse an api.vxtwitter.com/... response (fallback for X). */
+export function parseVxTwitterResponse(json: unknown): ResolveResult {
+  const platform: MediaPlatform = "x";
+  if (!json || typeof json !== "object") return fail("parse_failed", "X 解析返回格式不正确", platform);
+  const root = json as Record<string, any>;
+  const list: Array<Record<string, any>> = Array.isArray(root.media_extended) ? root.media_extended : [];
+  const title = typeof root.text === "string" ? root.text.trim().slice(0, 120) : undefined;
+  const items: ParsedMediaItem[] = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const type = String(entry.type ?? "").toLowerCase();
+    const it = itemFrom(
+      entry.url,
+      type === "image" ? "image" : "video",
+      entry.thumbnail_url ?? undefined,
+      title,
+    );
+    if (it) items.push(it);
+  }
+  if (!items.length) return fail("parse_failed", "这条 X 推文里没有可下载的视频或图片", platform);
+  return { ok: true, platform, protocol: "builtin", ...(title ? { title } : {}), items };
+}
+
+function tikwmAbs(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const s = value.trim();
+  if (/^https?:\/\//i.test(s)) return asHttpUrl(s);
+  return asHttpUrl(`https://www.tikwm.com/${s.replace(/^\/+/, "")}`);
+}
+
+/** Parse a www.tikwm.com/api JSON response (watermark-free TikTok). */
+export function parseTikwmResponse(json: unknown): ResolveResult {
+  const platform: MediaPlatform = "tiktok";
+  if (!json || typeof json !== "object") return fail("parse_failed", "TikTok 解析返回格式不正确", platform);
+  const root = json as Record<string, any>;
+  if (Number(root.code ?? -1) !== 0) {
+    return fail("parse_failed", `TikTok 解析失败：${String(root.msg ?? root.code ?? "未知错误")}`, platform);
+  }
+  const data = root.data && typeof root.data === "object" ? root.data : null;
+  if (!data) return fail("parse_failed", "TikTok 没有返回媒体数据（可能已删除、私密或地区限制）", platform);
+  const title = typeof data.title === "string" ? data.title.trim().slice(0, 120) : undefined;
+  const items: ParsedMediaItem[] = [];
+  const images: unknown[] = Array.isArray(data.images) ? data.images : [];
+  if (images.length) {
+    for (const raw of images) {
+      const u = tikwmAbs(raw);
+      if (!u) continue;
+      items.push({ kind: "image", mediaUrl: u, ...(title ? { title } : {}) });
+    }
+  } else {
+    const videoUrl = tikwmAbs(data.hdplay) ?? tikwmAbs(data.play) ?? tikwmAbs(data.wmplay);
+    const cover = tikwmAbs(data.origin_cover) ?? tikwmAbs(data.cover);
+    const it = itemFrom(videoUrl, "video", cover ?? undefined, title);
+    if (it) items.push(it);
+  }
+  if (!items.length) return fail("parse_failed", "TikTok 没有返回可下载的视频或图片", platform);
+  return { ok: true, platform, protocol: "builtin", ...(title ? { title } : {}), items };
+}
+
+/* ---------------- Native Android bridge (window.MuseAndroid) ---------------- */
 
 export type GallerySaveResult = {
   ok: boolean;
@@ -660,7 +460,7 @@ export type GallerySaveResult = {
   unsupported?: boolean;
 };
 
-type GalleryWindow = Window & {
+type BridgeWindow = Window & {
   MuseAndroid?: {
     saveMediaToGalleryAsync?: (
       reqId: string,
@@ -669,22 +469,27 @@ type GalleryWindow = Window & {
       fileName: string,
     ) => void;
     peekClipboardUrl?: () => string;
+    parseShareUrlAsync?: (reqId: string, url: string) => void;
+    hasBuiltinParser?: () => boolean;
   };
   __museGalleryCallback?: (reqId: string, resultJson: string) => void;
+  __museParseCallback?: (reqId: string, resultJson: string) => void;
 };
 
-type GalleryPending = {
-  resolve: (r: GallerySaveResult) => void;
+type PendingCall<T> = {
+  resolve: (r: T) => void;
   timer: ReturnType<typeof setTimeout>;
 };
 
-const galleryPending = new Map<string, GalleryPending>();
+const galleryPending = new Map<string, PendingCall<GallerySaveResult>>();
 let gallerySeq = 0;
+const parsePending = new Map<string, PendingCall<unknown>>();
+let parseSeq = 0;
 
-function galleryWindow(): GalleryWindow | null {
+function bridgeWindow(): BridgeWindow | null {
   try {
     if (typeof window === "undefined" || !window) return null;
-    return window as unknown as GalleryWindow;
+    return window as unknown as BridgeWindow;
   } catch {
     return null;
   }
@@ -718,16 +523,92 @@ export function resolveGalleryCallback(reqId: string, resultJson: unknown): bool
   return true;
 }
 
-function installGalleryCallback(w: GalleryWindow): void {
-  if (typeof w.__museGalleryCallback === "function") return;
-  w.__museGalleryCallback = (reqId: string, resultJson: string) => {
-    resolveGalleryCallback(reqId, resultJson);
-  };
+export function resolveNativeParserCallback(reqId: string, resultJson: unknown): boolean {
+  const call = parsePending.get(reqId);
+  if (!call) return false;
+  parsePending.delete(reqId);
+  try {
+    clearTimeout(call.timer);
+  } catch {
+    /* ignore */
+  }
+  let parsed: any = null;
+  if (typeof resultJson === "string") {
+    try {
+      parsed = JSON.parse(resultJson);
+    } catch {
+      parsed = null;
+    }
+  } else if (resultJson && typeof resultJson === "object") {
+    parsed = resultJson;
+  }
+  call.resolve(parsed);
+  return true;
+}
+
+function installBridgeCallbacks(w: BridgeWindow): void {
+  if (typeof w.__museGalleryCallback !== "function") {
+    w.__museGalleryCallback = (reqId: string, resultJson: string) => {
+      resolveGalleryCallback(reqId, resultJson);
+    };
+  }
+  if (typeof w.__museParseCallback !== "function") {
+    w.__museParseCallback = (reqId: string, resultJson: string) => {
+      resolveNativeParserCallback(reqId, resultJson);
+    };
+  }
 }
 
 export function hasGalleryBridge(): boolean {
-  const w = galleryWindow();
+  const w = bridgeWindow();
   return Boolean(w?.MuseAndroid?.saveMediaToGalleryAsync);
+}
+
+/** True when the Android App's built-in zero-config parser bridge is present. */
+export function hasBuiltinParserBridge(): boolean {
+  const w = bridgeWindow();
+  const b = w?.MuseAndroid;
+  if (!b) return false;
+  if (typeof b.hasBuiltinParser === "function") {
+    try {
+      return Boolean(b.hasBuiltinParser());
+    } catch {
+      /* fall through to method check */
+    }
+  }
+  return typeof b.parseShareUrlAsync === "function";
+}
+
+/** Call the Android built-in parser bridge; never throws. Resolves with the raw JSON payload. */
+export function parseShareUrlNative(url: string, timeoutMs = 60000): Promise<unknown> {
+  const w = bridgeWindow();
+  const bridge = w?.MuseAndroid?.parseShareUrlAsync;
+  if (!w || typeof bridge !== "function") {
+    return Promise.resolve({
+      ok: false,
+      error: "当前平台没有安卓内置解析桥（仅安卓 App 内支持平台链接解析）",
+    });
+  }
+  installBridgeCallbacks(w);
+  parseSeq += 1;
+  const reqId = `parse-${Date.now().toString(36)}-${parseSeq.toString(36)}`;
+  return new Promise<unknown>((resolve) => {
+    const timer = setTimeout(() => {
+      parsePending.delete(reqId);
+      resolve({ ok: false, error: "内置解析超时（平台响应较慢），请稍后重试" });
+    }, timeoutMs);
+    parsePending.set(reqId, { resolve, timer });
+    try {
+      bridge(reqId, url);
+    } catch (e) {
+      const call = parsePending.get(reqId);
+      if (call) {
+        clearTimeout(call.timer);
+        parsePending.delete(reqId);
+      }
+      resolve({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  });
 }
 
 /** Save a media URL / data URL / base64 to Android gallery via MediaStore. Never rejects. */
@@ -737,7 +618,7 @@ export function saveMediaToGallery(opts: {
   fileName: string;
   timeoutMs?: number;
 }): Promise<GallerySaveResult> {
-  const w = galleryWindow();
+  const w = bridgeWindow();
   const bridge = w?.MuseAndroid?.saveMediaToGalleryAsync;
   if (!w || typeof bridge !== "function") {
     return Promise.resolve({
@@ -746,7 +627,7 @@ export function saveMediaToGallery(opts: {
       error: "当前平台没有安卓相册桥（仅安卓 App 内支持保存到手机相册）",
     });
   }
-  installGalleryCallback(w);
+  installBridgeCallbacks(w);
   gallerySeq += 1;
   const reqId = `gal-${Date.now().toString(36)}-${gallerySeq.toString(36)}`;
   const timeoutMs = opts.timeoutMs ?? 180000;
@@ -773,7 +654,7 @@ export function saveMediaToGallery(opts: {
 /** Read the Android clipboard once (user tap only) and return the first detected link. Never throws. */
 export function peekClipboardUrl(): { url: string; platform: MediaPlatform; text: string } | null {
   try {
-    const w = galleryWindow();
+    const w = bridgeWindow();
     const bridge = w?.MuseAndroid?.peekClipboardUrl;
     if (typeof bridge !== "function") return null;
     const raw = bridge();
@@ -797,6 +678,125 @@ export function peekClipboardUrl(): { url: string; platform: MediaPlatform; text
   } catch {
     return null;
   }
+}
+
+/* ---------------- Orchestration ---------------- */
+
+export type ResolveOptions = {
+  fetchImpl?: typeof fetch;
+  /** Test seam: override the native parser call. */
+  nativeParse?: (url: string, timeoutMs?: number) => Promise<unknown>;
+  timeoutMs?: number;
+};
+
+async function fetchJson(doFetch: typeof fetch, url: string, timeoutMs: number): Promise<{ ok: boolean; status: number; json: unknown; error?: string }> {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await doFetch(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      credentials: "omit",
+      signal: controller?.signal,
+    });
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    return { ok: res.ok, status: res.status, json };
+  } catch (e) {
+    return { ok: false, status: 0, json: null, error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolve one pasted link to downloadable media — zero configuration.
+ * Never fabricates success: every failure carries an honest code + message.
+ */
+export async function resolveMediaLink(input: string, opts?: ResolveOptions): Promise<ResolveResult> {
+  const url = normalizePastedUrl(input);
+  if (!url) {
+    const text = String(input ?? "").trim();
+    if (!text) return fail("empty", "请先粘贴分享链接或直接媒体地址", "unknown");
+    return fail("invalid_url", "没有在里面找到有效的链接（需要 http/https 开头的地址）", "unknown");
+  }
+  const platform = detectPlatform(url);
+
+  // 1) Direct media URL — no parser needed.
+  const direct = detectDirectMedia(url);
+  if (direct) {
+    return { ok: true, platform, protocol: "direct", items: [{ kind: direct.kind, mediaUrl: url }] };
+  }
+
+  // 2) WeChat Channels — honestly unsupported for pure-link watermark-free parsing.
+  if (platform === "wechat_channels") {
+    return fail(
+      "wechat_channels_unsupported",
+      "微信视频号有微信端加密，纯链接无法去水印下载。可以把视频先保存/转发到本机，再用「选本地视频/图片二创」直接放进画布。",
+      platform,
+      { canLocalImport: true },
+    );
+  }
+
+  const timeoutMs = opts?.timeoutMs ?? 60000;
+
+  // 3) Android App: built-in native zero-config parsers (no API config anywhere).
+  const nativeParse = opts?.nativeParse ?? (hasBuiltinParserBridge() ? parseShareUrlNative : null);
+  if (nativeParse) {
+    const payload = await nativeParse(url, timeoutMs);
+    return parseBuiltinPayload(payload, platform);
+  }
+
+  // 4) Web preview fallback: public zero-auth JSON endpoints for X / TikTok.
+  const doFetch = opts?.fetchImpl ?? (typeof fetch === "function" ? fetch : null);
+  if (!doFetch) {
+    return fail("request_failed", "当前环境无法发起网络请求", platform);
+  }
+  if (platform === "x") {
+    const m = url.match(/(?:twitter\.com|x\.com)\/([^/?#]+)\/status\/(\d+)/i);
+    if (m) {
+      const user = m[1] ?? "";
+      const id = m[2] ?? "";
+      const fx = await fetchJson(doFetch, `https://api.fxtwitter.com/${user}/status/${id}`, timeoutMs);
+      if (fx.ok && fx.json) {
+        const parsed = parseFxTwitterResponse(fx.json);
+        if (parsed.ok) return parsed;
+      }
+      const vx = await fetchJson(doFetch, `https://api.vxtwitter.com/${user}/status/${id}`, timeoutMs);
+      if (vx.ok && vx.json) {
+        const parsed = parseVxTwitterResponse(vx.json);
+        if (parsed.ok) return parsed;
+      }
+      return fail("request_failed", "X 解析服务暂时连不上（网页预览可能被跨域拦截）；在安卓 App 内使用内置解析即可免配置直接解析。", platform);
+    }
+    return fail("unsupported_platform", "t.co 短链需要先在安卓 App 内展开（内置解析）；请直接粘贴 x.com/.../status/... 链接。", platform);
+  }
+  if (platform === "tiktok") {
+    const api = `https://www.tikwm.com/api/?url=${encodeURIComponent(url)}&hd=1`;
+    const res = await fetchJson(doFetch, api, timeoutMs);
+    if (res.ok && res.json) {
+      const parsed = parseTikwmResponse(res.json);
+      if (parsed.ok) return parsed;
+    }
+    return fail("request_failed", "TikTok 解析服务暂时连不上（网页预览可能被跨域拦截）；在安卓 App 内使用内置解析即可免配置直接解析。", platform);
+  }
+  if (platform === "unknown") {
+    return fail(
+      "unsupported_platform",
+      "没有识别到支持的平台链接。可以直接粘贴 .mp4 / .m4v / .mov / .webm 或 .jpg / .png / .webp 直链，或用「选本地视频/图片二创」。",
+      platform,
+    );
+  }
+  return fail(
+    "native_unavailable",
+    `${PLATFORM_LABELS[platform]}链接由安卓 App 内置解析器免配置解析（当前是网页预览，无法跨域抓取）。在 App 里点「解析并下载」即可；也可以先用「选本地视频/图片二创」。`,
+    platform,
+  );
 }
 
 /* ---------------- Mime / filename helpers ---------------- */
@@ -851,8 +851,11 @@ export const __mediaDownloaderExports = {
   extractUrls,
   detectPlatform,
   detectDirectMedia,
-  parseCobaltResponse,
-  parseYtdlpResponse,
-  validateParserEndpoint,
+  parseFxTwitterResponse,
+  parseVxTwitterResponse,
+  parseTikwmResponse,
+  parseBuiltinPayload,
   resolveMediaLink,
+  resolveNativeParserCallback,
+  resolveGalleryCallback,
 };

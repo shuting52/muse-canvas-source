@@ -75,6 +75,8 @@ export type DirectCanvasNodeSpec = {
   duration?: number;
   count?: number;
   resolution?: string;
+  /** v0.11.6: optional model hint (e.g. "muse-video-2.0" / "Muse Video"). */
+  model?: string;
   shots?: unknown[];
   asset?: boolean;
   review?: string;
@@ -116,6 +118,8 @@ export type MuseBlueprintNode = {
   duration?: number;
   count?: number;
   resolution?: string;
+  /** v0.11.6: optional model hint from the blueprint (e.g. "muse-video-2.0"). */
+  model?: string;
   x?: number;
   y?: number;
   shots?: Array<{ id: string; no: string; duration: string; shot: string; visual: string; dialogue: string }>;
@@ -145,7 +149,7 @@ export type DirectCanvasDefaults = {
 
 const NODE_TYPES = ["text", "image", "video", "audio", "script", "compose", "config", "sequence"] as const;
 export type DirectNodeType = (typeof NODE_TYPES)[number];
-const VALID_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"] as const;
+const VALID_ASPECTS = ["9:16", "16:9", "1:1", "3:4", "4:5", "4:3", "21:9"] as const;
 const VALID_REVIEW = ["none", "pending", "confirmed", "discarded"] as const;
 const VALID_STUDIO_ROLE = [
   "",
@@ -420,8 +424,16 @@ function blueprintFromObject(obj: Record<string, unknown>): MuseCanvasBlueprint 
     };
     const aspect = normalizeBlueprintAspect(n.aspect ?? n.ratio);
     if (aspect) node.aspect = aspect;
+    const blueprintModel = asStr(n.model ?? n.videoModel ?? n.video_model).trim();
+    if (blueprintModel) node.model = blueprintModel.slice(0, 40);
     const duration = asNum(n.duration ?? n.seconds);
-    if (duration !== undefined) node.duration = clampNum(duration, 1, 60, 10);
+    if (duration !== undefined) {
+      // v0.11.6: Muse Video 2 (muse-video-2.0) supports 4–30 whole seconds.
+      node.duration =
+        mapped.type === "video"
+          ? clampInt(duration, 4, 30, 10)
+          : clampNum(duration, 1, 60, 10);
+    }
     const count = asNum(n.count ?? n.quantity);
     if (count !== undefined) node.count = clampInt(count, 1, 8, 1);
     const resolution = asStr(n.resolution ?? n.quality).trim();
@@ -612,7 +624,9 @@ export function materializeDirectNode(spec: DirectCanvasNodeSpec, fallbackIndex 
     x,
     y,
     aspect,
-    duration: clampNum(spec.duration, 1, 60, type === "audio" ? 10 : 10),
+    duration: type === "video"
+      ? clampNum(spec.duration, 4, 30, 10)
+      : clampNum(spec.duration, 1, 60, type === "audio" ? 10 : 10),
     count: clampInt(spec.count, 1, 8, 1),
     resolution: spec.resolution ? spec.resolution.slice(0, 20) : type === "video" || type === "compose" ? "720p" : "2K",
     groupId: null,
@@ -628,7 +642,8 @@ export function materializeDirectNode(spec: DirectCanvasNodeSpec, fallbackIndex 
     studioRole,
     episode: clampInt(spec.episode, 0, 100, 0),
     genKind: type === "video" || type === "compose" ? "video" : type === "audio" ? "audio" : type === "text" || type === "script" ? "text" : "image",
-    genModel: "",
+    // v0.11.6: new video nodes default to Muse Video 2 (muse-video-2.0, 30s 音画同步).
+    genModel: type === "video" ? (spec.model === "Muse Video" ? "Muse Video" : "muse-video-2.0") : "",
     sequenceIds: [],
     genStage: "none",
     sampleNodeId: "",
@@ -750,6 +765,7 @@ export function buildBlueprintCanvasOp(args: {
       duration: bn.duration ?? defaults.duration,
       count: bn.count ?? defaults.count,
       resolution: bn.resolution ?? defaults.resolution,
+      model: bn.model,
       shots: bn.shots,
       asset: bn.asset,
       studioRole: bn.studioRole,

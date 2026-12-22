@@ -1,13 +1,16 @@
-v0.11.5：NOAHVISUALSX 创作精选 24 张 + 无水印下载全链路（相册 / 上画布 / 一键二创）+ 全菜单 iOS 26 弹簧动效
+v0.11.6：修画布 + / ··· 菜单点选项消失 + 内置免配置去水印解析 + Muse Video 2（30s 音画同步）
 
-- 🎨 创作精选 · NOAHVISUALSX（#2535）：从 https://noahvisualsx.com/zh/prompts/ 精选 24 张可直接复制的视频 / 图片提示词（11 张视频 + 13 张图片），跳过纯文字教程类文章；每张都保留原始提示词全文、来源标注 NOAHVISUALSX 与原帖链接。24 张预览图均为站点真实预览图，统一压成 ≤480px 的离线 WebP（约 10–43 KB/张，共约 620 KB）打进安装包，秒开离线可见；分类胶囊仍是「全部 / 视频 / 图片」，计数自动更新（视频 13 张 + 图片 20 张 = 全部 33 张）。
-- 📥 无水印下载全链路（#2535）：
-  · 粘贴分享文案 / 链接自动提取干净 URL 并识别平台：抖音、快手、YouTube、TikTok、X、小红书、B站；.mp4 / .mov / .webm / .jpg / .png / .webp 直链无需任何服务端。
-  · 微信视频号：如实提示「微信端加密，纯链接暂不支持去水印」，一键改用「选本地视频上画布二创」。
-  · 解析服务走你自己配置的地址（设置 → 无水印下载服务，默认折叠的手绘卡片）：内置 2 套标准协议 —— cobalt JSON API（POST { url, videoQuality:"1080", downloadMode:"auto" }，处理 tunnel / redirect / picker）与自定义 yt-dlp JSON API（POST { url }，返回 { ok, title, kind, mediaUrl, coverUrl?, items? }）；默认只允许 https 且禁止本机/私有地址（本地开发可显式勾选放行）。未配置时如实提示去设置，不伪造成功。
-  · 安卓原生相册保存（MediaGalleryBridge.kt）：后台线程池执行（绝不阻塞 WebView JS 线程），API 29+ 用 MediaStore 写入 Pictures/MuseCanvas 或 Movies/MuseCanvas（零旧版权限弹窗），API 26–28 优雅回退；搬运失败只回报真实错误。
-  · 流程：识别链接 → 服务端解析 → 下载媒体 → 保存相册 → 放入画布，真实阶段进度；媒体字节直接写入 IndexedDB（idb-media://），大视频不再撑爆 localStorage；画布节点工具栏新增「用它二创」：一键把素材带进 Agent 并预填二创指令（如改成 80 年代港风）。首页也有「去水印下载」快捷入口，下载后自动新建画布并放入节点。
-- 🍔 全菜单按 liquidglass.onemorethink.dev/docs/menu（iOS 26 Menu v3.4.6）重做动效与结构：按钮自身的玻璃被抛出成胶囊并膨胀成菜单（面向菜单的边缘 reach 与尺寸 size 各自一条弹簧，先冲过菜单约 1/7 的距离再回落、最后收成菜单圆角；菜单项在裁剪玻璃下从 1.18 缩到 1.0 淡入）；打开期间原按钮隐藏（像按钮本身变成了菜单）；关闭时整块玻璃缩回按钮方框；支持 top/bottom/left/right × start/center/end 与空间不足自动翻转；纯 GPU transform / clip-path / opacity 弹簧，零 backdrop-filter、零 WebGL、停稳后立即取消 rAF（无空转循环）；新增 GlassMenuGroup / GlassMenuLabel / GlassMenuShortcut / GlassMenuCheckboxItem / GlassMenuRadioGroup / GlassMenuRadioItem（尾部勾选、默认不关闭）；浅色手绘卡片（#FFFDF7 + 2px #2D2A26 + 硬投影 + #D9F0FF 悬停 + 珊瑚红删除）与深色画布卡片（#141923）双主题；首页最近项目 ···、顶栏 ···、画布 + 菜单与 ··· 菜单全部自动继承，从各自触发按钮里长出并缩回。
-- 🔐 保留 v0.11.4 全部特性与加固：手绘可爱风主题、LICENSE_ED25519_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic="（LICENSE_REQUIRE_ED25519_TOKEN = false）、**** 脱敏、手绘 LicenseGateModal、升级版 ErrorBoundary、APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆与资源压缩、音画同步、KeepAliveService 后台保活、directAutopilot 并发 4、runPosterExtractor idb 修复。
-- 版本号 0.11.5（versionCode 44），继续使用同一永久发布签名证书（v1+v2+v3）。
-- Windows 安装包同步升级到 v0.11.5。
+- 🧭 修复画布左下角「+」菜单（以及「···」菜单 / 首页菜单）点选项就自己消失、功能不执行（#2602）：
+  · 根因：v0.11.5 给菜单加了全屏 `.lg-menu-layer` 并设为 `pointer-events: none`，而 CSS 的 `pointer-events` 会继承给子元素，`.lg-menu-popup` 没写回 `auto` —— 整个菜单变成「点不到」，手指点在菜单项上实际穿透到下面的画布，全局 pointerdown 监听判定点到菜单外立刻关闭，所以菜单缩回消失、选项回调从没收到 click。
+  · 修复：`.lg-menu-popup` 显式 `pointer-events: auto`（内联样式同样按「打开/打开中=auto、收起中=none」设置）；菜单项在 pointerdown / pointerup / click 阻止事件冒泡到画布；选项 `onSelect()` 同步执行后才关闭菜单，状态更新（弹窗、加节点、开去水印）绝不在关闭动画里丢；触屏不再自动 focus 菜单面板与用户下一次点击抢焦点；菜单内部滚动不再触发重排。
+- 🧼 去水印彻底零配置：删掉所有 API / 服务地址设置（设置页「无水印下载服务 / cobalt JSON API / 自定义 yt-dlp JSON API」卡片与画布弹窗里的「去设置 → 无水印下载服务」提示全部移除），改为内置解析器：
+  · 安卓 App 原生 `BuiltinMediaParser.kt`（OkHttp、后台线程池、绝不阻塞 JS 线程、自动跟随跳转、手机 UA、超时、runCatching）：直链；X / Twitter（api.fxtwitter.com → api.vxtwitter.com 最高码率 MP4 / 图片）；TikTok（tikwm hd=1 无水印 hdplay/play/images）；抖音（v.douyin.com 跳转 → iesdouyin 分享页 `window._ROUTER_DATA` → playwm 换 play / 图集）；快手（v.kuaishou.com 跳转 → `window.INIT_STATE` → srcNoMark / mainMvUrls / photoUrl）；小红书（xhslink 跳转 → `window.__INITIAL_STATE__` → stream.h264 / imageList）；B站（b23.tv → BV 号 → view + playurl html5 qn=64 → MP4）；YouTube 尽力解析 streamingData.formats，拿不到直链时如实报错不伪造；微信视频号如实提示改用本地视频上画布。
+  · 桥接：`window.MuseAndroid.parseShareUrlAsync(reqId, url)` → 回调 `window.__museParseCallback(reqId, resultJson)`；网页预览对 X / TikTok 走公共 JSON 兜底；直链在任何环境都能用。
+  · 保留相册 MediaStore 保存（补上 B站/抖音/小红书/快手 Referer 头）、IndexedDB `idb-media://` 自动上画布、「用它二创」一键预填。
+- 🎬 新增 Muse Video 2（`muse-video-2.0`，显示「Muse Video 2（30s 音画同步）」）作为视频节点默认 / 首选模型（旧 Muse Video 继续可选）：
+  · 时长 4–30 整秒（快捷 5 / 10 / 15 / 20 / 30s），画幅 9:16 / 16:9 / 3:4 / 4:3 / 1:1 / 21:9（新增 21:9），720p 24fps H.264 + 原生音画同步 AAC 音轨。
+  · 直连提示词明确要求 Muse 用 `muse-video-2.0`、精确时长与比例、台词引号标注说话人口型逐字对齐 + 自然音效；支持 `@Image1…@Image20` / `@Video1…@Video5` / `@Audio1…@Audio5` 参考标签与 `previous_video` 延续；保留原声 `Keep @Video1's original audio unchanged.`、照搬配乐 `Copy the audio from @Audio1 as is.`；蓝图规划也支持 30s 长镜头。
+  · 20 秒及以上视频（含 30s Muse Video 2 片段）等待超时放宽到至少 10 分钟（600000ms）。
+- 🔐 保留 v0.11.5 / v0.11.4 全部特性与加固：NOAHVISUALSX 24 张离线 WebP 提示词、手绘可爱风主题、iOS 26 GlassMenu 弹簧动效、Ed25519 公钥（LICENSE_REQUIRE_ED25519_TOKEN = false）、**** 脱敏、手绘 LicenseGateModal、ErrorBoundary、APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8、音画同步、KeepAliveService、directAutopilot 并发 4、runPosterExtractor idb 修复。
+- 版本号 0.11.6（versionCode 45），继续使用同一永久发布签名证书（v1+v2+v3）。
+- Windows 安装包同步升级到 v0.11.6。

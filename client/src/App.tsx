@@ -44,7 +44,6 @@ import {
 } from "./standalone/mediaStore";
 import {
   WatermarkImportModal,
-  WM_SETTINGS_JUMP_KEY,
   WM_PENDING_KEY,
   type WatermarkInsertPayload,
 } from "./WatermarkImportModal";
@@ -304,7 +303,7 @@ const TYPE_META: Record<
     defaultTitle: "视频",
     placeholder: "描述镜头运动、动作和节奏…输入 @ 引用首帧图节点，输入 / 唤起运镜模板",
     media: true,
-    model: "Muse Video",
+    model: "muse-video-2.0",
   },
   compose: {
     label: "视频合成",
@@ -350,10 +349,55 @@ type GenKind = CanvasNode["genKind"];
 const GEN_KIND_META: Record<GenKind, { label: string; model: string }> = {
   image: { label: "生图", model: "Muse Image" },
   text: { label: "文本", model: "Muse 文本" },
-  video: { label: "视频", model: "Muse Video" },
+  video: { label: "视频", model: "muse-video-2.0" },
   audio: { label: "音频", model: "Muse Audio" },
 };
 const GEN_KINDS: GenKind[] = ["image", "text", "video", "audio"];
+
+// v0.11.6: Muse Video 2 (muse-video-2.0) — 4–30s synchronized audio-video model.
+// 720p / 24fps / H.264 + synchronized AAC audio; ratios 9:16 16:9 3:4 4:3 1:1 21:9.
+const MUSE_VIDEO2_MODEL_ID = "muse-video-2.0";
+const MUSE_VIDEO2_MODEL_LABEL = "Muse Video 2（30s 音画同步）";
+const VIDEO_DURATION_MIN = 4;
+const VIDEO_DURATION_MAX = 30;
+const VIDEO_DURATION_OPTIONS = [5, 10, 15, 20, 30];
+const VIDEO_RATIOS = ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"] as const;
+
+/** Model choices for a node/card: video offers Muse Video 2 first + classic Muse Video. */
+function modelChoicesFor(kind: string, fallbackModel: string): string[] {
+  if (kind === "video") return ["智能模型", MUSE_VIDEO2_MODEL_ID, "Muse Video"];
+  return ["智能模型", fallbackModel];
+}
+
+/** Human label for the stored model value (value itself stays stable). */
+function modelLabelFor(value: string): string {
+  if (value === MUSE_VIDEO2_MODEL_ID) return MUSE_VIDEO2_MODEL_LABEL;
+  if (value === "Muse Video") return "Muse Video（经典）";
+  return value;
+}
+
+/** Resolve a stored genModel to one of the offered choices (legacy values keep working). */
+function resolveGenModel(kind: string, raw: string | undefined, fallbackModel: string): string {
+  const options = modelChoicesFor(kind, fallbackModel);
+  return raw && options.includes(raw) ? raw : fallbackModel;
+}
+
+/** 4–30 whole seconds for Muse Video 2. */
+function clampVideoDuration(value: unknown): number {
+  const n = typeof value === "number" ? Math.round(value) : Number(value);
+  if (!Number.isFinite(n)) return 10;
+  return Math.min(VIDEO_DURATION_MAX, Math.max(VIDEO_DURATION_MIN, n));
+}
+
+/** Quick chips 5/10/15/20/30s, plus the current custom value if it sits between. */
+function videoDurationChoices(current: number): number[] {
+  const list = [...VIDEO_DURATION_OPTIONS];
+  if (Number.isFinite(current) && current >= VIDEO_DURATION_MIN && current <= VIDEO_DURATION_MAX && !list.includes(current)) {
+    list.push(current);
+    list.sort((a, b) => a - b);
+  }
+  return list;
+}
 
 // 参考图上限： a generation may feed at most 10 reference images.
 // The generator panel and 生成配置 card show x/10, warn in red and
@@ -390,9 +434,12 @@ function loadGenPrefs(): GenPrefs {
           ? parsed.modelByKind
           : {},
       videoResolution: parsed.videoResolution === "1080p" ? "1080p" : "720p",
-      videoDuration: [5, 10, 15].includes(parsed.videoDuration ?? 0)
-        ? (parsed.videoDuration as number)
-        : 10,
+      videoDuration:
+        Number.isInteger(parsed.videoDuration) &&
+        (parsed.videoDuration as number) >= VIDEO_DURATION_MIN &&
+        (parsed.videoDuration as number) <= VIDEO_DURATION_MAX
+          ? (parsed.videoDuration as number)
+          : 10,
       imageResolution: ["1K", "2K", "4K"].includes(parsed.imageResolution ?? "")
         ? (parsed.imageResolution as string)
         : "2K",
@@ -422,7 +469,7 @@ function rememberGenModel(kind: string, model: string): void {
 }
 
 const TYPE_ORDER: NodeType[] = ["text", "image", "video", "audio", "script", "config", "sequence", "compose"];
-const ASPECTS: Aspect[] = ["9:16", "16:9", "1:1", "3:4", "4:5", "4:3"];
+const ASPECTS: Aspect[] = [...VIDEO_RATIOS, "4:5"];
 
 const STATUS_META: Record<NodeStatus, { label: string; color: string }> = {
   draft: { label: "草稿", color: "#9a9aa5" },
@@ -2692,8 +2739,8 @@ function ConfigCard({
   const kind = node.genKind;
   const kindMeta = GEN_KIND_META[kind];
   const counts = configInputCounts(parents);
-  const modelOptions = ["智能模型", kindMeta.model];
-  const modelValue = modelOptions.includes(node.genModel) ? node.genModel : kindMeta.model;
+  const modelOptions = modelChoicesFor(kind, kindMeta.model);
+  const modelValue = resolveGenModel(kind, node.genModel, kindMeta.model);
   const imageRes = ["1K", "2K", "4K"].includes(node.resolution) ? node.resolution : "2K";
   // Video clarity defaults to 720P; 1080P only when picked.
   const videoRes = node.resolution === "1080p" ? "1080p" : "720p";
@@ -2731,9 +2778,9 @@ function ConfigCard({
             : node.resolution,
       duration:
         next === "video"
-          ? [5, 10, 15].includes(node.duration)
+          ? [5, 10, 15, 20, 30].includes(node.duration)
             ? node.duration
-            : prefs.videoDuration
+            : clampVideoDuration(prefs.videoDuration)
           : next === "audio"
             ? [5, 10, 15].includes(node.duration)
               ? node.duration
@@ -2912,7 +2959,7 @@ function ConfigCard({
                   options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
                   onChange={(v) => onPatch(node.id, { resolution: v })} />
                 <Seg label="时长" value={node.duration}
-                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                  options={videoDurationChoices(node.duration).map((d) => ({ value: d, label: `${d}s` }))}
                   onChange={(v) => onPatch(node.id, { duration: v })} />
               </>
             )}
@@ -2970,7 +3017,7 @@ function ConfigCard({
         >
           {modelOptions.map((model) => (
             <option key={model} value={model}>
-              {model}
+              {modelLabelFor(model)}
             </option>
           ))}
         </select>
@@ -4606,8 +4653,8 @@ function GeneratorPanel({
   const markedRefVideoCount = refPool.filter((n) => n.referenceVideo).length;
   const refAudioCount = refPool.filter((n) => n.type === "audio").length;
   const refImagesOver = node.type !== "compose" && refImageCount > REF_IMAGE_LIMIT;
-  const modelOptions = ["智能模型", meta.model];
-  const modelValue = modelOptions.includes(node.genModel) ? node.genModel : meta.model;
+  const modelOptions = modelChoicesFor(node.type, meta.model);
+  const modelValue = resolveGenModel(node.type, node.genModel, meta.model);
 
   return (
     <section
@@ -4807,7 +4854,7 @@ function GeneratorPanel({
                 onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
                 className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] font-medium text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
                 {modelOptions.map((model) => (
-                  <option key={model} value={model}>{model}</option>
+                  <option key={model} value={model}>{modelLabelFor(model)}</option>
                 ))}
               </select>
             </label>
@@ -4826,7 +4873,7 @@ function GeneratorPanel({
                   options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
                   onChange={(v) => onPatch(node.id, { resolution: v })} />
                 <Seg label="时长" value={node.duration}
-                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                  options={videoDurationChoices(node.duration).map((d) => ({ value: d, label: `${d}s` }))}
                   onChange={(v) => onPatch(node.id, { duration: v })} />
               </>
             )}
@@ -7720,9 +7767,7 @@ export function CanvasWorkspace({
             ? "1080p"
             : "720p"
           : node.resolution;
-      const model = ["智能模型", meta.model].includes(node.genModel)
-        ? node.genModel
-        : meta.model;
+      const model = resolveGenModel(node.type, node.genModel, meta.model);
       const params = {
         model,
         aspect: node.aspect,
@@ -7734,7 +7779,7 @@ export function CanvasWorkspace({
       if (node.type === "image" || node.type === "video" || node.type === "compose")
         paramLine.push(`画幅：${node.aspect}`, `数量：${node.count}`);
       if (node.type === "image") paramLine.push(`分辨率：${resolution}`);
-      if (node.type === "video") paramLine.push(`分辨率：${resolution}`, `时长：${node.duration}s`);
+      if (node.type === "video") paramLine.push(`分辨率：${resolution}`, `时长：${clampVideoDuration(node.duration)}s`);
       if (node.type === "audio") paramLine.push(`时长：约 ${node.duration}s`);
 
       const lines = [
@@ -8091,9 +8136,7 @@ export function CanvasWorkspace({
               ? "1080p"
               : "720p"
             : config.resolution;
-      const model = ["智能模型", kindMeta.model].includes(config.genModel)
-        ? config.genModel
-        : kindMeta.model;
+      const model = resolveGenModel(kind, config.genModel, kindMeta.model);
       const params = {
         model,
         aspect: config.aspect,
@@ -16627,7 +16670,7 @@ export function CanvasWorkspace({
                   ["数量", String(detailNode.count)],
                   [
                     "模型",
-                    detailNode.genModel || TYPE_META[detailNode.type].model,
+                    modelLabelFor(detailNode.genModel || TYPE_META[detailNode.type].model),
                   ],
                   [
                     "状态",
@@ -17255,7 +17298,7 @@ export function CanvasWorkspace({
         <BigImageViewer node={imageModalNode} onClose={() => setImageModalId(null)} />
       )}
 
-      {/* ---------- v0.11.5 无水印下载弹窗（相册 / 画布 / 一键二创） ---------- */}
+      {/* ---------- v0.11.6 无水印下载弹窗（内置免配置解析 / 相册 / 画布 / 一键二创） ---------- */}
       <WatermarkImportModal
         open={watermarkOpen}
         onClose={() => setWatermarkOpen(false)}
@@ -17263,16 +17306,6 @@ export function CanvasWorkspace({
         onPickLocal={() => {
           setWatermarkOpen(false);
           window.setTimeout(() => wmLocalInputRef.current?.click(), 60);
-        }}
-        onOpenParserSettings={() => {
-          try {
-            localStorage.setItem(WM_SETTINGS_JUMP_KEY, "1");
-          } catch {
-            /* ignore */
-          }
-          setWatermarkOpen(false);
-          showToast("正在返回主页 → 设置 → 无水印下载服务…");
-          void onBackHome();
         }}
         onStartRemix={(nodeId, nodeTitle) => startRemixNode(nodeId, nodeTitle)}
         showToast={showToast}

@@ -574,7 +574,11 @@ export function GlassMenuPopup({
       });
     };
     place();
-    const onResize = () => {
+    const onResize = (ev?: Event) => {
+      // Scrolling inside the menu list (overflow-y: auto) must not re-place the
+      // popup mid-gesture — capture scroll listeners on window see inner scrolls.
+      const t = ev?.target as Node | null;
+      if (t && popupRef.current?.contains(t)) return;
       if (!modeRef.current) place();
     };
     window.addEventListener("resize", onResize);
@@ -783,16 +787,16 @@ export function GlassMenuPopup({
     };
   }, [stopRaf]);
 
-  // Outside pointerdown closes; focus lands in the menu shortly after open.
+  // Outside pointerdown closes. v0.11.6: only a pointer truly outside BOTH the
+  // popup panel and its trigger may close the menu; an item tap (even on an
+  // inner icon/span) is never treated as outside-close. The same predicate is
+  // exported for the touch-sequence regression test.
   useEffect(() => {
     if (!open || !ctx) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
-      const panel = popupRef.current;
-      const trigger = ctx.triggerRef.current;
-      if (panel?.contains(target)) return;
-      if (trigger?.contains(target)) return;
+      if (!isMenuOutsidePointer(popupRef.current, ctx.triggerRef.current, target)) return;
       ctx.setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -803,6 +807,16 @@ export function GlassMenuPopup({
 
   useEffect(() => {
     if (!open) return;
+    // Desktop keyboard/screen-reader focus lands on the menu shortly after
+    // open. On touch devices we skip this: focusing the scrolling panel 40ms
+    // after the trigger tap could race the user's next tap on a menu item.
+    let coarse = false;
+    try {
+      coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+    } catch {
+      coarse = false;
+    }
+    if (coarse) return;
     const focusTimer = window.setTimeout(() => {
       try {
         popupRef.current?.focus({ preventScroll: true });
@@ -885,7 +899,9 @@ export function GlassMenuPopup({
           ...(P.ready
             ? {}
             : { visibility: "hidden", opacity: 0, pointerEvents: "none" }),
-          ...(phase === "closing" ? { pointerEvents: "none" } : {}),
+          // v0.11.6: the layer is pointer-events:none (inherited) — the popup
+          // itself MUST opt back in to receive taps while opening/open.
+          pointerEvents: phase === "closing" ? "none" : P.ready ? "auto" : "none",
           ...style,
         }}
       >
@@ -894,6 +910,43 @@ export function GlassMenuPopup({
     </div>,
     container ?? document.body,
   );
+}
+
+/**
+ * v0.11.6: outside-close predicate. A pointerdown closes the menu only when it
+ * lands outside BOTH the popup panel and its trigger (the trigger keeps
+ * toggling itself). Exported so the touch-sequence regression test can replay
+ * pointerdown → pointerup → click against a portalled menu without a browser.
+ */
+export function isMenuOutsidePointer(
+  panel: { contains(target: unknown): boolean } | null,
+  trigger: { contains(target: unknown): boolean } | null,
+  target: unknown,
+): boolean {
+  if (target == null) return false;
+  if (panel && panel.contains(target)) return false;
+  if (trigger && trigger.contains(target)) return false;
+  return true;
+}
+
+/**
+ * v0.11.6: menu-item selection contract. `onSelect` runs SYNCHRONOUSLY before
+ * the menu is asked to close, so React state updates (opening a modal, adding
+ * a node, starting a download) can never be dropped during the close
+ * animation / portal unmount. Exported for the regression tests.
+ */
+export function runMenuItemSelect(opts: {
+  disabled?: boolean;
+  closeOnSelect?: boolean;
+  onSelect?: (event: { preventDefault: () => void }) => void;
+  setOpen: (open: boolean) => void;
+}): { selected: boolean; closed: boolean } {
+  if (opts.disabled) return { selected: false, closed: false };
+  let prevented = false;
+  opts.onSelect?.({ preventDefault: () => { prevented = true; } });
+  const closed = Boolean(opts.closeOnSelect !== false && !prevented);
+  if (closed) opts.setOpen(false);
+  return { selected: true, closed };
 }
 
 export type GlassMenuItemProps = {
@@ -942,9 +995,12 @@ export function GlassMenuItem({
   const ctx = useContext(GlassMenuContext);
   const select = () => {
     if (disabled) return;
-    let prevented = false;
-    onSelect?.({ preventDefault: () => { prevented = true; } });
-    if (closeOnSelect && !prevented) ctx?.setOpen(false);
+    runMenuItemSelect({
+      disabled,
+      closeOnSelect,
+      onSelect,
+      setOpen: (next) => ctx?.setOpen(next),
+    });
   };
   const isCheckRole = role === "menuitemradio" || role === "menuitemcheckbox";
   const showTrailingCheck = isCheckRole && checked;
@@ -956,7 +1012,13 @@ export function GlassMenuItem({
       aria-checked={role === "menuitem" ? undefined : Boolean(checked)}
       aria-current={current ? "page" : undefined}
       data-label={label}
-      onClick={select}
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        // Never let a menu tap leak into the canvas pan/select gesture under it.
+        e.stopPropagation();
+        select();
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
@@ -1003,7 +1065,10 @@ export function GlassMenuCheckboxItem({
       aria-checked={Boolean(checked)}
       tabIndex={rest.disabled ? -1 : 0}
       data-label={rest.label}
-      onClick={() => {
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
         if (rest.disabled) return;
         let prevented = false;
         onSelect?.({ preventDefault: () => { prevented = true; } });
@@ -1080,7 +1145,10 @@ export function GlassMenuRadioItem({
       tabIndex={rest.disabled ? -1 : 0}
       data-value={value}
       data-label={rest.label}
-      onClick={() => {
+      onPointerDown={(e) => e.stopPropagation()}
+      onPointerUp={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
         if (rest.disabled) return;
         let prevented = false;
         onSelect?.({ preventDefault: () => { prevented = true; } });
