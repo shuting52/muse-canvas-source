@@ -5,6 +5,7 @@
 // Explicitly NO 账号池 (user said 不要账号池）.
 
 import { useEffect, useMemo, useState} from "react";
+import { MediaVideo } from "./standalone/mediaView";
 import {
 IconCheck,
 IconDownload,
@@ -388,7 +389,7 @@ return (
 <div className="relative aspect-[4/5] w-full overflow-hidden bg-white/4 sm:aspect-square">
 {node.type === "video" || node.type === "compose"? (
 node.mediaUrl? (
-<video src={node.mediaUrl} poster={node.posterUrl || undefined} controls playsInline className="h-full w-full object-contain" aria-label={`对比视频 ${node.title}`} />
+<MediaVideo src={node.mediaUrl} poster={node.posterUrl || undefined} controls playsInline className="h-full w-full object-contain" aria-label={`对比视频 ${node.title}`} />
 ): (
 <span className="grid h-full place-items-center text-[var(--dim)]"><IconVideo size={30} /></span>
 )

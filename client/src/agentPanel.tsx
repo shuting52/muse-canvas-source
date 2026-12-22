@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileToBase64 } from "./standalone/client";
 import { actionFields } from "./standalone/fields";
+import { MediaImg } from "./standalone/mediaView";
 import {
   ackDirectCanvasOps,
   computeDirectStages,
@@ -918,7 +919,7 @@ export function AgentPanel({
             className="flex min-h-10 items-center gap-1.5 rounded-full bg-cyan-400/15 py-1 pl-1.5 pr-3 text-xs font-medium text-cyan-100 transition hover:bg-cyan-400/25 active:scale-[0.98]"
           >
             {node.thumbUrl || node.posterUrl ? (
-              <img
+              <MediaImg
                 src={node.thumbUrl || node.posterUrl}
                 alt=""
                 loading="lazy"
@@ -1253,7 +1254,7 @@ export function AgentPanel({
                     <IconCheck size={12} />
                   </span>
                   {node.type === "image" && node.mediaUrl ? (
-                    <img src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
+                    <MediaImg src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
                   ) : (
                     <span className="grid h-9 w-12 shrink-0 place-items-center rounded-md bg-white/5 text-[var(--dim)]">
                       {node.type === "video" ? <IconVideo size={16} /> : <IconImage size={16} />}
@@ -1822,7 +1823,7 @@ export function AgentPanel({
                       className={`${menuRow} rounded-2xl`}
                     >
                       {node.type === "image" && node.mediaUrl ? (
-                        <img src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
+                        <MediaImg src={node.thumbUrl || node.mediaUrl} alt="" loading="lazy" decoding="async" className="h-9 w-12 shrink-0 rounded-md object-cover" />
                       ) : (
                         <span className="grid h-9 w-12 shrink-0 place-items-center rounded-md bg-white/5 text-[var(--dim)]">
                           {node.type === "video" ? <IconVideo size={16} /> : <IconImage size={16} />}

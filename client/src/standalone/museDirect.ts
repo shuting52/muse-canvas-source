@@ -68,6 +68,7 @@ import {
   onActiveAccountChanged,
   switchActiveAccount,
 } from "./museAccountPool";
+import { externalizeMediaUrl } from "./mediaStore";
 import { isMuseQuotaExhausted } from "./museQuota";
 import {
   applyDirectCanvasOpToLocalDoc,
@@ -1433,7 +1434,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.10.3",
+          version: "0.10.4",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2326,20 +2327,54 @@ export type DirectMediaRef = {
   mime: string;
   kind: "image" | "video" | "audio" | "file";
   title?: string;
+  /** v0.10.4: absolute external https URL (downloaded via fetch, not the VM). */
+  remoteUrl?: string;
+  /** v0.10.4: inline data: URL (already self-contained). */
+  dataUrl?: string;
 };
 
+const MEDIA_EXT_PATTERN =
+  "png|jpe?g|webp|gif|bmp|mp4|webm|mov|m4v|mp3|wav|m4a|ogg|aac";
+const MEDIA_URL_END_RE = new RegExp(
+  `\\.(?:${MEDIA_EXT_PATTERN})(?:[?#][^\\s"'<>]*)?$`,
+  "i",
+);
+const MEDIA_URL_RE = /https?:\/\/[^\s"'<>]+/gi;
+
+type MediaKind = DirectMediaRef["kind"];
+
 function guessMimeFromPath(path: string): string {
-  const lower = path.toLowerCase();
-  if (/\.(png|jpg|jpeg|webp|gif|bmp)$/.test(lower)) return "image/jpeg";
-  if (/\.(mp4|webm|mov|m4v)$/.test(lower)) return "video/mp4";
-  if (/\.(mp3|wav|m4a|ogg|aac)$/.test(lower)) return "audio/mpeg";
+  const lower = path.toLowerCase().split(/[?#]/, 1)[0] ?? path.toLowerCase();
+  if (/\.(png)$/.test(lower)) return "image/png";
+  if (/\.(jpg|jpeg)$/.test(lower)) return "image/jpeg";
+  if (/\.(webp)$/.test(lower)) return "image/webp";
+  if (/\.(gif)$/.test(lower)) return "image/gif";
+  if (/\.(bmp)$/.test(lower)) return "image/bmp";
+  if (/\.(mp4|m4v)$/.test(lower)) return "video/mp4";
+  if (/\.(webm)$/.test(lower)) return "video/webm";
+  if (/\.(mov)$/.test(lower)) return "video/quicktime";
+  if (/\.(mp3)$/.test(lower)) return "audio/mpeg";
+  if (/\.(wav)$/.test(lower)) return "audio/wav";
+  if (/\.(m4a|aac)$/.test(lower)) return "audio/mp4";
+  if (/\.(ogg)$/.test(lower)) return "audio/ogg";
   return "application/octet-stream";
 }
 
-function mediaKindFromMime(mime: string): DirectMediaRef["kind"] {
-  if (mime.startsWith("image/")) return "image";
-  if (mime.startsWith("video/")) return "video";
-  if (mime.startsWith("audio/")) return "audio";
+function mediaKindFromMime(mime: string): MediaKind {
+  const m = mime.toLowerCase();
+  if (m.startsWith("image/")) return "image";
+  if (m.startsWith("video/")) return "video";
+  if (m.startsWith("audio/")) return "audio";
+  return "file";
+}
+
+function mediaKindFromHint(hint: string): MediaKind {
+  const h = hint.toLowerCase();
+  if (!h) return "file";
+  if (h === "video" || h === "image" || h === "audio") return h;
+  if (h.startsWith("video/") || /video/.test(h)) return "video";
+  if (h.startsWith("image/") || /image|photo|picture|poster|thumb/.test(h)) return "image";
+  if (h.startsWith("audio/") || /audio|voice|music|sound/.test(h)) return "audio";
   return "file";
 }
 
@@ -2353,7 +2388,14 @@ function normalizeWorkspacePath(raw: string): string {
 
 function workspacePathFromUrl(url: string): string {
   const idx = url.indexOf("/media/raw/");
-  if (idx >= 0) return normalizeWorkspacePath(url.slice(idx + "/media/raw/".length));
+  if (idx >= 0) {
+    const rest = url.slice(idx + "/media/raw/".length).split(/[?#]/, 1)[0] ?? "";
+    try {
+      return normalizeWorkspacePath(decodeURIComponent(rest));
+    } catch {
+      return normalizeWorkspacePath(rest);
+    }
+  }
   return "";
 }
 
@@ -2364,41 +2406,170 @@ function safePathForRequest(path: string): string {
     .join("/");
 }
 
-function extractMediaRefs(value: unknown, out: DirectMediaRef[], depth = 0): void {
-  if (depth > 8 || value == null) return;
-  if (typeof value === "string") {
-    const re =
-      /(?:sandbox:\/\/)?(?:workspace\/[A-Za-z0-9._/~\- ]+?\.(?:png|jpe?g|webp|gif|mp4|webm|mov|m4v|mp3|wav|m4a|ogg))/gi;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(value)) !== null) {
-      const norm = normalizeWorkspacePath(m[0]);
-      if (!out.some((o) => o.rawPath === `/media/raw/${norm}`)) {
-        const mime = guessMimeFromPath(norm);
-        out.push({
-          rawPath: `/media/raw/${norm}`,
+function trimUrlPunctuation(raw: string): string {
+  let url = raw.trim();
+  while (/[.,;:!?)\]}>，。；：！？）】」』]$/.test(url)) {
+    url = url.slice(0, -1);
+  }
+  return url;
+}
+
+function pushMediaRef(out: DirectMediaRef[], ref: DirectMediaRef): void {
+  if (!ref.rawPath) return;
+  if (ref.kind === "file") return;
+  if (out.some((o) => o.rawPath === ref.rawPath)) return;
+  out.push(ref);
+}
+
+/** Classify one candidate string (sandbox path, /media path, http URL or data URL). */
+function pushMediaCandidate(
+  out: DirectMediaRef[],
+  raw: string,
+  mimeHint: string,
+  title: string | undefined,
+  kindHint: MediaKind,
+): void {
+  const candidate = raw.trim();
+  if (!candidate || candidate.length > 4_000_000) return;
+  // Inline data URL (e.g. data:video/mp4;base64,… from a widget / tool result).
+  if (/^data:(?:image|video|audio)\//i.test(candidate)) {
+    const mime = candidate.slice(5, candidate.indexOf(";") >= 0 ? candidate.indexOf(";") : candidate.indexOf(","));
+    const resolvedMime = mediaKindFromMime(mime) !== "file" ? mime : mimeHint || "application/octet-stream";
+    pushMediaRef(out, {
+      rawPath: candidate,
+      mime: resolvedMime,
+      kind: mediaKindFromMime(resolvedMime),
+      dataUrl: candidate,
+      ...(title ? { title } : {}),
+    });
+    return;
+  }
+  // sandbox://workspace/… path.
+  if (/^sandbox:\/\//i.test(candidate)) {
+    const wp = normalizeWorkspacePath(candidate);
+    if (!/workspace\//i.test(wp)) return;
+    const mime = mimeHint || guessMimeFromPath(wp);
+    pushMediaRef(out, {
+      rawPath: `/media/raw/${wp}`,
+      mime,
+      kind: mediaKindFromMime(mime),
+      ...(title ? { title } : {}),
+    });
+    return;
+  }
+  // Absolute http(s) URL.
+  if (/^https?:\/\//i.test(candidate)) {
+    const url = trimUrlPunctuation(candidate);
+    let pathname = url;
+    let host = "";
+    try {
+      const parsed = new URL(url);
+      host = parsed.hostname.toLowerCase();
+      pathname = parsed.pathname + parsed.search;
+    } catch {
+      pathname = url;
+    }
+    const isVmMedia = /(?:^|\.)metaaivm\.com$/i.test(host) || /\/media\/raw\//i.test(url);
+    if (isVmMedia && /\/media\/raw\//i.test(url)) {
+      const wp = workspacePathFromUrl(url);
+      if (wp) {
+        const mime = mimeHint || guessMimeFromPath(wp);
+        pushMediaRef(out, {
+          rawPath: `/media/raw/${wp}`,
           mime,
           kind: mediaKindFromMime(mime),
+          ...(title ? { title } : {}),
         });
+        return;
       }
     }
-    const urlRe = /https?:\/\/[^\s"'<>]+\.metaaivm\.com\/media\/raw\/[^\s"'<>]+/gi;
-    while ((m = urlRe.exec(value)) !== null) {
-      const wp = workspacePathFromUrl(m[0]);
-      if (wp) {
-        const mime = guessMimeFromPath(wp);
-        if (!out.some((o) => o.rawPath === `/media/raw/${wp}`)) {
-          out.push({
-            rawPath: `/media/raw/${wp}`,
-            mime,
-            kind: mediaKindFromMime(mime),
-          });
-        }
-      }
+    const extMime = guessMimeFromPath(pathname);
+    const hasMediaExt = MEDIA_URL_END_RE.test(url);
+    const hintKind = mediaKindFromMime(mimeHint) !== "file" ? mediaKindFromMime(mimeHint) : kindHint;
+    if (!hasMediaExt && !mimeHint && kindHint === "file") return;
+    const mime = mimeHint || (hasMediaExt ? extMime : "");
+    const kind = mediaKindFromMime(mime) !== "file" ? mediaKindFromMime(mime) : hasMediaExt ? mediaKindFromMime(extMime) : hintKind;
+    if (kind === "file") return;
+    pushMediaRef(out, {
+      rawPath: url,
+      remoteUrl: url,
+      mime: mime || extMime,
+      kind,
+      ...(title ? { title } : {}),
+    });
+    return;
+  }
+  // Gateway path `/media/…` (with or without `raw/`).
+  if (/^\/media\//i.test(candidate)) {
+    const clean = candidate.split(/[?#]/, 1)[0] ?? candidate;
+    const mime = mimeHint || guessMimeFromPath(clean);
+    pushMediaRef(out, {
+      rawPath: clean,
+      mime,
+      kind: mediaKindFromMime(mime),
+      ...(title ? { title } : {}),
+    });
+    return;
+  }
+  // Bare `workspace/…` relative path.
+  if (/^workspace\//i.test(candidate)) {
+    const wp = normalizeWorkspacePath(candidate);
+    const mime = mimeHint || guessMimeFromPath(wp);
+    pushMediaRef(out, {
+      rawPath: `/media/raw/${wp}`,
+      mime,
+      kind: mediaKindFromMime(mime),
+      ...(title ? { title } : {}),
+    });
+  }
+}
+
+function extractMediaRefs(value: unknown, out: DirectMediaRef[], depth = 0, contextHint = ""): void {
+  if (depth > 10 || value == null) return;
+  if (typeof value === "string") {
+    // 1) Inline data: media URLs.
+    const dataRe = /data:(?:image|video|audio)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi;
+    let m: RegExpExecArray | null;
+    while ((m = dataRe.exec(value)) !== null) {
+      pushMediaCandidate(out, m[0], "", undefined, "file");
+    }
+    // 2) sandbox:// / workspace/… paths.
+    const re = new RegExp(
+      `(?:sandbox:\\/\\/)?(?:workspace\\/[A-Za-z0-9._/~\\- ]+?\\.(?:${MEDIA_EXT_PATTERN}))`,
+      "gi",
+    );
+    while ((m = re.exec(value)) !== null) {
+      const norm = normalizeWorkspacePath(m[0]);
+      const mime = guessMimeFromPath(norm);
+      pushMediaRef(out, {
+        rawPath: `/media/raw/${norm}`,
+        mime,
+        kind: mediaKindFromMime(mime),
+      });
+    }
+    // 3) Absolute http(s) URLs (only when they end in a media extension, or
+    //    point at a VM /media/raw/ path). Unrelated links are ignored.
+    MEDIA_URL_RE.lastIndex = 0;
+    const urls: string[] = [];
+    while ((m = MEDIA_URL_RE.exec(value)) !== null) {
+      const url = trimUrlPunctuation(m[0]);
+      urls.push(url);
+      pushMediaCandidate(out, url, "", undefined, "file");
+    }
+    // 4) Bare `/media/…` paths (strip http URLs first so CDN links do not
+    //    also parse as a gateway path).
+    const withoutUrls = urls.length ? value.replace(MEDIA_URL_RE, " ") : value;
+    const mediaPathRe = new RegExp(
+      `(\\/media\\/(?:raw\\/)?[A-Za-z0-9._~\\/%+-]+?\\.(?:${MEDIA_EXT_PATTERN}))(?=$|[\\s"'<>\\])},;?&#])`,
+      "gi",
+    );
+    while ((m = mediaPathRe.exec(withoutUrls)) !== null) {
+      pushMediaCandidate(out, m[1] ?? m[0], "", undefined, "file");
     }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) extractMediaRefs(item, out, depth + 1);
+    for (const item of value) extractMediaRefs(item, out, depth + 1, contextHint);
     return;
   }
   if (typeof value === "object") {
@@ -2407,30 +2578,62 @@ function extractMediaRefs(value: unknown, out: DirectMediaRef[], depth = 0): voi
     const variants = o.variants as Record<string, unknown> | undefined;
     const original =
       variants && typeof variants === "object"
-        ? pickString(variants, ["original", "raw", "url"])
+        ? pickString(variants, ["original", "raw", "url", "src"])
         : "";
-    const directPath = pickString(o, ["path", "sandbox_path", "sandboxPath", "workspace_path", "filename"]);
+    const directPath = pickString(o, [
+      "path",
+      "sandbox_path",
+      "sandboxPath",
+      "workspace_path",
+      "filename",
+    ]);
+    const urlField = pickString(o, [
+      "video_url",
+      "videoUrl",
+      "download_url",
+      "downloadUrl",
+      "media_url",
+      "mediaUrl",
+      "original_url",
+      "originalUrl",
+      "url",
+      "src",
+      "href",
+    ]);
     const mime = pickString(o, ["mime", "mime_type", "mimeType", "content_type", "contentType"]);
-    const title = pickString(o, ["title", "name", "filename", "display_name"]);
-    const wp = original
-      ? workspacePathFromUrl(original)
-      : directPath
-        ? normalizeWorkspacePath(directPath)
-        : "";
-    if (wp && /workspace\//i.test(wp)) {
-      const rawPath = `/media/raw/${wp}`;
-      if (!out.some((x) => x.rawPath === rawPath)) {
-        const resolvedMime = mime || guessMimeFromPath(wp);
-        out.push({
-          rawPath,
-          mime: resolvedMime,
-          kind: mediaKindFromMime(resolvedMime),
-          ...(title ? { title } : {}),
-        });
-      }
+    const title = pickString(o, ["title", "name", "filename", "display_name", "label"]);
+    let fieldKind: MediaKind = "file";
+    if (typeof o.video_url === "string" || typeof o.videoUrl === "string") fieldKind = "video";
+    else if (typeof o.image_url === "string" || typeof o.imageUrl === "string") fieldKind = "image";
+    else if (typeof o.audio_url === "string" || typeof o.audioUrl === "string") fieldKind = "audio";
+    const objKindHint: MediaKind =
+      mediaKindFromMime(mime) !== "file"
+        ? mediaKindFromMime(mime)
+        : fieldKind !== "file"
+          ? fieldKind
+          : mediaKindFromHint(contextHint);
+    const candidate = original || urlField || directPath;
+    if (candidate) {
+      pushMediaCandidate(out, candidate, mime, title || undefined, objKindHint);
     }
-    for (const v of Object.values(o)) extractMediaRefs(v, out, depth + 1);
+    // Keep the `path`/`sandbox_path` route even when a direct URL field also
+    // exists but was an unrelated link.
+    if (directPath && directPath !== candidate) {
+      pushMediaCandidate(out, directPath, mime, title || undefined, objKindHint);
+    }
+    for (const [key, v] of Object.entries(o)) {
+      const childHint = keyHintForField(key) || contextHint;
+      extractMediaRefs(v, out, depth + 1, childHint);
+    }
   }
+}
+
+function keyHintForField(key: string): MediaKind | "" {
+  const k = key.toLowerCase();
+  if (/video|clip|film|movie/.test(k)) return "video";
+  if (/image|photo|picture|poster|thumbnail|thumb/.test(k)) return "image";
+  if (/audio|voice|music|sound/.test(k)) return "audio";
+  return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -2665,6 +2868,9 @@ export async function askMuseDirect(
           throw new Error(streamError);
         }
         if (finishEarly) break;
+        // v0.10.4: the WS dropped after Muse already replied with text — return
+        // right away so the caller's async wait can reconnect for the video.
+        if (gateway.isClosed && completed) break;
         if (completed) {
           if (completeSettleMs <= 0) break;
           if (Date.now() - completedAt >= completeSettleMs) break;
@@ -2705,26 +2911,92 @@ export async function askMuseDirect(
   });
 }
 
+const MEDIA_DOWNLOAD_RETRIES = 2;
+
+function downloadTimeoutFor(ref: DirectMediaRef): number {
+  // Videos / audio get a generous 3-minute window; images 2 minutes.
+  return ref.kind === "video" || ref.kind === "audio" ? 180000 : 120000;
+}
+
+function isConnectionDropError(message: string): boolean {
+  return /直连通道已断开|WebSocket 已关闭|stream reset|直连请求超时|WebSocket 连接出错|BAD_DECRYPT/i.test(
+    message,
+  );
+}
+
+async function downloadRemoteMedia(ref: DirectMediaRef): Promise<string> {
+  const url = ref.remoteUrl || ref.rawPath;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), downloadTimeoutFor(ref));
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`下载生成文件失败（HTTP ${res.status}）`);
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (!buf.length) throw new Error("下载生成文件失败（文件为空）");
+    const header = (res.headers.get("content-type") || "").split(";", 1)[0]?.trim() ?? "";
+    const pathPart = url.split(/[?#]/, 1)[0] ?? url;
+    const mime = header && header !== "application/octet-stream" ? header : ref.mime || guessMimeFromPath(pathPart);
+    return await externalizeMediaUrl(
+      `data:${mime || "application/octet-stream"};base64,${bytesToBase64(buf)}`,
+    );
+  } catch (e) {
+    if ((e as { name?: string } | null)?.name === "AbortError") {
+      throw new Error(`下载生成文件超时（${Math.round(downloadTimeoutFor(ref) / 1000)}s）`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function downloadWorkspaceMedia(
-  gateway: Pick<DirectGateway, "request">,
+  gateway: (Pick<DirectGateway, "request"> & { isClosed?: boolean }) | null,
   ref: DirectMediaRef,
 ): Promise<string> {
-  const res = await gateway.request(
-    "GET",
-    safePathForRequest(ref.rawPath),
-    undefined,
-    undefined,
-    120000,
-  );
-  if (res.status < 200 || res.status >= 300) {
-    throw new Error(
-      `下载生成文件失败（${ref.rawPath} → HTTP ${res.status}${res.bodyText ? `：${excerpt(res.bodyText, 80)}` : ""}）`,
-    );
+  if (ref.dataUrl) return externalizeMediaUrl(ref.dataUrl);
+  if (ref.remoteUrl && !ref.rawPath.startsWith("/media/")) return downloadRemoteMedia(ref);
+  let gw: (Pick<DirectGateway, "request"> & { isClosed?: boolean }) | null = gateway;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= MEDIA_DOWNLOAD_RETRIES; attempt += 1) {
+    if (!gw || gw.isClosed) {
+      gw = await reconnectDirectGateway();
+      if (!gw) {
+        lastError = new Error("直连通道已断开，重连失败，生成的文件没能下载");
+        break;
+      }
+    }
+    try {
+      const res = await gw.request(
+        "GET",
+        safePathForRequest(ref.rawPath),
+        undefined,
+        undefined,
+        downloadTimeoutFor(ref),
+      );
+      if (res.status === 0) {
+        throw new Error("直连通道已断开（下载中连接中断）");
+      }
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(
+          `下载生成文件失败（${ref.rawPath} → HTTP ${res.status}${res.bodyText ? `：${excerpt(res.bodyText, 80)}` : ""}）`,
+        );
+      }
+      const headerMime = sniffContentType(res.headers);
+      const mime = headerMime && headerMime !== "application/octet-stream" ? headerMime : ref.mime;
+      const dataUrl = `data:${mime || "application/octet-stream"};base64,${bytesToBase64(res.bodyBytes)}`;
+      // v0.10.4: large media goes to IndexedDB as a tiny idb-media:// ref so
+      // it never overflows localStorage's ~5 MB quota.
+      return await externalizeMediaUrl(dataUrl);
+    } catch (e) {
+      lastError = e;
+      const message = e instanceof Error ? e.message : String(e);
+      if (!isConnectionDropError(message) || attempt >= MEDIA_DOWNLOAD_RETRIES) throw e;
+      gw = null; // force reconnect + retry the download on a fresh socket
+    }
   }
-  const headerMime = sniffContentType(res.headers);
-  const mime =
-    headerMime && headerMime !== "application/octet-stream" ? headerMime : ref.mime;
-  return `data:${mime || "application/octet-stream"};base64,${bytesToBase64(res.bodyBytes)}`;
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(String(lastError ?? "下载生成文件失败"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2908,6 +3180,10 @@ type DirectTurnGateway = {
 type DirectTurnDriver = {
   ask: (text: string, opts: AskMuseOptions) => Promise<AskMuseResult>;
   getGateway: () => DirectTurnGateway | null;
+  /** v0.10.4: re-open the direct channel after a WS drop mid-generation. */
+  reconnect?: () => Promise<DirectTurnGateway | null>;
+  /** v0.10.4: backoff delays between reconnect attempts (tests shrink them). */
+  reconnectDelaysMs?: number[];
   asyncWaitMs: number;
   quietAfterMediaMs: number;
   pollMs: number;
@@ -2921,12 +3197,44 @@ let directTurnDriverOverride: Partial<DirectTurnDriver> | null = null;
 const DEFAULT_DIRECT_ASYNC_WAIT_MS = 5 * 60 * 1000;
 const DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS = 20 * 1000;
 const DEFAULT_DIRECT_HISTORY_POLL_MS = 4500;
+/** v0.10.4: 2s → 4s → 6s → 8s → 10s → 10s backoff while reconnecting. */
+const DEFAULT_DIRECT_RECONNECT_DELAYS_MS = [2000, 4000, 6000, 8000, 10000, 10000];
+
+async function reconnectDirectGateway(): Promise<DirectGateway | null> {
+  const override = directTurnDriverOverride?.reconnect;
+  if (override) {
+    try {
+      const gw = await override();
+      if (gw && !gw.isClosed && typeof (gw as unknown as DirectGateway).request === "function") {
+        return gw as unknown as DirectGateway;
+      }
+    } catch {
+      /* fall through to the real reconnect path */
+    }
+    return null;
+  }
+  try {
+    if (activeConnection && activeConnection.gateway.isClosed) activeConnection = null;
+    const gw = await ensureDirectGateway();
+    if (!gw || gw.isClosed) return null;
+    try {
+      await gw.ensureChatReady();
+    } catch {
+      /* history polling still works without the subscribe stream */
+    }
+    return gw;
+  } catch {
+    return null;
+  }
+}
 
 function getDirectTurnDriver(): DirectTurnDriver {
   const def: DirectTurnDriver = {
     ask: (text, opts) => askMuseDirect(text, opts),
     getGateway: () =>
       activeConnection && !activeConnection.gateway.isClosed ? activeConnection.gateway : null,
+    reconnect: () => reconnectDirectGateway(),
+    reconnectDelaysMs: DEFAULT_DIRECT_RECONNECT_DELAYS_MS,
     asyncWaitMs: DEFAULT_DIRECT_ASYNC_WAIT_MS,
     quietAfterMediaMs: DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS,
     pollMs: 1000,
@@ -3616,6 +3924,42 @@ type DirectJob = {
 
 const activeJobControllers = new Map<string, AbortController>();
 
+// v0.10.4: large generated media lives in IndexedDB (mediaStore.ts). If a
+// legacy/large payload still overflows localStorage, terminal job media is
+// kept here in memory for this session so the canvas merge still receives the
+// result instead of losing it to a QuotaExceededError.
+const jobMediaOverlay = new Map<
+  string,
+  { resultMediaUrl: string; resultPosterUrl: string; resultThumbUrl: string; extraMediaUrls: string[] }
+>();
+
+function hasJobMedia(j: DirectJob): boolean {
+  return Boolean(
+    j.resultMediaUrl ||
+      j.resultPosterUrl ||
+      j.resultThumbUrl ||
+      (Array.isArray(j.extraMediaUrls) && j.extraMediaUrls.length > 0),
+  );
+}
+
+function applyJobMediaOverlay(j: DirectJob): DirectJob {
+  if (hasJobMedia(j)) return j;
+  const overlay = jobMediaOverlay.get(j.id);
+  if (!overlay) return j;
+  return { ...j, ...overlay };
+}
+
+function stripJobMedia(j: DirectJob): DirectJob {
+  if (!hasJobMedia(j)) return j;
+  jobMediaOverlay.set(j.id, {
+    resultMediaUrl: j.resultMediaUrl || "",
+    resultPosterUrl: j.resultPosterUrl || "",
+    resultThumbUrl: j.resultThumbUrl || "",
+    extraMediaUrls: Array.isArray(j.extraMediaUrls) ? j.extraMediaUrls : [],
+  });
+  return { ...j, resultMediaUrl: "", resultPosterUrl: "", resultThumbUrl: "", extraMediaUrls: [] };
+}
+
 function readJobs(): DirectJob[] {
   const storage = safeStorage();
   if (!storage) return [];
@@ -3623,7 +3967,9 @@ function readJobs(): DirectJob[] {
     const raw = storage.getItem(DIRECT_JOBS_STORE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as DirectJob[]) : [];
+    return Array.isArray(parsed)
+      ? (parsed as DirectJob[]).map((j) => (j && typeof j === "object" ? applyJobMediaOverlay(j) : j))
+      : [];
   } catch {
     return [];
   }
@@ -3633,17 +3979,48 @@ function writeJobs(jobs: DirectJob[]): void {
   const storage = safeStorage();
   if (!storage) return;
   const trimmed = jobs.slice(-60);
+  const liveIds = new Set(
+    trimmed
+      .filter((j) => j.status === "running" || j.status === "queued")
+      .map((j) => j.id),
+  );
+  for (const id of Array.from(jobMediaOverlay.keys())) {
+    if (!trimmed.some((j) => j.id === id)) jobMediaOverlay.delete(id);
+  }
   try {
     storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(trimmed));
+    return;
   } catch {
-    // Quota exceeded (large data URLs): keep the job metadata but drop media
-    // payloads would lose the result — instead drop finished old jobs.
-    try {
-      const slim = trimmed.filter((j) => j.status === "running" || j.status === "queued").slice(-10);
-      storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(slim));
-    } catch {
-      /* ignore */
-    }
+    /* QuotaExceededError (large data URLs) → progressively slim the rows */
+  }
+  // 1) Keep live jobs + the 4 newest terminal jobs; evict media of older
+  //    terminal jobs (overlay keeps them available for this session).
+  const terminal = trimmed.filter((j) => !liveIds.has(j.id));
+  const keepTerminalIds = new Set(terminal.slice(-4).map((j) => j.id));
+  const newestTerminalId = terminal[terminal.length - 1]?.id ?? "";
+  const slim = trimmed
+    .filter((j) => liveIds.has(j.id) || keepTerminalIds.has(j.id))
+    .map((j) => (j.id === newestTerminalId || liveIds.has(j.id) ? j : stripJobMedia(j)));
+  try {
+    storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(slim));
+    return;
+  } catch {
+    /* still too big → strip media payloads from terminal rows */
+  }
+  const tiny = slim.map((j) =>
+    liveIds.has(j.id) ? j : stripJobMedia({ ...j, resultText: (j.resultText || "").slice(0, 800) }),
+  );
+  try {
+    storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(tiny));
+    return;
+  } catch {
+    /* fall through */
+  }
+  try {
+    const liveOnly = trimmed.filter((j) => liveIds.has(j.id)).map((j) => ({ ...j, resultText: "" }));
+    storage.setItem(DIRECT_JOBS_STORE_KEY, JSON.stringify(liveOnly));
+  } catch {
+    /* give up silently — in-memory jobs keep running */
   }
 }
 
@@ -3783,10 +4160,15 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   const duration = typeof params.duration === "number" ? params.duration : 10;
   const count = typeof params.count === "number" ? params.count : 1;
   const prompt = String(args.prompt ?? job.prompt ?? job.title ?? "").trim();
-  const refs = Array.isArray(job.referenceMedia) ? job.referenceMedia.length : 0;
+  const refs = Array.isArray(job.referenceMedia) ? job.referenceMedia : [];
+  const refTitles = refs
+    .map((r) => (r && typeof r === "object" ? String((r as { title?: unknown }).title ?? "") : ""))
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .slice(0, 8);
   const refNote =
-    refs > 0
-      ? "\n（注：这条请求在画布里带了参考素材，直连模式暂不支持把本地参考图上传到 Muse 对话，请只用文字描述来生成。）"
+    refs.length > 0
+      ? `\n（注：这条请求在画布里带了参考素材${refTitles.length ? `：${refTitles.map((t) => `「${t}」`).join("、")}` : ""}；直连模式暂不支持把本地参考图上传到 Muse 对话，请用上面的文字描述来生成。）`
       : "";
   if (nodeType === "image") {
     return (
@@ -3797,9 +4179,9 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   }
   if (nodeType === "video" || nodeType === "compose") {
     return (
-      `请直接用你的视频生成工具生成视频，不要只写脚本或分镜。\n画面要求：${prompt}\n` +
+      `请直接用你的视频生成工具生成一条视频（最终输出 MP4 视频文件），不要只写脚本、分镜或提示词，也不要反问。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；时长：${duration} 秒；分辨率：${resolution}；数量：1 条。\n` +
-      `生成好后请把视频作为视频文件/附件直接发给我。${refNote}`
+      `生成完成后，请务必把最终视频（.mp4 视频文件 / 视频卡片或附件）直接发给我；如果还在渲染，可以先回复“已开始生成”，完成后再把视频文件发回来。${refNote}`
     );
   }
   if (nodeType === "audio") {
@@ -3899,12 +4281,19 @@ type AsyncGenerationWaitResult = {
   lastText: string;
   followUps: string[];
   timedOut: boolean;
+  reconnectFailed?: boolean;
 };
 
 /**
  * v0.9.7: after Muse accepts a generation request and replies with text only,
  * keep listening on the live /chat/subscribe stream AND poll /chat/history
  * periodically until the generated file arrives or the generous window expires.
+ *
+ * v0.10.4: videos take 1–5+ minutes; an Android NAT/VPN/background WS drop
+ * used to `break` immediately and fail the video even though Muse's VM was
+ * still rendering it. Now a dropped socket is reconnected with backoff
+ * (2s → 4s → 6s → 8s → 10s, cap 6 consecutive failures), the chat listener
+ * re-attaches to the new gateway, and `/chat/history` is polled right away.
  *
  *   - video / compose: wait up to timings.videoMs (default 8 min)
  *   - image / audio:   wait up to timings.imageMs / audioMs (default 3 min)
@@ -3918,7 +4307,6 @@ async function waitForAsyncGenerationMedia(params: {
   onProgress?: (note: string) => void;
 }): Promise<AsyncGenerationWaitResult> {
   const driver = getDirectTurnDriver();
-  const gw = driver.getGateway();
   const timings = generationTimings;
   const waitMs =
     params.nodeType === "video" || params.nodeType === "compose"
@@ -3929,6 +4317,14 @@ async function waitForAsyncGenerationMedia(params: {
   const deadline = Math.max(Date.now() + 1000, params.startedAt + Math.max(50, waitMs));
   const pollMs = Math.max(10, driver.pollMs || 1000);
   const historyPollMs = Math.max(10, driver.historyPollMs || DEFAULT_DIRECT_HISTORY_POLL_MS);
+  const reconnectDelays = (
+    driver.reconnectDelaysMs && driver.reconnectDelaysMs.length
+      ? driver.reconnectDelaysMs
+      : DEFAULT_DIRECT_RECONNECT_DELAYS_MS
+  ).map((n) => Math.max(5, Number(n) || 5));
+  const mediaLabel = mediaLabelOfNodeType(params.nodeType);
+  const MAX_CONSECUTIVE_RECONNECT_FAILURES = 6;
+  const MAX_TOTAL_RECONNECTS = 20;
   const refs: DirectMediaRef[] = [];
   const followUps: string[] = [];
   const seenTexts = new Set<string>();
@@ -3954,12 +4350,17 @@ async function waitForAsyncGenerationMedia(params: {
     followUps.push(cleaned);
     lastText = cleaned;
   };
-
-  try {
-    params.onProgress?.("Muse 已开始生成，正在等待文件返回…");
-  } catch {
-    /* ignore */
-  }
+  let lastProgressNote = "";
+  const reportProgress = (note: string): void => {
+    if (!note || note === lastProgressNote) return;
+    lastProgressNote = note;
+    try {
+      params.onProgress?.(note);
+    } catch {
+      /* ignore */
+    }
+  };
+  reportProgress("Muse 已开始生成，正在等待文件返回…");
 
   // Live stream listener: delta.presentation / widget.state_updated /
   // task.status carry async presentations; message.assistant carries the
@@ -3996,20 +4397,107 @@ async function waitForAsyncGenerationMedia(params: {
       }
     }
   };
-  const removeListener = gw ? gw.addChatListener(listener) : () => undefined;
+
+  let activeGw: DirectTurnGateway | null = driver.getGateway();
+  let removeListener: () => void = () => undefined;
+  const attachListener = (gw: DirectTurnGateway | null): void => {
+    try {
+      removeListener();
+    } catch {
+      /* old socket may already be gone */
+    }
+    removeListener = () => undefined;
+    activeGw = gw;
+    if (!gw) return;
+    try {
+      removeListener = gw.addChatListener(listener);
+    } catch {
+      /* ignore */
+    }
+  };
+  attachListener(activeGw);
+
+  const abortableDelay = (ms: number, floorToDeadline = true): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (ms <= 0 || params.signal?.aborted) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        params.signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      const capped = floorToDeadline
+        ? Math.min(ms, Math.max(10, deadline - Date.now()))
+        : ms;
+      const timer = setTimeout(finish, Math.max(10, capped));
+      params.signal?.addEventListener("abort", finish);
+    });
 
   let nextHistoryPollAt = 0;
+  let consecutiveReconnectFailures = 0;
+  let totalReconnects = 0;
+  let reconnectFailed = false;
+  let heartbeatAt = Date.now() + 20000;
+
   try {
     while (Date.now() < deadline) {
       if (params.signal?.aborted) break;
       if (mediaMatchesNodeType(refs, params.nodeType).length > 0) break;
-      // Connection gone: neither the live stream nor history can deliver the file.
-      if (!gw || gw.isClosed) break;
+
+      // Adopt a gateway that was reconnected elsewhere (e.g. by askMuseDirect)
+      // instead of staying stuck on the dead socket.
+      const currentGw = driver.getGateway();
+      if (currentGw && !currentGw.isClosed && currentGw !== activeGw) {
+        attachListener(currentGw);
+        nextHistoryPollAt = 0;
+        consecutiveReconnectFailures = 0;
+        reportProgress(`已重新连接，继续等待 Muse 生成${mediaLabel}…`);
+      }
+      if (activeGw && activeGw.isClosed) attachListener(null);
+
+      if (!activeGw) {
+        if (
+          consecutiveReconnectFailures >= MAX_CONSECUTIVE_RECONNECT_FAILURES ||
+          totalReconnects >= MAX_TOTAL_RECONNECTS
+        ) {
+          reconnectFailed = true;
+          break;
+        }
+        const delay =
+          reconnectDelays[Math.min(consecutiveReconnectFailures, reconnectDelays.length - 1)] ?? 2000;
+        reportProgress(`连接波动，正在重连继续等待${mediaLabel}…`);
+        await abortableDelay(delay);
+        if (params.signal?.aborted) break;
+        if (Date.now() >= deadline) break;
+        totalReconnects += 1;
+        let nextGw: DirectTurnGateway | null = null;
+        try {
+          nextGw = driver.reconnect ? await driver.reconnect() : null;
+        } catch {
+          nextGw = null;
+        }
+        if (nextGw && !nextGw.isClosed) {
+          attachListener(nextGw);
+          nextHistoryPollAt = 0;
+          consecutiveReconnectFailures = 0;
+          reportProgress(`已重新连接，继续等待 Muse 生成${mediaLabel}…`);
+          continue;
+        }
+        consecutiveReconnectFailures += 1;
+        reportProgress(`连接波动，正在重连继续等待${mediaLabel}…`);
+        continue;
+      }
+
       const now = Date.now();
-      if (gw && !gw.isClosed && now >= nextHistoryPollAt) {
+      if (now >= nextHistoryPollAt) {
         nextHistoryPollAt = now + historyPollMs;
         try {
-          const res = await gw.request(
+          const res = await activeGw.request(
             "GET",
             "/chat/history?limit=40&transcript_mode=messages",
             undefined,
@@ -4028,10 +4516,23 @@ async function waitForAsyncGenerationMedia(params: {
             for (const t of turn.texts) addText(t);
           }
         } catch {
-          /* keep waiting through transient history errors */
+          /* keep waiting through transient history errors — the socket
+             close event turns into a reconnect on the next iteration */
         }
       }
       if (mediaMatchesNodeType(refs, params.nodeType).length > 0) break;
+
+      // Periodic heartbeat: keeps job.updatedAt fresh so the UI knows the
+      // wait is alive (and shows elapsed time while Muse renders).
+      if (Date.now() >= heartbeatAt) {
+        heartbeatAt = Date.now() + 20000;
+        if (!lastProgressNote.includes("正在重连")) {
+          const elapsedSec = Math.max(1, Math.round((Date.now() - params.startedAt) / 1000));
+          reportProgress(`Muse 正在生成${mediaLabel}（已等 ${elapsedSec} 秒）…`);
+        }
+      }
+
+      if (Date.now() >= deadline) break;
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       const sleepMs = Math.min(pollMs, Math.max(10, remaining));
@@ -4047,7 +4548,11 @@ async function waitForAsyncGenerationMedia(params: {
       });
     }
   } finally {
-    removeListener();
+    try {
+      removeListener();
+    } catch {
+      /* ignore */
+    }
   }
   const matched = mediaMatchesNodeType(refs, params.nodeType);
   return {
@@ -4055,6 +4560,7 @@ async function waitForAsyncGenerationMedia(params: {
     lastText,
     followUps,
     timedOut: matched.length === 0,
+    ...(reconnectFailed ? { reconnectFailed: true } : {}),
   };
 }
 
@@ -4201,6 +4707,7 @@ async function directEnqueueGeneration(
           text: waited.lastText || r.text,
           followUps: [...(r.followUps ?? []), ...waited.followUps],
           media: [...(r.media ?? []), ...waited.media],
+          ...(waited.reconnectFailed ? { reconnectFailed: true } : {}),
         };
       });
 
@@ -4243,10 +4750,14 @@ async function directEnqueueGeneration(
 
       const matched = mediaMatchesNodeType(res.media, nodeType);
       if (matched.length === 0) {
+        const reconnectNote = (res as { reconnectFailed?: boolean }).reconnectFailed
+          ? "（等待期间直连通道断开，自动重连多次仍失败）"
+          : "";
         updateJob({
           status: "failed",
           error:
             `直连模式下 Muse 没有返回可下载的${mediaLabelOfNodeType(nodeType)}文件` +
+            reconnectNote +
             (res.text ? `（只回复了文字：「${excerpt(res.text, 80)}」）` : "（没有收到回复）") +
             "。Muse 可能还在后台生成，可以稍后到 muse.ai 网页版查看，或重新点生成再试；也可以在「··· → 后端」配置有权限的 Muse 空间 / 自定义后端。",
           progress: "",
@@ -4255,10 +4766,13 @@ async function directEnqueueGeneration(
         return;
       }
 
-      const gateway = activeConnection?.gateway;
-      if (!gateway || gateway.isClosed) {
-        throw new Error("直连通道已断开，生成的文件没能下载");
-      }
+      // v0.10.4: the socket may have cycled while Muse was rendering; pass the
+      // current gateway (possibly null/closed) — downloadWorkspaceMedia
+      // reconnects and retries on a fresh channel before giving up.
+      const gateway =
+        activeConnection?.gateway ??
+        (getDirectTurnDriver().getGateway() as unknown as DirectGateway | null) ??
+        null;
       const urls: string[] = [];
       let posterOrThumb = "";
       for (const m of matched.slice(0, 8)) {
@@ -4492,6 +5006,21 @@ export const __museDirectTestHooks = {
     generationTimings = partial
       ? { ...DEFAULT_GENERATION_TIMINGS, ...partial }
       : { ...DEFAULT_GENERATION_TIMINGS };
+  },
+  /* v0.10.4: direct unit access for /workspace/.research/video-direct-fix-test.ts */
+  extractMediaRefs(value: unknown): DirectMediaRef[] {
+    const out: DirectMediaRef[] = [];
+    extractMediaRefs(value, out);
+    return out;
+  },
+  readJobs(): DirectJob[] {
+    return readJobs();
+  },
+  writeJobs(jobs: DirectJob[]): void {
+    writeJobs(jobs);
+  },
+  clearJobMediaOverlay(): void {
+    jobMediaOverlay.clear();
   },
 };
 

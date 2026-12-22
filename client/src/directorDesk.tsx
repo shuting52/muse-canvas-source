@@ -33,6 +33,7 @@ IconCompose,
 IconFilm,
 IconLock,
 } from "./icons";
+import { MediaImg } from "./standalone/mediaView";
 
 export type DeskMode = "director" | "editor";
 
@@ -561,7 +562,7 @@ export function TimelineDock({
                       style={{ width: `max(92px, ${widthPct}%)` }}
                     >
                       {clip.posterUrl ? (
-                        <img
+                        <MediaImg
                           src={clip.posterUrl}
                           alt=""
                           loading="lazy"

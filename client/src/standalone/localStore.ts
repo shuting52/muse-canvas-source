@@ -318,7 +318,12 @@ function saveCanvas(args: JsonRecord): unknown {
     // v0.9.3: a direct-mode async media backfill (data URL written by the
     // Noise listener before the React canvas merged it) must not be wiped
     // by a stale autosave that still carries the waiting draft node.
-    if (!str(node.mediaUrl) && str(stored.mediaUrl).startsWith("data:") && str(node.status) !== "done") {
+    // v0.10.4: large media now lives in IndexedDB as an idb-media:// ref.
+    if (
+      !str(node.mediaUrl) &&
+      (str(stored.mediaUrl).startsWith("data:") || str(stored.mediaUrl).startsWith("idb-media://")) &&
+      str(node.status) !== "done"
+    ) {
       return {
         ...node,
         mediaUrl: stored.mediaUrl,

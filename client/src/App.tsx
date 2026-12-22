@@ -28,11 +28,14 @@ import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError, getMuseConnectionMode } from "./standalone/backend";
 import {
+  conciseGenerationError,
   mergeJobsIntoNodes,
   reapStaleGeneratingNodes,
   serverGenerationSnapshotIsStale,
   type MergeJobLike,
 } from "./standalone/jobMerge";
+import { externalizeLargeMediaInNodes } from "./standalone/mediaStore";
+import { MediaAudio, MediaImg, MediaLink, MediaVideo, useMediaSrc } from "./standalone/mediaView";
 import {
   ackDirectCanvasOps,
   listPendingDirectCanvasOps,
@@ -1122,7 +1125,10 @@ const VIDEO_PLAY_EVENT = "canvas-video-play";
       local object URL (with progress) and play from memory, which
       also makes seeking instant. If that async play() is blocked,
       a big tap-to-play button is shown — that tap is the gesture. */
-function usePlayableVideo(mediaUrl: string, playEventId: string) {
+function usePlayableVideo(rawMediaUrl: string, playEventId: string) {
+  // v0.10.4: resolve idb-media:// references (large videos in IndexedDB) to a
+  // playable blob: object URL before wiring <video>, fetch or download.
+  const mediaUrl = useMediaSrc(rawMediaUrl);
   const [started, setStarted] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [buffering, setBuffering] = useState(false);
@@ -1437,6 +1443,8 @@ function VideoNodePlayer({
     if (nearView) setPosterStarted(true);
   }, [nearView]);
   const player = usePlayableVideo(node.mediaUrl, node.id);
+  const mediaSrc = useMediaSrc(node.mediaUrl);
+  const posterSrc = useMediaSrc(node.posterUrl);
   const isTimeline = node.studioRole === "timeline" || node.type === "compose";
   const showPoster = Boolean(node.posterUrl) && !posterFailed;
   const {
@@ -1487,7 +1495,7 @@ function VideoNodePlayer({
       />
       {showPoster && posterStarted && !player.hasPlayed && (
         <img
-          src={node.posterUrl}
+          src={posterSrc}
           alt={`${node.title} 封面`}
           draggable={false}
           loading="eager"
@@ -1583,7 +1591,7 @@ function VideoNodePlayer({
             )}
             <a
               aria-label={`下载视频：${node.title}`}
-              href={node.mediaUrl}
+              href={mediaSrc}
               download
               target="_blank"
               rel="noreferrer"
@@ -1640,7 +1648,7 @@ function VideoNodePlayer({
         <a
           aria-label={`下载视频：${node.title}`}
           title="下载视频"
-          href={node.mediaUrl}
+          href={mediaSrc}
           download
           target="_blank"
           rel="noreferrer"
@@ -1719,6 +1727,8 @@ function VideoNodePlayer({
    browser blocks it, a big play button is the gesture. */
 function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
   const player = usePlayableVideo(node.mediaUrl, `modal-${node.id}`);
+  const mediaSrc = useMediaSrc(node.mediaUrl);
+  const posterSrc = useMediaSrc(node.posterUrl);
   const { playing, buffering, error, notice, downloadPct, blockedSound } = player;
 
   useEffect(() => {
@@ -1748,7 +1758,7 @@ function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => vo
           </p>
           <a
             aria-label={`下载视频：${node.title}`}
-            href={node.mediaUrl}
+            href={mediaSrc}
             download
             target="_blank"
             rel="noreferrer"
@@ -1771,7 +1781,7 @@ function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => vo
             key={player.src}
             ref={player.videoRef}
             src={player.src}
-            poster={node.posterUrl || undefined}
+            poster={posterSrc || undefined}
             aria-label={node.title}
             controls
             playsInline
@@ -1845,7 +1855,7 @@ function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => vo
               )}
               <a
                 aria-label={`下载视频：${node.title}`}
-                href={node.mediaUrl}
+                href={mediaSrc}
                 download
                 target="_blank"
                 rel="noreferrer"
@@ -1887,8 +1897,8 @@ function NodeImage({
   nearView: boolean;
   onOpenBig: () => void;
 }) {
-  const thumb = node.thumbUrl;
-  const full = node.mediaUrl;
+  const thumb = useMediaSrc(node.thumbUrl);
+  const full = useMediaSrc(node.mediaUrl);
   // Latch: once the node has been near the viewport its picture
   // loads (eagerly) and stays loaded when panning away.
   const [started, setStarted] = useState(nearView);
@@ -2086,7 +2096,9 @@ function downloadOriginalFile(objectUrl: string, title: string, type: string) {
 }
 
 function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
-  const cached = originalImageCache.get(node.mediaUrl);
+  const mediaSrc = useMediaSrc(node.mediaUrl);
+  const thumbSrc = useMediaSrc(node.thumbUrl);
+  const cached = originalImageCache.get(mediaSrc);
   const [originalUrl, setOriginalUrl] = useState(cached?.url ?? "");
   const [originalType, setOriginalType] = useState(cached?.type ?? "");
   const [decoded, setDecoded] = useState(false);
@@ -2102,7 +2114,7 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
   downloadQueuedRef.current = downloadQueued;
 
   const load = useCallback(async () => {
-    const hit = originalImageCache.get(node.mediaUrl);
+    const hit = originalImageCache.get(mediaSrc);
     if (hit) {
       setOriginalUrl(hit.url);
       setOriginalType(hit.type);
@@ -2128,7 +2140,7 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
         stallTimer = window.setTimeout(() => controller.abort(), 25000);
       };
       try {
-        const res = await fetch(node.mediaUrl, {
+        const res = await fetch(mediaSrc, {
           signal: controller.signal,
           // First try may reuse the HTTP cache; retries must not
           // replay a cached failure, so they go back to the network
@@ -2169,12 +2181,12 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
           const oldest = originalImageCache.entries().next().value as
             | [string, { url: string; type: string }]
             | undefined;
-          if (oldest && oldest[0] !== node.mediaUrl) {
+          if (oldest && oldest[0] !== mediaSrc) {
             URL.revokeObjectURL(oldest[1].url);
             originalImageCache.delete(oldest[0]);
           }
         }
-        originalImageCache.set(node.mediaUrl, { url, type: blob.type || type });
+        originalImageCache.set(mediaSrc, { url, type: blob.type || type });
         if (run !== runRef.current) return;
         setOriginalUrl(url);
         setOriginalType(blob.type || type);
@@ -2194,7 +2206,7 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
       setFailed(true);
       setProgressPct(null);
     }
-  }, [node.mediaUrl, node.title]);
+  }, [mediaSrc, node.title]);
 
   useEffect(() => {
     void load();
@@ -2259,7 +2271,7 @@ function BigImageViewer({ node, onClose }: { node: CanvasNode; onClose: () => vo
         <div className="relative grid min-h-[240px] w-full place-items-center">
           {showThumb && (
             <img
-              src={node.thumbUrl}
+              src={thumbSrc}
               alt={node.title}
               draggable={false}
               loading="eager"
@@ -2413,7 +2425,7 @@ function ComposeTimeline({ clips }: { clips: CanvasNode[] }) {
               title={`${clip.title} · ${clip.duration || 5}s${clip.mediaUrl ? "" : "（还没生成）"}`}
             >
               {clip.posterUrl && (
-                <img
+                <MediaImg
                   src={clip.posterUrl}
                   alt=""
                   draggable={false}
@@ -2914,6 +2926,8 @@ function NodeCard({
   const meta = TYPE_META[node.type];
   const Icon = meta.icon;
   const status = STATUS_META[node.status];
+  // v0.10.4: concise REAL failure reason for failed cards (1–2 lines).
+  const failureText = conciseGenerationError(node.generationError || genJob?.error || "");
   const w = baseNodeW(node);
   const h = cardH(node);
   const cardScale = nodeScale(node);
@@ -3180,11 +3194,18 @@ function NodeCard({
                 <p className="text-sm font-medium text-[#c9c9d1]">
                   {node.localOnly ? "文件需重新拖入" : "上传或生成"}
                 </p>
-                <p className="text-xs leading-relaxed text-[var(--dim)]">
+                <p
+                  className={`text-xs leading-relaxed ${
+                    node.status === "failed" && failureText
+                      ? "line-clamp-2 text-rose-200"
+                      : "text-[var(--dim)]"
+                  }`}
+                  title={node.status === "failed" && failureText ? failureText : undefined}
+                >
                   {node.localOnly
                     ? "上次拖入的文件太大没能存下，刷新后要重新拖一次"
                     : node.status === "failed"
-                      ? "上次生成没成功，点下面「重试」直接在画布里重新生成"
+                      ? failureText || "上次生成没成功，点下面「重试」直接在画布里重新生成"
                       : "把文件拖进画布，或选中后在底部写提示词点「立即生成」，直接在画布里出图"}
                 </p>
               </div>
@@ -3229,7 +3250,8 @@ function NodeCard({
                     </p>
                     <p className="text-xs leading-relaxed text-[var(--dim)]">
                       {node.status === "failed"
-                        ? "上次合成没成功，看下面原因，点「重新合成」再试"
+                        ? conciseGenerationError(node.generationError || genJob?.error || "") ||
+                          "上次合成没成功，看下面原因，点「重新合成」再试"
                         : "把视频 / 音频节点连到左侧，点下面「合成」拼成一条成片"}
                     </p>
                   </div>
@@ -3256,7 +3278,7 @@ function NodeCard({
               ))}
             </div>
             {node.mediaUrl ? (
-              <audio src={node.mediaUrl} controls preload="none" className="w-full" />
+              <MediaAudio src={node.mediaUrl} controls preload="none" className="w-full" />
             ) : (
               <p className="text-xs text-[var(--dim)]">
                 {node.localOnly ? "文件需重新拖入" : node.status === "failed" ? "生成失败，点「重试」重新生成" : "上传或生成 · 选中后在底部写配音 / BGM 描述点「立即生成」"}
@@ -3366,7 +3388,7 @@ function NodeCard({
                       {i + 1}
                     </span>
                     {clip.posterUrl ? (
-                      <img src={clip.posterUrl} alt="" loading="lazy" decoding="async" className="h-8 w-11 shrink-0 rounded-lg object-cover" />
+                      <MediaImg src={clip.posterUrl} alt="" loading="lazy" decoding="async" className="h-8 w-11 shrink-0 rounded-lg object-cover" />
                     ) : (
                       <span className="grid h-8 w-11 shrink-0 place-items-center rounded-lg bg-white/5 text-[10px] text-[var(--dim)]">
                         {clip.type === "audio" ? "音频" : "视频"}
@@ -4138,7 +4160,7 @@ function EditPlanEditor({
           保存方案
         </button>
         {node.mediaUrl && !node.mediaUrl.startsWith("blob:") && (
-          <a
+          <MediaLink
             href={node.mediaUrl}
             download={`${node.title}.mp4`}
             target="_blank"
@@ -4147,7 +4169,7 @@ function EditPlanEditor({
             className="flex min-h-11 items-center gap-1 rounded-full bg-emerald-300 px-3.5 py-1.5 text-xs font-semibold text-[#04121d] transition hover:brightness-110 sm:min-h-8"
           >
             <IconDownload size={13} /> 下载成片
-          </a>
+          </MediaLink>
         )}
         <button
           type="button"
@@ -4182,7 +4204,7 @@ function EditPlanEditor({
                 {index + 1}
               </span>
               {(clip.posterUrl || clip.thumbUrl) && (
-                <img
+                <MediaImg
                   src={clip.posterUrl || clip.thumbUrl}
                   alt=""
                   className="h-9 w-7 shrink-0 rounded-md object-cover"
@@ -6091,11 +6113,21 @@ export function CanvasWorkspace({
       return;
     }
     const s = stateRef.current;
+    // v0.10.4: move oversized inline data: media (e.g. a legacy 6 MB video
+    // data URL) into IndexedDB before serialising the canvas so localStorage's
+    // ~5 MB quota never fails the save. Existing refs pass through untouched
+    // and the data URL→ref mapping is cached, keeping the save hash stable.
+    let nodesForSave = s.nodes;
+    try {
+      nodesForSave = await externalizeLargeMediaInNodes(s.nodes);
+    } catch {
+      nodesForSave = s.nodes;
+    }
     const payload = {
       canvasId,
       version: 2 as const,
       title: s.title,
-      nodes: s.nodes,
+      nodes: nodesForSave,
       edges: s.edges,
       groups: s.groups,
       templates: s.templates,
@@ -12700,9 +12732,9 @@ export function CanvasWorkspace({
           </button>
         )}
         {node.mediaUrl && !multi && (
-          <a aria-label="下载媒体" title="下载" className={btn} href={node.mediaUrl} download target="_blank" rel="noreferrer">
+          <MediaLink aria-label="下载媒体" title="下载" className={btn} href={node.mediaUrl} download target="_blank" rel="noreferrer">
             <IconDownload size={15} />
-          </a>
+          </MediaLink>
         )}
         {!multi && (
           <button type="button" aria-label="改名" title="改名" className={btn} onClick={() => setRenamingId(node.id)}>
@@ -14813,12 +14845,12 @@ export function CanvasWorkspace({
                     onClick={() => { setContextMenu(null); void retryBackfill(contextNode); }} />
                 )}
                 {contextNode.mediaUrl && (
-                  <a role="menuitem" aria-label="下载媒体" href={contextNode.mediaUrl} download target="_blank" rel="noreferrer"
+                  <MediaLink role="menuitem" aria-label="下载媒体" href={contextNode.mediaUrl} download target="_blank" rel="noreferrer"
                     className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-white/5"
                     onClick={() => setContextMenu(null)}>
                     <span className="text-[var(--dim)]"><IconDownload size={15} /></span>
                     下载媒体
-                  </a>
+                  </MediaLink>
                 )}
                 <MenuItem icon={<IconWorkflow size={15} />} label="存为工作流"
                   onClick={() => saveAsWorkflow(selectedIds.length > 1 ? selectedIds : [contextNode.id], `${contextNode.title} 工作流`)} />
@@ -15860,7 +15892,7 @@ export function CanvasWorkspace({
                 onClick={() => openImageModal(detailNode)}
                 className="block w-full overflow-hidden rounded-2xl border border-white/10"
               >
-                <img
+                <MediaImg
                   src={detailNode.thumbUrl || detailNode.mediaUrl}
                   alt={detailNode.title}
                   className="max-h-64 w-full object-contain bg-black/40"
@@ -15869,7 +15901,7 @@ export function CanvasWorkspace({
             )}
             {(detailNode.type === "video" || detailNode.type === "compose") &&
               detailNode.mediaUrl && (
-                <video
+                <MediaVideo
                   key={detailNode.mediaUrl}
                   src={detailNode.mediaUrl}
                   poster={detailNode.posterUrl || undefined}
@@ -15881,7 +15913,7 @@ export function CanvasWorkspace({
                 />
               )}
             {detailNode.type === "audio" && detailNode.mediaUrl && (
-              <audio
+              <MediaAudio
                 src={detailNode.mediaUrl}
                 controls
                 preload="none"
@@ -16110,7 +16142,7 @@ export function CanvasWorkspace({
                       className="flex items-center gap-2.5 rounded-2xl bg-white/[0.04] px-2.5 py-2"
                     >
                       {v.thumbUrl || v.posterUrl || (detailNode.type === "image" && v.mediaUrl) ? (
-                        <img
+                        <MediaImg
                           src={v.thumbUrl || v.posterUrl || v.mediaUrl}
                           alt=""
                           loading="lazy"
@@ -16159,7 +16191,7 @@ export function CanvasWorkspace({
                         恢复
                       </button>
                       {v.mediaUrl && (
-                        <a
+                        <MediaLink
                           aria-label={`下载旧版 ${v.label || ""}：${detailNode.title}`}
                           href={v.mediaUrl}
                           download
@@ -16168,7 +16200,7 @@ export function CanvasWorkspace({
                           className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[#d8d8de] transition hover:bg-white/15"
                         >
                           <IconDownload size={13} />
-                        </a>
+                        </MediaLink>
                       )}
                     </div>
                   ))}
@@ -16250,7 +16282,7 @@ export function CanvasWorkspace({
                   </button>
                 )}
               {detailNode.mediaUrl && (
-                <a
+                <MediaLink
                   aria-label={`下载媒体：${detailNode.title}`}
                   href={detailNode.mediaUrl}
                   download
@@ -16259,7 +16291,7 @@ export function CanvasWorkspace({
                   className="flex min-h-10 items-center gap-1.5 rounded-full bg-white/[0.08] px-3.5 text-[13px] font-medium text-[#d8d8de] transition hover:bg-white/15 active:scale-[0.98]"
                 >
                   <IconDownload size={14} /> 下载
-                </a>
+                </MediaLink>
               )}
               <button
                 type="button"

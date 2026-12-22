@@ -61,6 +61,22 @@ export function staleGeneratingMessage(reason: ReapReason, nodeType: string): st
   return `等待超时（超过 ${minutes} 分钟没有返回结果），点击重试即可`;
 }
 
+/**
+ * v0.10.4: short, human-readable failure reason shown on failed node cards.
+ * Collapses whitespace, strips the internal 「直连生成失败：」 prefix and
+ * truncates cleanly so a 1–2 line placeholder shows the REAL error instead of
+ * only the generic 「上次生成没成功」 copy.
+ */
+export function conciseGenerationError(text: unknown, max = 120): string {
+  const cleaned = String(text ?? "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const body = cleaned.replace(/^(?:直连生成失败|生成失败|生成任务没发出去)：\s*/, "");
+  if (body.length <= max) return body;
+  return `${body.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+}
+
 function parseGeneratingStartedAt(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {

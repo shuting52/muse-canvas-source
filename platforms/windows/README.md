@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.10.3（原项目独立版）
+# Muse无限画布 Windows 版 v0.10.4（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.10.4（2026-12-22）**：同步安卓 v0.10.4：深度修复视频直连生成——等待视频期间 WS 断线改为退避自动重连并继续轮询 /chat/history；下载前自动重连重试（视频/音频超时 180s）；媒体提取支持 sandbox://workspace/、/media/...、外部 https CDN 直链、{ video_url } / { url+mime_type } 对象与 data:video/...；大媒体（>512KB 或所有视频/音频）存入 IndexedDB 并仅存 idb-media:// 小引用（QuotaExceeded 逐级瘦身兜底）；失败卡片显示真实错误；视频提示词明确要求 MP4；版本号 0.10.4。
 
 - **v0.10.3（2026-12-22）**：同步安卓 v0.10.3：修复 App 切后台/被杀后生成节点永远卡在「生成中」——过期/孤儿节点自动回收（脚本/图片/音频 4 分钟、视频/合成 9 分钟硬超时；重开 App 后无活任务的孤儿 15 秒后回收、清空 jobId/开始时间并释放并发；全自动下孤儿最多自动重试 1 次，第二次失败并停止自动重跑）；停止生成找不到旧 jobId 也立即清除生成中；全自动状态胶囊诚实显示「X/Y · N 失败」+「重试失败项」；删除设置页副标题与首页底部说明两行文字；版本号 0.10.3。
 

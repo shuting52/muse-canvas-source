@@ -58,6 +58,7 @@ import { useMuseAuth } from "./useMuseAuth";
 import { MuseCredentialImport } from "./MuseCredentialImport";
 import { MuseAccountPoolCard, useAccountPool } from "./MuseAccountPoolCard";
 import { subscribePoolNotice } from "./standalone/museAccountPool";
+import { MediaImg } from "./standalone/mediaView";
 import { BrandMark } from "./brand";
 import { X_FEATURED_PROMPTS, type XFeaturedPrompt } from "./xPrompts";
 import {
@@ -936,7 +937,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.10.3");
+  const [versionName, setVersionName] = useState("0.10.4");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1077,7 +1078,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.10.3");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.10.4");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1985,7 +1986,7 @@ export function HomePage({
       >
         <span className="relative block h-full w-full overflow-hidden bg-[#12141a]">
           {canvas.thumbnailUrl ? (
-            <img
+            <MediaImg
               src={canvas.thumbnailUrl}
               alt={`${canvas.title} 封面`}
               loading="lazy"
@@ -2607,7 +2608,7 @@ export function HomePage({
                 className="lg-card home-media relative block h-full w-full overflow-hidden rounded-[20px] p-0 text-left transition active:scale-[0.97]"
               >
                 {c.thumbnailUrl ? (
-                  <img
+                  <MediaImg
                     src={c.thumbnailUrl}
                     alt=""
                     loading="lazy"
@@ -3604,7 +3605,7 @@ export function HomePage({
               <>
                 <div className="home-media relative aspect-[16/8] w-full overflow-hidden bg-[#0a101d]">
                   {detailCanvas.thumbnailUrl ? (
-                    <img
+                    <MediaImg
                       src={detailCanvas.thumbnailUrl}
                       alt={`${detailCanvas.title} 封面`}
                       loading="lazy"
@@ -3988,7 +3989,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.10.3</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.10.4</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
