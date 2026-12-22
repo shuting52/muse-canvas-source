@@ -902,6 +902,7 @@ export function HomePage({
   const [composerOpen, setComposerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState("");
+  const [wishList, setWishList] = useState<{ title: string; canvas: CanvasSummary }[]>([]);
   const [skillCategory, setSkillCategory] = useState<string>("全部");
   const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
   const [hotModelHint, setHotModelHint] = useState<string | null>(null);
@@ -1691,6 +1692,42 @@ export function HomePage({
     }
     setSending(true);
     setComposerError("");
+    // 许愿池多条：输入框一行一条愿望（最多 8 条），连着建画布派单，
+    // 全部后台继续做；你可以回主页、打开别的画布，原画布不受影响。
+    const wishes = text.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (wishes.length > 1 && !files.length) {
+      try {
+        const made: { title: string; canvas: CanvasSummary }[] = [];
+        for (const wish of wishes.slice(0, 8)) {
+          const created = await api.createCanvas({ title: wish.slice(0, 24) });
+          await api.sendAgentMessage({
+            canvasId: created.canvas.id,
+            sessionId: null,
+            content: skill ? `/${skill} ${wish}` : wish,
+            skillName: skill,
+            skillTemplate: "",
+            settings: { mode: "fullauto", mediaKind: "video", aspect, voice: voice === "智能音色" ? "" : voice },
+            attachments: [],
+            references: [],
+          });
+          made.push({ title: wish, canvas: created.canvas });
+          setWishList([...made]);
+        }
+        setPrompt("");
+        setComposerOpen(true);
+        setComposerError(
+          `许愿池已连着派出 ${made.length} 条，全部在后台做；回主页或打开别的画布都不影响它们。点下面「打开查看」进任意一条。${
+            wishes.length > 8 ? `你写了 ${wishes.length} 条，超出上限的 ${wishes.length - 8} 条没派，下一批再发。` : ""
+          }`,
+        );
+      } catch (e) {
+        setComposerOpen(true);
+        setComposerError(e instanceof Error ? `许愿池派单失败：${e.message}` : "许愿池派单失败，再试一次。");
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     try {
       const title =
         (text.replace(/\s+/g, " ").slice(0, 24) || skill || "新创作").trim() ||
@@ -1752,6 +1789,22 @@ export function HomePage({
       : null;
 
   /* ---------------- shared pieces ---------------- */
+
+  const wishListBlock = wishList.length > 0 ? (
+    <div className="mt-3 space-y-1.5" aria-label="许愿池任务记录">
+      {wishList.map((wish) => (
+        <div key={wish.canvas.id} className="flex items-center gap-2 rounded-2xl bg-white/[0.06] px-3.5 py-2 text-sm ring-1 ring-white/[0.08]">
+          <span className="min-w-0 flex-1 truncate">{wish.title}</span>
+          <span className="shrink-0 text-xs text-white/50">后台生成中</span>
+          <button type="button" aria-label={`打开查看许愿：${wish.title}`}
+            onClick={() => onOpenCanvas(wish.canvas)}
+            className="shrink-0 rounded-full bg-cyan-300 px-3 py-1 text-xs font-bold text-black hover:brightness-110">
+            打开查看
+          </button>
+        </div>
+      ))}
+    </div>
+  ) : null;
 
   const composerErrorBlock = composerError ? (
     <div
@@ -2258,7 +2311,7 @@ export function HomePage({
                 rows={3}
                 placeholder={
                   featuredSkill?.placeholder ??
-                  "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行"
+                  "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行；许愿池一行写一条、连写多行发送（一次最多 8 条，不带附件）"
                 }
                 className="min-h-[92px] w-full resize-none rounded-2xl bg-transparent px-1.5 py-1 text-base leading-relaxed text-white outline-none placeholder:text-white/30"
               />
@@ -2283,6 +2336,7 @@ export function HomePage({
                 </ul>
               )}
               {composerErrorBlock}
+              {wishListBlock}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"

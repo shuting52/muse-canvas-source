@@ -1142,7 +1142,7 @@ function generationTaskMessage(job: GenerationJob): string {
       "参考媒体里标了「分镜图（本镜首帧/主参考）」的，必须先下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），作为首帧图真实传给 generate_video 的 image 输入，让视频严格从这张分镜图动起来；标了角色三视图的同样下载后作为身份参考一并传入（工具只收一张图时优先传分镜图，并在提示词里写死三视图的长相/发型/服装/体型）。分镜图参考下载不下来就调用 failGeneration 说明，不要跳过分镜图凭空生成视频。生成失败不要反复重试，最多再试 1 次。" +
       "参考媒体里标了「参考视频」的（参考视频生视频）：必须先把参考视频下载成本地文件（./blobs/ 拼 daemon 空间地址，http(s) 直接 curl -L），用 ffmpeg 按 fps=1 抽 4-8 帧关键帧（ffmpeg -y -i <参考视频> -vf fps=1,scale=480:-2 <临时目录>/ref-%02d.jpg），把关键帧真实传给 generate_video 的 image 输入（工具只收一张时传最能代表动作/构图的那帧，其余帧的动作过程写进提示词），新视频参考它的动作、运镜、节奏和风格生成，但主体/场景按提示词来，不要逐帧复制原视频。参考视频下载不下来就调用 failGeneration 说明，不要假装参考过。",
     audio:
-      `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因，不要拿无关文件凑数。` +
+      `用音频/TTS 工具生成音频，时长约 ${p.duration} 秒。提示词里有台词就配音念出来；只有 BGM/氛围描述就生成对应的背景音乐或环境音。如果当前没有可用的音频生成工具，调用 failGeneration 说明原因（把工具/系统回复的原话逐字写进 error，不要改写、不要一直等或反复重试），不要拿无关文件凑数。` +
       "参考媒体里标了「声音样本」的（声音复刻配音）：必须先把样本下载成本地文件（./blobs/ 相对路径拼 daemon 空间地址 http://127.0.0.1:<daemon端口>/spaces/v2/libtvshi-wu-xian-hua-bu/blobs/<之后的部分>，http(s) 直接 curl -L），用 ffprobe/转写工具确认样本的语言、语速和说话内容，并据此判断音色（性别感、年龄感、音高、气息、口音、情绪强度）；生成配音时把这些音色特征写进音频工具的音色/风格参数，尽量贴近样本的音色、语速和语气念提示词里的台词。样本下载不下来就调用 failGeneration 说明，不要在没听过样本的情况下凭空配音冒充复刻。贴近程度受音频工具能力限制，不要在任何回填里声称与样本一模一样。",
     text:
       "直接撰写文本结果（提示词、台词或剧本段落），通过 completeGeneration 的 textResult 回填，不要生成媒体文件。" +
@@ -1249,6 +1249,7 @@ function generationTaskMessage(job: GenerationJob): string {
     .filter(Boolean)
     .join("\n");
   return [
+    `失败原话规则（所有类型通用，最高优先级）：生成工具或 Muse 回复明确说没能生成/额度用完/被拒绝/工具不可用时，马上停下本任务，不要一直等、不要反复重试；立即调用 failGeneration，把对方原话逐字写进 error（格式「原话：…」），用户会在任务记录里直接看到。`,
     `你是「Muse无限画布」的后台生成任务。用户在画布节点「${job.title}」上点了「生成」，你要直接生成并回填，不要让用户复制任何东西到聊天，也不要给用户发消息。`,
     ``,
     `空间 slug：libtvshi-wu-xian-hua-bu`,
@@ -2050,6 +2051,8 @@ function studioPipelineGuide(settings: AgentSettings): string {
     settings.mode === "fullauto"
       ? `阶段七 时间线+成片+封面（全自动）：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒）。连线：每个镜头视频→时间线、配音→时间线。等全部镜头+配音 done 后，自动 enqueueGeneration 合成时间线（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-第1集」aspect=${aspect}（吸睛封面：主角大特写+核心冲突画面+标题大字，标题原文逐字锁定写进提示词，enqueue 时 params 带 textLock={"main":"<封面标题原文>","subtitle":""} 走自动验字，错字自动重生成、验不过不交付），enqueue 生成并等 done（进度【全自动·封面】）。`
       : `阶段七 时间线：第 1 集建视频节点「第1集·时间线」studioRole=timeline、episode=1、aspect=${aspect}，content=片段清单（逐行：镜01 <时长> <一句话画面>；…；配音：第1集·配音；总时长≈${st.episodeDuration}秒；点「一键合成」把已生成的片段+配音拼成整集）。连线：每个镜头视频→时间线、配音→时间线。不要自动 enqueue 时间线合成（片段可能还没生成完），等用户点节点上的「一键合成」。`,
+    `失败原话规则（最高优先级）：生成工具或 Muse 回复明确说没能生成/额度用完/被拒绝时，任务马上停下，不要一直等、不要反复重试；把对方原话逐字写进 failGeneration 的 error 或 postAgentReply 汇报里（标注「原话：…」），让用户一眼看到原因。`,
+    `抖店规则：用户说「上传到抖店」「上架到抖店」「发到抖店」都是同一个意思，直接开始上架，不要反问。类目选择（如羽绒服）遇到表单选项重复时先去重：同名选项只选第一个/最匹配的一个，不要因为重复选项卡住；选完核对类目路径再继续。抖店弹窗挡住（登录/验证/审核/违规提示等）时停下，把弹窗原话逐字告诉用户（标注「抖店弹窗原话：…」），不要自己猜或绕过。`,
     `汇报（postAgentReply reply）：按阶段列清建了什么（大纲/资产几张/第1集几镜/配音/时间线）、分镜图生成了几张（分镜图 x/y，必须单列）、生成了什么（x/y）、没生成的为什么、用户下一步怎么续跑（确认/弃用/重拍在节点上点；整组生成在组头；片段齐了点时间线「一键合成」）。${settings.mode === "fullauto" ? "汇报必须包含可点击定位行（格式严格，每行一个）：成片节点：<时间线nodeId>「第1集·时间线」；封面节点：<封面nodeId>「封面-第1集」。" : ""}`,
   ].join("\n");
 }
@@ -3764,6 +3767,7 @@ ${args.content}`)
         active: z.number(),
         queued: z.number(),
         running: z.number(),
+        usedSeconds7d: z.number(),
         lastQuotaFailAt: z.string().nullable(),
         lastSuccessAt: z.string().nullable(),
         // Rolling-window estimate: when the oldest success inside
@@ -3836,6 +3840,7 @@ ${args.content}`)
           nodeType: schema.generationJobs.nodeType,
           status: schema.generationJobs.status,
           error: schema.generationJobs.error,
+          paramsJson: schema.generationJobs.paramsJson,
           createdAt: schema.generationJobs.createdAt,
           updatedAt: schema.generationJobs.updatedAt,
         })
@@ -3868,6 +3873,7 @@ ${args.content}`)
       let lastQuotaFailMs: number | null = null;
       let lastSuccessMs: number | null = null;
       let oldestSuccess7dMs: number | null = null;
+      let usedSeconds7d = 0;
 
       // Per-day bars in the user's timezone, oldest → today.
       const offsetMs = args.tzOffsetMinutes * 60 * 1000;
@@ -3948,6 +3954,8 @@ ${args.content}`)
             if (oldestSuccess7dMs === null || atMs < oldestSuccess7dMs) {
               oldestSuccess7dMs = atMs;
             }
+            const dur = (parseJson(job.paramsJson, {}) as { duration?: unknown }).duration;
+            usedSeconds7d += typeof dur === "number" && dur > 0 ? dur : 10;
           }
           const day = dailyMap.get(dayKey(atMs));
           if (day) {
@@ -4015,6 +4023,7 @@ ${args.content}`)
           success24h: video.success24h,
           failed24h: video.failed24h,
           success7d: video.success7d,
+          usedSeconds7d,
           failed7d: video.failed7d,
           quotaFailed7d,
           quotaFailed24h,

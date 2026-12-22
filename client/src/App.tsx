@@ -5047,6 +5047,8 @@ export function CanvasWorkspace({
   const [viewport, setViewport] = useState<Viewport>({ x: 0, y: 0, k: 0.85 });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  // 连线只在点按（不移动）时选中：左键拖动画布平移时不弹换人物/换品条。
+  const pendingEdgeRef = useRef<string | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -5214,6 +5216,9 @@ export function CanvasWorkspace({
   // refreshed on open and whenever a generation finishes/fails.
   const [usage, setUsage] = useState<GenerationUsage | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [quotaBudget, setQuotaBudget] = useState<number>(() => {
+    try { return Number(localStorage.getItem("muse-canvas-quota-budget-seconds")) || 0; } catch { return 0; }
+  });
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState("");
   // 连接线显示开关： on = all lines bright with flow + arrows,
@@ -6350,25 +6355,7 @@ export function CanvasWorkspace({
         );
         if (!ids.length) return;
       }
-      // 权限：删除确认 — one dialog per delete action.
-      if (permissionRef.current === "confirm-delete" && gateBypassRef.current <= 0) {
-        const titles = stateRef.current.nodes
-          .filter((n) => ids.includes(n.id))
-          .map((n) => n.title)
-          .slice(0, 4)
-          .join("、");
-        askConfirm(
-          "删除前确认",
-          `将删除 ${ids.length} 个节点${titles ? `（${titles}${ids.length > 4 ? "…" : ""}）` : ""}和相关连线，删除后自动保存。`,
-          "确认删除",
-          () => {
-            gateBypassRef.current += 1;
-            deleteNodes(ids);
-          },
-        );
-        return;
-      }
-      if (gateBypassRef.current > 0) gateBypassRef.current -= 1;
+      // 删除节点直接删、直接自动保存，不再弹确认询问（用户 2026-12-22）。
       const idSet = new Set(ids);
       markDirty();
       setNodes((list) => list.filter((n) => !idSet.has(n.id)));
@@ -11388,6 +11375,7 @@ export function CanvasWorkspace({
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     cancelLongPress();
+    if (gestureRef.current?.kind !== "pan") pendingEdgeRef.current = null;
     pointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
     if (!gesture) {
@@ -11456,6 +11444,14 @@ export function CanvasWorkspace({
       }
     }
     if (gesture.kind === "pan" && gesture.background && !gesture.moved) {
+      const pendingEdge = pendingEdgeRef.current;
+      pendingEdgeRef.current = null;
+      if (pendingEdge) {
+        setSelectedEdgeId(pendingEdge);
+        setSelectedIds([]);
+        setSelectedGroupId(null);
+        return;
+      }
       setSelectedIds([]);
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
@@ -12636,12 +12632,9 @@ export function CanvasWorkspace({
                   <g key={edge.id} opacity={opacity}>
                     <path d={d} fill="none" stroke="transparent" strokeWidth={20 / k}
                       style={{ pointerEvents: "stroke", cursor: "pointer" }}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        pointersRef.current.delete(e.pointerId);
-                        setSelectedEdgeId(edge.id);
-                        setSelectedIds([]);
-                        setSelectedGroupId(null);
+                      onPointerDown={() => {
+                        // 不拦截：拖动照常平移画布；松手时没移动才算点选连线。
+                        pendingEdgeRef.current = edge.id;
                       }}
                       onPointerEnter={() => setHoverEdgeId(edge.id)}
                       onPointerLeave={() =>
@@ -13503,6 +13496,20 @@ export function CanvasWorkspace({
                           </span>
                         </p>
                         <FiveStageTiming job={job} compact />
+                        {job.status === "failed" && job.error && (
+                          <p className="mt-1 rounded-lg bg-rose-500/10 px-2 py-1 text-[11px] leading-relaxed text-rose-200">
+                            失败原话：{job.error}
+                          </p>
+                        )}
+                        <button type="button" aria-label={`打开查看任务节点：${job.title}`}
+                          onClick={() => {
+                            const node = nodes.find((n) => n.id === job.nodeId);
+                            if (node) { locateNode(node); setDetailNodeId(node.id); setSelectedIds([node.id]); }
+                            else showToast("这个任务的节点不在当前画布（可能已删除）");
+                          }}
+                          className="mt-1 rounded-full bg-cyan-400/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-400/25">
+                          打开查看
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -15036,6 +15043,34 @@ export function CanvasWorkspace({
                   </div>
                 </div>
 
+                <div className="mt-3 rounded-3xl border border-white/8 bg-black/30 px-4 py-3.5" aria-label="额度管家">
+                  <p className="text-sm font-semibold">额度管家（本空间账号）</p>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
+                    近 7 天已生成视频约 {usage.video.usedSeconds7d} 秒
+                    {usage.video.earliestRolloutAt
+                      ? ` · 最早一笔预计 ${new Date(usage.video.earliestRolloutAt).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" })} 滚出 7 天窗口（重置预估）`
+                      : ""}
+                    。{usage.status === "blocked" ? "当前账号视频额度已用完，派单已暂停，恢复后点继续。" : "派单前先看这里：额度不够就先停新单，不硬派。"}
+                  </p>
+                  <label className="mt-2 flex items-center gap-2 text-xs text-[var(--dim)]">
+                    周预算秒数（作者预估，自己填）
+                    <input aria-label="周视频预算秒数" type="number" min={0} max={100000}
+                      value={quotaBudget || ""}
+                      onChange={(e) => {
+                        const v = Math.max(0, Number(e.target.value) || 0);
+                        setQuotaBudget(v);
+                        try { localStorage.setItem("muse-canvas-quota-budget-seconds", String(v)); } catch { /* ignore */ }
+                      }}
+                      placeholder="如 600"
+                      className="w-24 rounded-xl border border-white/12 bg-black/40 px-2.5 py-1.5 text-sm text-white outline-none" />
+                  </label>
+                  {quotaBudget > 0 && (
+                    <p className="mt-1.5 text-xs font-semibold" style={{ color: quotaBudget - usage.video.usedSeconds7d > 0 ? "#34d399" : "#fb7185" }}>
+                      预估还剩 {Math.max(0, quotaBudget - usage.video.usedSeconds7d)} 秒
+                      {quotaBudget - usage.video.usedSeconds7d <= 0 ? "（已用完，暂停派单）" : ""}
+                    </p>
+                  )}
+                </div>
                 <div className="mt-3 grid grid-cols-2 gap-2">
                   {[
                     {
