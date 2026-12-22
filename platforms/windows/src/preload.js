@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("MuseDesktop", {
   logoutMuse: () => ipcRenderer.invoke("muse-logout"),
   museFetch: (url, optionsJson) => ipcRenderer.invoke("muse-fetch", url, optionsJson),
   fetchWithCookie: (url, optionsJson) => ipcRenderer.invoke("muse-fetch-with-cookie", url, optionsJson),
+  licensePost: (url, bodyJson) => ipcRenderer.invoke("license-post", url, bodyJson),
+  getLicenseMachine: () => ipcRenderer.invoke("license-machine"),
   onAuthChanged: (cb) => {
     if (typeof cb !== "function") return;
     const listener = (_event, status) => {

@@ -10,12 +10,16 @@
 // 应用内更新与统一签名（v1+v2+v3）沿用 v0.4.0 的实现。
 package top.muse.canvas
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -52,6 +56,8 @@ class MainActivity : Activity() {
         private const val REQ_FILE = 2003
         private const val REQ_MUSE_LOGIN = 2004
         private const val REQ_MUSE_POOL_LOGIN = 2005
+        private const val REQ_POST_NOTIFICATIONS = 2006
+        private const val PREF_POST_NOTIF_ASKED = "post_notifications_asked"
         private const val ASSET_ENTRY = "file:///android_asset/web/index.html"
         private const val PREFS = "muse-canvas"
         private const val PREF_STANDALONE_URL = "standalone_url"
@@ -62,7 +68,11 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    private val cBg = Color.parseColor("#EBF7FF")
+    // v0.11.0: pure-white minimalist launch surface (no blue flash on cold start).
+    private val cBg = Color.parseColor("#FFFFFF")
+    // v0.11.0: true while KeepAliveService is active — lifecycle hooks must
+    // NEVER pause WebView timers / JS execution in that state.
+    @Volatile private var keepAliveActive = false
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
@@ -88,9 +98,9 @@ class MainActivity : Activity() {
         return ASSET_ENTRY
     }
 
-    // v0.9.1: light launch surface + dark system-bar icons so the light-blue
-    // Home Page has no dark flash and the clock/battery/navigation glyphs stay
-    // legible against #EBF7FF. API 30+ uses WindowInsetsController, API 26–29
+    // v0.11.0: pure-white launch surface (#FFFFFF) + dark system-bar icons so
+    // the minimalist Home Page has no blue/dark flash and the clock/battery
+    // glyphs stay legible against white. API 30+ uses WindowInsetsController, API 26–29
     // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
     //
     // v0.9.2 hotfix: NEVER call this before setContentView()! On v0.9.1 this
@@ -204,9 +214,9 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:linear-gradient(160deg,#ebf7ff 0%,#cfe9ff 45%,#b0daff 100%);color:#0a2239;font-family:sans-serif;padding:24px;text-align:center}
-                        h1{font-size:20px;margin:0 0 10px}p{color:#2e5073;font-size:14px;line-height:1.8;margin:0}
-                        code{color:#0f6ad6}</style></head><body><div>
+                        background:#ffffff;color:#111827;font-family:sans-serif;padding:24px;text-align:center}
+                        h1{font-size:20px;margin:0 0 10px}p{color:#6b7280;font-size:14px;line-height:1.8;margin:0}
+                        code{color:#2563eb}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
                         <p>APK 里缺少 <code>assets/web/index.html</code>。<br>
                         请在源码仓库根目录运行 <code>bun run build:standalone:android</code> 后重新构建 APK。</p>
@@ -417,6 +427,102 @@ class MainActivity : Activity() {
                 runOnUiThread { toast(msg) }
             }
 
+            // ---- v0.11.0 true Android background keep-alive ----
+            /**
+             * updateKeepAlive(true, title, text) starts/updates the
+             * dataSync ForegroundService (subtle ongoing notification, partial
+             * wake lock + wifi lock); updateKeepAlive(false, "", "") stops it.
+             * All API 34+ / permission edge cases are caught safely.
+             */
+            @android.webkit.JavascriptInterface
+            fun updateKeepAlive(active: Boolean, title: String, text: String) {
+                runOnUiThread {
+                    try {
+                        keepAliveActive = active
+                        if (active) {
+                            requestPostNotificationsOnce()
+                            KeepAliveService.start(
+                                this@MainActivity,
+                                title.ifBlank { "Muse 正在创作" },
+                                text.ifBlank { "后台生成中，切到别的应用也会继续" },
+                            )
+                            // Keep JS timers ticking while the app is in background.
+                            runCatching { webView.resumeTimers() }
+                        } else {
+                            KeepAliveService.stop(this@MainActivity)
+                        }
+                    } catch (_: Throwable) {
+                        // Android 12+ background FGS restrictions / OEM quirks:
+                        // keep-alive is best-effort and must never crash the app.
+                    }
+                }
+            }
+
+            @android.webkit.JavascriptInterface
+            fun isIgnoringBatteryOptimizations(): Boolean = isIgnoringBatteryOpt()
+
+            /** One-tap 「开启后台白名单」 → system battery-optimization allow dialog. */
+            @android.webkit.JavascriptInterface
+            fun requestIgnoreBatteryOptimizations() {
+                runOnUiThread {
+                    try {
+                        if (isIgnoringBatteryOpt()) {
+                            toast("已在后台白名单中")
+                            return@runOnUiThread
+                        }
+                        val opened = runCatching {
+                            startActivity(
+                                Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:$packageName"),
+                                ),
+                            )
+                            true
+                        }.getOrDefault(false)
+                        if (!opened) {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }.onFailure {
+                                toast("请到系统设置 → 电池 → 应用耗电管理，把 Muse无限画布 设为允许后台运行")
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        toast("打不开系统电池白名单设置，请手动在系统设置里允许后台运行")
+                    }
+                }
+            }
+
+            // ---- v0.11.0 card-key licensing (device fingerprint + HTTP) ----
+            /** JSON { machineId, machineLabel } — privacy-safe hashed identity. */
+            @android.webkit.JavascriptInterface
+            fun getLicenseMachine(): String = LicenseBridge.identityJson(this@MainActivity)
+
+            /**
+             * Non-blocking POST JSON to the license server(s). Enqueues on the
+             * bounded background executor and delivers { ok, status, body, error? }
+             * via window.__museFetchCallback(reqId, resultJson).
+             */
+            @android.webkit.JavascriptInterface
+            fun licensePostAsync(reqId: String, url: String, bodyJson: String) {
+                val submitted = MuseAccountPool.submitNetworkTask {
+                    val resultJson = try {
+                        LicenseBridge.postJson(url, bodyJson)
+                    } catch (t: Throwable) {
+                        JSONObject()
+                            .put("ok", false).put("status", 0).put("body", "")
+                            .put("error", t.message ?: t.javaClass.simpleName).toString()
+                    }
+                    deliverFetchCallback(reqId, resultJson)
+                }
+                if (!submitted) {
+                    deliverFetchCallback(
+                        reqId,
+                        JSONObject().put("ok", false).put("status", 0).put("body", "")
+                            .put("error", "请求队列繁忙，请稍后再试").toString(),
+                    )
+                }
+            }
+
             // ---- v0.9.0 native OkHttp WebSocket bridge (Noise WS) ----
             // Lets the page open wss://hatch.metaaivm.com/v1/noise with a
             // real browser Origin / clean Chrome UA / cookies and report the
@@ -620,8 +726,34 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Android 13+ notification permission: asked once, only when keep-alive starts. */
+    private fun requestPostNotificationsOnce() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            ) return
+            val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+            if (prefs.getBoolean(PREF_POST_NOTIF_ASKED, false)) return
+            prefs.edit().putBoolean(PREF_POST_NOTIF_ASKED, true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+        } catch (_: Throwable) {
+            // Never let a notification-permission quirk break keep-alive.
+        }
+    }
+
+    private fun isIgnoringBatteryOpt(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        return runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        }.getOrDefault(false)
+    }
+
     override fun onResume() {
         super.onResume()
+        // v0.11.0: whatever happened while backgrounded, JS timers stay live.
+        runCatching { webView.resumeTimers() }
         val pending = pendingInstall
         if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstall = null
@@ -631,6 +763,19 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        // v0.11.0: NEVER pauseTimers()/pause JS while keep-alive is active — the
+        // foreground service only helps if the page's generation loops keep
+        // running while the user is in another app.
+        if (keepAliveActive) {
+            runCatching { webView.resumeTimers() }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (keepAliveActive) {
+            runCatching { webView.resumeTimers() }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -645,6 +790,11 @@ class MainActivity : Activity() {
             /* ignore */
         }
         nativeWs = null
+        // v0.11.0: no page left to keep alive once the activity is finishing.
+        if (isFinishing && keepAliveActive) {
+            keepAliveActive = false
+            runCatching { KeepAliveService.stop(this) }
+        }
         super.onDestroy()
     }
 

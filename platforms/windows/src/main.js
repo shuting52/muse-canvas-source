@@ -2,6 +2,8 @@ const { app, BrowserWindow, Menu, dialog, shell, ipcMain, session } = require("e
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
+const crypto = require("crypto");
+const os = require("os");
 
 let win = null;
 let settingsWin = null;
@@ -552,6 +554,87 @@ ipcMain.handle("muse-logout", async () => {
   writeMuseAuth({ loggedIn: false, spaceAccess: false, profile: {}, bearerToken: "", updatedAt: Date.now() });
   notifyMuseAuthChanged(await computeMuseAuthStatus());
 });
+// ---- v0.11.0 card-key licensing (same protocol as Android LicenseBridge) ----
+const LICENSE_HOSTS = new Set([
+  "license.chengshuting.eu.cc",
+  "1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com",
+]);
+function licenseMachineIdentity() {
+  const file = path.join(app.getPath("userData"), "license-machine.txt");
+  let raw = "";
+  try {
+    raw = fs.readFileSync(file, "utf8").trim();
+  } catch {
+    raw = "";
+  }
+  if (!raw) {
+    raw = `${os.hostname()}|${os.platform()}|${os.arch()}|${crypto.randomUUID ? crypto.randomUUID() : Date.now()}`;
+    try {
+      fs.writeFileSync(file, raw);
+    } catch {
+      /* best effort */
+    }
+  }
+  const machineId = crypto.createHash("sha256").update("muse-canvas|" + raw).digest("hex");
+  const hex12 = machineId.slice(0, 12).toUpperCase();
+  return {
+    machineId,
+    machineLabel: `${hex12.slice(0, 4)}-${hex12.slice(4, 8)}-${hex12.slice(8, 12)}`,
+  };
+}
+function licensePostJson(url, bodyJson) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol !== "https:" || !LICENSE_HOSTS.has(u.hostname.toLowerCase())) {
+        resolve(JSON.stringify({ ok: false, status: 0, body: "", error: "只允许请求卡密验证服务器" }));
+        return;
+      }
+      const body = String(bodyJson || "{}");
+      const req = https.request(
+        {
+          hostname: u.hostname,
+          path: u.pathname + u.search,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "Content-Length": Buffer.byteLength(body),
+            "User-Agent": "MuseCanvasWindows/0.11.0",
+          },
+          timeout: 12000,
+        },
+        (res) => {
+          let text = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => (text += chunk));
+          res.on("end", () =>
+            resolve(
+              JSON.stringify({
+                ok: res.statusCode >= 200 && res.statusCode < 300,
+                status: res.statusCode || 0,
+                body: text,
+              }),
+            ),
+          );
+        },
+      );
+      req.on("timeout", () => req.destroy(new Error("连接超时")));
+      req.on("error", (e) =>
+        resolve(JSON.stringify({ ok: false, status: 0, body: "", error: (e && e.message) || String(e) })),
+      );
+      req.write(body);
+      req.end();
+    } catch (e) {
+      resolve(
+        JSON.stringify({ ok: false, status: 0, body: "", error: (e && e.message) || String(e) }),
+      );
+    }
+  });
+}
+ipcMain.handle("license-post", async (_event, url, bodyJson) => licensePostJson(url, bodyJson));
+ipcMain.handle("license-machine", async () => JSON.stringify(licenseMachineIdentity()));
+
 ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
 ipcMain.handle("muse-fetch-with-cookie", async (_event, url, optionsJson) =>
   museFetchWithCookieJson(url, optionsJson),

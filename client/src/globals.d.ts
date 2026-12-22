@@ -78,6 +78,17 @@ interface MuseNativeBridge {
   openMuseLoginForPool?: () => void;
   /** Native Toast for user-facing notices (account failover etc.). */
   showToast?: (msg: string) => void;
+  // ---- v0.11.0 Android background keep-alive ----
+  updateKeepAlive?: (active: boolean, title: string, text: string) => void;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  requestIgnoreBatteryOptimizations?: () => void;
+  // ---- v0.11.0 card-key licensing ----
+  /** JSON { machineId, machineLabel } (sync on Android, Promise on Windows). */
+  getLicenseMachine?: () => string | Promise<string>;
+  /** Android: non-blocking license POST; result via __museFetchCallback(reqId, resultJson). */
+  licensePostAsync?: (reqId: string, url: string, bodyJson: string) => void;
+  /** Windows Electron IPC: POST JSON to an allowed license host. */
+  licensePost?: (url: string, bodyJson: string) => string | Promise<string>;
 }
 
 interface Window {

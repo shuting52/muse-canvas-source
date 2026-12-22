@@ -20,6 +20,7 @@ type ComponentType,
 } from "react";
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
+import { LicenseGateModal, useLicenseLifecycle } from "./LicenseGateModal";
 import {
 consumeReopenTarget,
 hardReopenCanvas,
@@ -129,6 +130,8 @@ export function App() {
       ? { kind: "canvas", canvasId: target.canvasId, title: target.title }
       : { kind: "home" };
   });
+  // v0.11.0: card-key license gate (launch + 6h silent re-verification).
+  const license = useLicenseLifecycle();
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const flushRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -257,11 +260,13 @@ export function App() {
     return (
       <div className="relative h-dvh w-full overflow-hidden">
         <HomePage onOpenCanvas={openCanvas} />
+        <LicenseGateModal manager={license.manager} snap={license.snap} />
       </div>
     );
   }
   return (
     <div className="relative h-dvh w-full overflow-hidden">
+      <LicenseGateModal manager={license.manager} snap={license.snap} />
       <Suspense
         fallback={
           <CanvasChunkFallback onBackHome={() => void backHome()} />

@@ -54,6 +54,7 @@ import { x25519 } from "@noble/curves/ed25519";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha256";
 import { ActionError } from "./errors";
+import { formatAvPacingPrompt } from "./avSync";
 import {
   hasNativeMuseBridge,
   museBridgeFetch,
@@ -1434,7 +1435,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.10.5",
+          version: "0.11.0",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -4178,9 +4179,18 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
     );
   }
   if (nodeType === "video" || nodeType === "compose") {
+    // v0.11.0: paired dialogue + duration + audio pacing anchor (音画同步).
+    const avBlock =
+      formatAvPacingPrompt(params.avPacing) ||
+      formatAvPacingPrompt(
+        args.params && typeof args.params === "object"
+          ? (args.params as Record<string, unknown>).avPacing
+          : null,
+      );
     return (
       `请直接用你的视频生成工具生成一条视频（最终输出 MP4 视频文件），不要只写脚本、分镜或提示词，也不要反问。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；时长：${duration} 秒；分辨率：${resolution}；数量：1 条。\n` +
+      (avBlock ? `${avBlock}\n` : "") +
       `生成完成后，请务必把最终视频（.mp4 视频文件 / 视频卡片或附件）直接发给我；如果还在渲染，可以先回复“已开始生成”，完成后再把视频文件发回来。${refNote}`
     );
   }
@@ -4593,6 +4603,8 @@ async function directEnqueueGeneration(
       duration: typeof params.duration === "number" ? params.duration : 10,
       count: typeof params.count === "number" ? params.count : 1,
       textLock: params.textLock ?? null,
+      // v0.11.0: paired dialogue/duration/audio pacing anchor for video prompts.
+      avPacing: params.avPacing ?? null,
     },
     referenceMedia: Array.isArray(args.referenceMedia) ? args.referenceMedia : [],
     status: "running",

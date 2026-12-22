@@ -1,7 +1,8 @@
-// Home page = airy light-blue creation desk (v0.9.3).
+// Home page = pure-white minimalist creation desk (v0.11.0, Notion/Linear style).
 //
-// Fresh sky-blue gradient background (#EBF7FF → #CFE9FF → #B0DAFF) with
-// crisp deep-navy typography and crisp white cards & menus,
+// Clean white/off-white background (#FFFFFF / #F7F8FA), crisp 1px #E6E8EC
+// borders, #111827 ink / #6B7280 secondary, single #2563EB accent, 0 1px 2px
+// subtle shadows, and crisp white cards & menus,
 // compact top bar (brand + Muse.ai connection pill + ··· GlassMenu), a
 // prominent「+ 新建画布创作」hero card with a quick prompt input that expands
 // to the full composer, a horizontal rail of recent projects, a 热门模型
@@ -34,6 +35,7 @@
 // API Key 设置, 后端设置, 离线提示 + 登录 Muse.ai.
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KeepAliveStatusCard, LicenseStatusCard } from "./LicenseGateModal";
 import { actionFields } from "./standalone/fields";
 import { fileToBase64 } from "./standalone/client";
 import {
@@ -937,7 +939,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.10.5");
+  const [versionName, setVersionName] = useState("0.11.0");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1078,7 +1080,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.10.5");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.11.0");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3175,6 +3177,10 @@ export function HomePage({
       {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
       <MuseAccountPoolCard className="mt-4" />
 
+      {/* v0.11.0: card-key license status + Android background keep-alive whitelist */}
+      <LicenseStatusCard />
+      <KeepAliveStatusCard />
+
       {/* Settings list */}
       <section className="mt-4 overflow-hidden rounded-[24px] border border-white/[0.08] bg-white/[0.04]" aria-label="连接与设置">
         <button
@@ -3280,7 +3286,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-light relative h-dvh overflow-hidden text-[#0a2239]"
+      className="home-minimal relative h-dvh overflow-hidden text-[#111827]"
       data-device-tier={tier}
     >
       <div
@@ -3989,7 +3995,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.10.5</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.11.0</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

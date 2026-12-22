@@ -64,6 +64,18 @@ import {
   type AutopilotCanvasState,
 } from "./standalone/directAutopilot";
 import { edgeAccentColor, edgeCoreWidth, edgeIsActive } from "./standalone/edgeStyle";
+import {
+  AV_AUDIO_OFFSET_MAX_MS,
+  AV_AUDIO_OFFSET_MIN_MS,
+  MasterClockSync,
+  buildAvPacing,
+  clampAudioOffsetMs,
+  computeFitRate,
+  extractPairedShotDialogue,
+  formatAudioOffsetMs,
+  type AvPacing,
+} from "./standalone/avSync";
+import { computeKeepAliveState } from "./standalone/keepAlive";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
 import {
   GlassMenu,
@@ -505,19 +517,21 @@ type ClipEdit = {
   // null = 取到片段结尾.
   trimEnd: number | null;
   transition: string;
+  // v0.11.0: 音画偏移（毫秒，-2000..+2000，正数=配音比画面晚开始）.
+  audioOffsetMs: number;
 };
 
 const TRANSITIONS = ["硬切", "叠化", "淡入淡出", "闪白", "左滑", "右滑"] as const;
 
 const EDIT_PLAN_LINE =
-  /^片段「.*?」\(id:([^)]+)\)\s*裁剪\s*([\d.]+)-([\d.]+|结尾)s\s*转场：(\S+)\s*$/;
+  /^片段「.*?」\(id:([^)]+)\)\s*裁剪\s*([\d.]+)-([\d.]+|结尾)s\s*转场：(\S+?)(?:\s*音画偏移：([+-]?\d+)ms)?\s*$/;
 
 function parseEditPlan(content: string): ClipEdit[] {
   const edits: ClipEdit[] = [];
   for (const line of content.split("\n")) {
     const match = line.trim().match(EDIT_PLAN_LINE);
     if (!match) continue;
-    const [, nodeId, startRaw, endRaw, transition] = match;
+    const [, nodeId, startRaw, endRaw, transition, offsetRaw] = match;
     if (!nodeId) continue;
     edits.push({
       nodeId,
@@ -526,6 +540,7 @@ function parseEditPlan(content: string): ClipEdit[] {
       transition: (TRANSITIONS as readonly string[]).includes(transition ?? "")
         ? (transition as string)
         : "硬切",
+      audioOffsetMs: clampAudioOffsetMs(offsetRaw ?? 0),
     });
   }
   return edits;
@@ -534,7 +549,13 @@ function parseEditPlan(content: string): ClipEdit[] {
 function formatEditPlan(
   content: string,
   clips: CanvasNode[],
-  edits: ClipEdit[],
+  edits: Array<{
+    nodeId: string;
+    trimStart: number;
+    trimEnd: number | null;
+    transition: string;
+    audioOffsetMs?: number;
+  }>,
 ): string {
   const byId = new Map(clips.map((c) => [c.id, c]));
   // Keep the user's own note lines; drop the previous plan block.
@@ -548,7 +569,10 @@ function formatEditPlan(
     .map((edit) => {
       const clip = byId.get(edit.nodeId);
       const end = edit.trimEnd === null ? "结尾" : edit.trimEnd.toFixed(1);
-      return `片段「${clip?.title ?? edit.nodeId}」(id:${edit.nodeId}) 裁剪 ${edit.trimStart.toFixed(1)}-${end}s 转场：${edit.transition}`;
+      const offset = edit.audioOffsetMs
+        ? ` 音画偏移：${formatAudioOffsetMs(edit.audioOffsetMs)}`
+        : "";
+      return `片段「${clip?.title ?? edit.nodeId}」(id:${edit.nodeId}) 裁剪 ${edit.trimStart.toFixed(1)}-${end}s 转场：${edit.transition}${offset}`;
     });
   return [noteLines, "【选段合成方案】", ...planLines]
     .filter(Boolean)
@@ -1430,16 +1454,125 @@ function usePlayableVideo(rawMediaUrl: string, playEventId: string) {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* v0.11.0 音画同步 — paired audio tracks follow the video master clock */
+/* ------------------------------------------------------------------ */
+
+type AvAudioTrack = { id: string; title: string; mediaUrl: string };
+
+function AvSyncAudioTrack({
+  track,
+  offsetMs,
+  videoRef,
+}: {
+  track: AvAudioTrack;
+  offsetMs: number;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+}) {
+  const src = useMediaSrc(track.mediaUrl);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => {
+    const audio = audioRef.current;
+    const video = videoRef.current;
+    if (!audio || !video) return;
+    const sync = new MasterClockSync({ audioOffsetMs: offsetMs });
+    sync.attach(audio);
+    const applyFit = () => {
+      try {
+        const vd = video.duration;
+        const ad = audio.duration;
+        if (Number.isFinite(vd) && Number.isFinite(ad) && vd > 0 && ad > 0) {
+          sync.setFitRate(computeFitRate(vd, ad));
+        }
+      } catch {
+        /* metadata not ready */
+      }
+    };
+    const onPlay = () => {
+      sync.syncNow(video.currentTime);
+      sync.play();
+    };
+    const onPause = () => sync.pause();
+    const onSeeking = () => sync.seek(video.currentTime);
+    const onTimeUpdate = () => sync.syncNow(video.currentTime);
+    const onEnded = () => sync.pause();
+    video.addEventListener("play", onPlay);
+    video.addEventListener("pause", onPause);
+    video.addEventListener("seeking", onSeeking);
+    video.addEventListener("seeked", onSeeking);
+    video.addEventListener("timeupdate", onTimeUpdate);
+    video.addEventListener("ended", onEnded);
+    audio.addEventListener("loadedmetadata", applyFit);
+    video.addEventListener("loadedmetadata", applyFit);
+    applyFit();
+    if (!video.paused && !video.ended) {
+      sync.syncNow(video.currentTime);
+      sync.play();
+    }
+    return () => {
+      video.removeEventListener("play", onPlay);
+      video.removeEventListener("pause", onPause);
+      video.removeEventListener("seeking", onSeeking);
+      video.removeEventListener("seeked", onSeeking);
+      video.removeEventListener("timeupdate", onTimeUpdate);
+      video.removeEventListener("ended", onEnded);
+      audio.removeEventListener("loadedmetadata", applyFit);
+      video.removeEventListener("loadedmetadata", applyFit);
+      sync.destroy();
+    };
+  }, [src, offsetMs, videoRef]);
+  if (!src) return null;
+  return (
+    <audio
+      ref={audioRef}
+      src={src}
+      preload="auto"
+      aria-label={`配对音轨（音画同步）：${track.title}`}
+      data-av-sync-track={track.id}
+      className="hidden"
+    />
+  );
+}
+
+function AvSyncAudioTracks({
+  tracks,
+  offsetMs,
+  videoRef,
+}: {
+  tracks: AvAudioTrack[];
+  offsetMs: number;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+}) {
+  if (!tracks.length) return null;
+  return (
+    <>
+      {tracks.map((track) => (
+        <AvSyncAudioTrack
+          key={`${track.id}|${offsetMs}`}
+          track={track}
+          offsetMs={offsetMs}
+          videoRef={videoRef}
+        />
+      ))}
+    </>
+  );
+}
+
 function VideoNodePlayer({
   node,
   nearView,
   onOpenBig,
   onRetryPoster,
+  pairedAudios = [],
+  audioOffsetMs = 0,
 }: {
   node: CanvasNode;
   nearView: boolean;
   onOpenBig: () => void;
   onRetryPoster: () => void;
+  // v0.11.0: paired audio tracks + per-clip 音画偏移 for synced preview.
+  pairedAudios?: AvAudioTrack[];
+  audioOffsetMs?: number;
 }) {
   const [posterFailed, setPosterFailed] = useState(false);
   // Poster loads from canvas near-viewport math (latched), not the
@@ -1499,6 +1632,15 @@ function VideoNodePlayer({
         className="absolute inset-0 h-full w-full bg-black object-contain"
         {...player.handlers}
       />
+      {/* v0.11.0: paired audio tracks follow the video master clock */}
+      {started && pairedAudios.length > 0 && (
+        <AvSyncAudioTracks
+          key={player.src}
+          tracks={pairedAudios}
+          offsetMs={audioOffsetMs}
+          videoRef={player.videoRef}
+        />
+      )}
       {showPoster && posterStarted && !player.hasPlayed && (
         <img
           src={posterSrc}
@@ -1731,7 +1873,17 @@ function VideoNodePlayer({
    same gesture-safe start, local-download fallback and error exits
    as the node player. Autoplay is attempted on open; when the
    browser blocks it, a big play button is the gesture. */
-function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => void }) {
+function BigVideoPlayer({
+  node,
+  onClose,
+  pairedAudios = [],
+  audioOffsetMs = 0,
+}: {
+  node: CanvasNode;
+  onClose: () => void;
+  pairedAudios?: AvAudioTrack[];
+  audioOffsetMs?: number;
+}) {
   const player = usePlayableVideo(node.mediaUrl, `modal-${node.id}`);
   const mediaSrc = useMediaSrc(node.mediaUrl);
   const posterSrc = useMediaSrc(node.posterUrl);
@@ -1759,6 +1911,14 @@ function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => vo
             {(node.studioRole === "timeline" || node.type === "compose") && (
               <span className="ml-2 rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-semibold text-white">
                 成片
+              </span>
+            )}
+            {pairedAudios.length > 0 && (
+              <span
+                className="ml-2 rounded-full bg-cyan-400/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-200"
+                title={`视频主时钟对齐 ${pairedAudios.length} 条配对配音轨 · 偏移 ${formatAudioOffsetMs(audioOffsetMs)}；逐字唇形同步需外部 Wav2Lip 模型`}
+              >
+                音画同步 {formatAudioOffsetMs(audioOffsetMs)}
               </span>
             )}
           </p>
@@ -1795,6 +1955,14 @@ function BigVideoPlayer({ node, onClose }: { node: CanvasNode; onClose: () => vo
             className="max-h-[80dvh] w-auto max-w-full rounded-2xl bg-black shadow-2xl"
             {...player.handlers}
           />
+          {pairedAudios.length > 0 && (
+            <AvSyncAudioTracks
+              key={player.src}
+              tracks={pairedAudios}
+              offsetMs={audioOffsetMs}
+              videoRef={player.videoRef}
+            />
+          )}
           {!playing && downloadPct === null && !error && (
             <button
               type="button"
@@ -2979,6 +3147,12 @@ function NodeCard({
   // reference sources wired into this node, or a loud warning when
   // a stage is missing (frame without three-view, video without
   // frame) so the gap is visible before anyone hits 生成.
+  // v0.11.0: paired audio tracks + per-clip offset for A/V-synced preview.
+  const pairedAudios: AvAudioTrack[] = upstreamClips
+    .filter((c) => c.type === "audio" && c.mediaUrl)
+    .map((c) => ({ id: c.id, title: c.title, mediaUrl: c.mediaUrl }));
+  const clipAudioOffsetMs =
+    parseEditPlan(node.content).find((e) => e.audioOffsetMs !== 0)?.audioOffsetMs ?? 0;
   const refParents = [...upstreamClips]
     .filter((n) => referenceRoleOf(n))
     .sort((a, b) => referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b)));
@@ -3189,6 +3363,8 @@ function NodeCard({
                 nearView={nearView}
                 onOpenBig={() => onOpenVideo(node)}
                 onRetryPoster={() => onRetryPoster(node)}
+                pairedAudios={pairedAudios}
+                audioOffsetMs={clipAudioOffsetMs}
               />
             )
           ) : (
@@ -3242,6 +3418,8 @@ function NodeCard({
                   nearView={nearView}
                   onOpenBig={() => onOpenVideo(node)}
                   onRetryPoster={() => onRetryPoster(node)}
+                  pairedAudios={pairedAudios}
+                  audioOffsetMs={clipAudioOffsetMs}
                 />
               ) : (
                 <div className="grid h-full place-items-center bg-[radial-gradient(120%_120%_at_50%_0%,#173042_0%,#0b1220_72%)] px-5 text-center">
@@ -4102,7 +4280,7 @@ function EditPlanEditor({
     }
     for (const clip of clips) {
       if (!rows.some((r) => r.nodeId === clip.id)) {
-        rows.push({ nodeId: clip.id, trimStart: 0, trimEnd: null, transition: "硬切" });
+        rows.push({ nodeId: clip.id, trimStart: 0, trimEnd: null, transition: "硬切", audioOffsetMs: 0 });
       }
     }
     setEdits(rows);
@@ -4295,6 +4473,23 @@ function EditPlanEditor({
                   ))}
                 </select>
               </label>
+              {/* v0.11.0: per-clip 音画偏移微调 (-2000ms .. +2000ms) */}
+              <label className="flex items-center gap-1.5 text-[11px] text-[var(--dim)]" aria-label={`片段 ${clip.title} 音画偏移`}>
+                音画偏移
+                <input
+                  type="range"
+                  min={AV_AUDIO_OFFSET_MIN_MS}
+                  max={AV_AUDIO_OFFSET_MAX_MS}
+                  step={50}
+                  aria-label={`片段 ${clip.title} 音画偏移（毫秒，正数配音延后）`}
+                  value={edit.audioOffsetMs}
+                  onChange={(e) => patchEdit(index, { audioOffsetMs: clampAudioOffsetMs(e.target.value) })}
+                  className="h-11 w-24 accent-[#22d3ee] sm:h-8"
+                />
+                <span className="w-14 text-right tabular-nums text-[var(--text)]">
+                  {formatAudioOffsetMs(edit.audioOffsetMs)}
+                </span>
+              </label>
             </li>
           );
         })}
@@ -4302,6 +4497,7 @@ function EditPlanEditor({
       <p className="mt-2 text-[11px] leading-relaxed text-[var(--dim)]">
         转场指这一段到下一段之间（叠化/淡入淡出/闪白/滑动约 0.5
         秒）；裁剪入点/出点按秒填，出点留空取到结尾。方案保存在合成节点里，合成时照方案拼。
+        音画偏移范围 -2000～+2000ms（正数=配音比画面晚开始），预览时视频为主时钟对齐配对配音轨，偏差超过 0.12 秒自动纠正并按 0.85×–1.15× 拟合时长；逐字唇形同步（lip-sync）需另接 Wav2Lip 等外部模型，这里不冒充已做唇形同步。
       </p>
     </div>
   );
@@ -7453,7 +7649,7 @@ export function CanvasWorkspace({
         clips.forEach((clip, i) => {
           const edit = planById.get(clip.id);
           const editText = edit
-            ? ` 裁剪 ${edit.trimStart.toFixed(1)}-${edit.trimEnd === null ? "结尾" : `${edit.trimEnd.toFixed(1)}`}s 转场：${edit.transition}`
+            ? ` 裁剪 ${edit.trimStart.toFixed(1)}-${edit.trimEnd === null ? "结尾" : `${edit.trimEnd.toFixed(1)}`}s 转场：${edit.transition}${edit.audioOffsetMs ? ` 音画偏移：${formatAudioOffsetMs(edit.audioOffsetMs)}` : ""}`
             : "";
           lines.push(
             `${i + 1}. 片段「${clip.title}」(id:${clip.id})${editText}${clip.mediaUrl && !clip.mediaUrl.startsWith("blob:") ? `（媒体：${clip.mediaUrl}）` : "（还没生成）"}`,
@@ -7464,6 +7660,20 @@ export function CanvasWorkspace({
             `配音：${dub.title}${dub.mediaUrl && !dub.mediaUrl.startsWith("blob:") ? `（媒体：${dub.mediaUrl}）` : "（还没生成）"}`,
           );
         }
+        // v0.11.0: paired dialogue + duration + audio pacing anchor (音画同步).
+        const firstPlanOffset = plan.find((e) => e.audioOffsetMs !== 0)?.audioOffsetMs ?? 0;
+        const avPacing = buildAvPacing({
+          nodeType: "compose",
+          nodeTitle: node.title,
+          videoDurationSec: node.duration,
+          audioTracks: dubs.map((dub, i) => ({
+            title: dub.title,
+            durationSec: dub.duration,
+            offsetMs: i === 0 ? firstPlanOffset : 0,
+            text: dub.content.trim().slice(0, 160),
+          })),
+        });
+        if (avPacing) lines.push(``, avPacing.promptBlock);
         const referenceMedia = [...clips, ...dubs].slice(0, 20).map((n) => ({
           nodeId: n.id,
           title: n.title,
@@ -7474,7 +7684,11 @@ export function CanvasWorkspace({
           semantics: n.refSemantics,
           swapKind: "" as const,
         }));
-        return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
+        return {
+          prompt: lines.join("\n").slice(0, 30000),
+          params: avPacing ? { ...params, avPacing } : params,
+          referenceMedia,
+        };
       }
 
       const referenceNodes = [...extraRefs, ...refs, ...upstream]
@@ -7624,7 +7838,37 @@ export function CanvasWorkspace({
             .join("；")}。同一商品只换背景/场景/版式，不要改款、不要多加配件、不要出现其他品牌。`,
         );
       }
-      return { prompt: lines.join("\n").slice(0, 30000), params, referenceMedia };
+      // v0.11.0: video nodes — paired shot dialogue + duration + audio pacing.
+      let avPacing: AvPacing | null = null;
+      if (node.type === "video") {
+        const scriptUpstream = upstream.find((u) => u.type === "script" && u.shots.length);
+        const paired = extractPairedShotDialogue(
+          node.title,
+          node.content,
+          scriptUpstream?.shots ?? [],
+        );
+        const audioParents = upstream.filter((u) => u.type === "audio");
+        const clipOffset =
+          parseEditPlan(node.content).find((e) => e.audioOffsetMs !== 0)?.audioOffsetMs ?? 0;
+        avPacing = buildAvPacing({
+          nodeType: "video",
+          nodeTitle: node.title,
+          videoDurationSec: node.duration,
+          dialogue: paired.dialogue,
+          audioTracks: audioParents.map((a, i) => ({
+            title: a.title,
+            durationSec: a.duration,
+            offsetMs: i === 0 ? clipOffset : 0,
+            text: a.content.trim().slice(0, 160),
+          })),
+        });
+        if (avPacing) lines.push(``, avPacing.promptBlock);
+      }
+      return {
+        prompt: lines.join("\n").slice(0, 30000),
+        params: avPacing ? { ...params, avPacing } : params,
+        referenceMedia,
+      };
     },
     [upstreamOf],
   );
@@ -12999,6 +13243,39 @@ export function CanvasWorkspace({
   const autopilotSummary = autopilotStageLabel(nodes, autopilotState);
   const hasAutopilotRun = Object.keys(autopilotState.runs ?? {}).length > 0;
 
+  // v0.11.0: Android background keep-alive — foreground service + wake/wifi
+  // locks while autopilot / any generation job / Agent build is running.
+  const keepAlive = computeKeepAliveState({
+    autopilotEnabled: autopilotState.enabled,
+    autopilotLabel: autopilotSummary.label,
+    autopilotProgress: formatAutopilotProgress(autopilotSummary),
+    autopilotTotal: autopilotSummary.total,
+    autopilotDone: autopilotSummary.done,
+    autopilotRunning: autopilotSummary.running,
+    generatingNodes: nodes.filter((n) => n.status === "generating").length,
+    runningJobs: genJobs.filter((j) => j.status === "running").length,
+    queuedJobs: genJobs.filter((j) => j.status === "queued").length,
+    agentActive,
+  });
+  const keepAliveKey = `${keepAlive.active ? 1 : 0}|${keepAlive.title}|${keepAlive.text}`;
+  useEffect(() => {
+    try {
+      window.MuseAndroid?.updateKeepAlive?.(keepAlive.active, keepAlive.title, keepAlive.text);
+    } catch {
+      /* bridge unavailable (web/Windows) */
+    }
+  }, [keepAliveKey]);
+  useEffect(
+    () => () => {
+      try {
+        window.MuseAndroid?.updateKeepAlive?.(false, "", "");
+      } catch {
+        /* ignore */
+      }
+    },
+    [],
+  );
+
   return (
     <div
       className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"
@@ -16732,7 +17009,22 @@ export function CanvasWorkspace({
 
       {/* ---------- big video player （双击 / 放大键） ---------- */}
       {videoModalNode && videoModalNode.mediaUrl && (
-        <BigVideoPlayer node={videoModalNode} onClose={() => setVideoModalId(null)} />
+        <BigVideoPlayer
+          node={videoModalNode}
+          onClose={() => setVideoModalId(null)}
+          pairedAudios={nodes
+            .filter(
+              (n) =>
+                n.type === "audio" &&
+                n.mediaUrl &&
+                edges.some((e) => e.to === videoModalNode.id && e.from === n.id),
+            )
+            .map((n) => ({ id: n.id, title: n.title, mediaUrl: n.mediaUrl }))}
+          audioOffsetMs={
+            parseEditPlan(videoModalNode.content).find((e) => e.audioOffsetMs !== 0)
+              ?.audioOffsetMs ?? 0
+          }
+        />
       )}
 
       {/* ---------- big image viewer （点图片 / 放大键） ---------- */}

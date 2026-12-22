@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.10.5（原项目独立版）
+# Muse无限画布 Windows 版 v0.11.0（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.11.0（2026-12-22）**：同步安卓 v0.11.0：纯白极简首页（Notion/Linear 风格，移除浅蓝渐变，启动白底不闪蓝，画布编辑区保持深色）；音画同步（主时钟对齐视频与配对配音轨、0.12s 误差自动纠正、0.85×–1.15× 速率拟合、每片段音画偏移 -2000～+2000ms、视频提示词带入配对台词/时长/配音节奏锚点；唇形同步需外部 Wav2Lip 模型）；卡密验证 + 单机绑定（license.chengshuting.eu.cc POST /activate、/check，{key,machine}；同机未过期不重复弹窗；启动及每 6 小时静默复验；过期/封禁/解绑/换机立即失效；离线未过期宽限；设置页授权状态行）；版本号 0.11.0。
 
 - **v0.10.5（2026-12-22）**：同步安卓 v0.10.5：画布搭好后自动收起 Agent 面板——Muse 蓝图 / 后端 Agent 真正在画布上建出节点后约 0.6 秒自动收起全屏 Agent 面板回到画布，轻提示「已搭好画布（N 个节点），正在全自动生成…」；按 runId 去重每个运行仅收起一次，0 个新节点或纯文字回复不触发，手动关闭 / 打开其他面板 / 切换画布取消待执行收起；版本号 0.10.5。
 
