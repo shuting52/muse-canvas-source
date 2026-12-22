@@ -4,8 +4,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.2 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 轻量玻璃 / 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.2 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.9.3 | 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）；浅蓝渐变首页 / 轻量玻璃 / 44 个题材 / Muse.ai 登录自动识别直连生成 / 新 SVG 图标；创作台 / Skill 218 / 无限画布 / 短剧工作室 / Agent 全自动 / 待发布 / API Key 全部内置。源码 [`android/`](android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.9.3 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`windows/`](windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`（独立后端）或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面；独立部署可在首页「后端」填 action 网关/流量池地址。说明 [`web/`](web/) |
 
 ## 后端 / 流量池怎么接
@@ -38,6 +38,7 @@ bun run typecheck                    # client + server TypeScript 检查
 
 | 日期 | 端 | 版本 | 内容 |
 |---|---|---|---|
+| 2026-12-22 | 安卓 | v0.9.3 | 直连模式全自动搭画布（解析 Muse ```muse-canvas 蓝图 JSON，真实建节点+连线+自动布局+隐藏 JSON 代码块）；修复假完成（阶段按真实节点/媒体状态显示，纯文字回复不再全绿）；继续监听 Noise WS 接收异步生成媒体并回填等待节点 / 新建媒体节点；纯文字回复提供「按此文字建草稿节点」兜底；versionCode 26 |
 | 2026-12-22 | 安卓 | v0.9.2 | 紧急修复 v0.9.1 启动闪退：浅色系统栏设置改到 setContentView 之后 root.post { } 中执行，并全部 runCatching（insetsController 异常时回退 decorView flags）；versionCode 25 |
 | 2026-12-22 | 安卓 | v0.9.1 | 首页改浅蓝渐变 + 高对比白玻璃卡片；移除首页/移动端 backdrop-filter、滚动监听改 passive+rAF、轻阴影、content-visibility；修复 Noise XX AAD 握手；最近项目支持重命名/删除；versionCode 24 |
 | 2026-12-22 | 安卓 | v0.8.0 | 深色 LibTV 首页（Liquid Glass Tab Bar：首页 / 作品 / 技能 / 我的）；Liquid Glass Segmented（画幅 / 分辨率 / 时长 / 数量 / 导演台·剪辑台）与画布底部 Glass Tab Bar；@moerat/liquid-glass；44 个短剧题材；Muse.ai 登录自动识别直连生成（MuseAuthActivity + museFetch Cookie 桥）；@Allin1828 Muse Video2 X 精选提示词卡；全新 SVG 应用图标（自适应矢量 + 全密度 PNG） |

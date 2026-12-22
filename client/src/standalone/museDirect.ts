@@ -59,6 +59,26 @@ import {
   museBridgeFetch,
   type BaseFetchResult,
 } from "./museClient";
+import {
+  applyDirectCanvasOpToLocalDoc,
+  buildBlueprintCanvasOp,
+  enqueueDirectCanvasOp,
+  initialDirectRunMeta,
+  isAckOnlyReply,
+  listPendingDirectCanvasOps,
+  localCanvasNodes,
+  makeDirectNodesOp,
+  makeDirectUpdateOp,
+  materializeDirectNode,
+  nextMediaNodePosition,
+  notifyDirectCanvasOps,
+  parseMuseCanvasBlueprint,
+  promisesLaterDelivery,
+  stripMuseCanvasFence,
+  type DirectCanvasNodeSpec,
+  type DirectRunMeta,
+  type MuseCanvasBlueprint,
+} from "./directCanvas";
 
 export const MUSE_DIRECT_WS_HOST = "hatch.metaaivm.com";
 export const MUSE_DIRECT_WS_PATH = "/v1/noise";
@@ -1403,7 +1423,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.2",
+          version: "0.9.3",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2196,6 +2216,8 @@ type AskMuseOptions = {
   completeSettleMs?: number;
   stopWhen?: (media: DirectMediaRef[]) => boolean;
   onDelta?: (delta: string) => void;
+  onAssistantMessage?: (msg: { messageId: string; text: string }) => void;
+  onMedia?: (media: DirectMediaRef[]) => void;
   signal?: AbortSignal;
   timezone?: string;
   sessionId?: string;
@@ -2207,6 +2229,7 @@ type AskMuseResult = {
   messageId: string;
   media: DirectMediaRef[];
   durationMs: number;
+  followUps: string[];
 };
 
 function resolveTimezone(): string {
@@ -2261,13 +2284,48 @@ export async function askMuseDirect(
     let completedAt = 0;
     let finishEarly = false;
     let messageId = "";
+    let streamMsgId = "";
     const media: DirectMediaRef[] = [];
+    const followUps: string[] = [];
+    const seenMessageIds = new Set<string>();
+    const seenFollowTexts = new Set<string>();
     let wake: (() => void) | null = null;
 
     const notify = (): void => {
       const w = wake;
       wake = null;
       w?.();
+    };
+
+    // v0.9.3: an assistant message after the first reply is a distinct
+    // follow-up (async generation delivery), not a replacement of the text.
+    const appendFinal = (final: string, mid = ""): void => {
+      if (!final) return;
+      if (mid) {
+        if (seenMessageIds.has(mid) && final !== finalText && !followUps.includes(final)) return;
+      }
+      if (finalText) {
+        if (final === finalText) return;
+        if (seenFollowTexts.has(final)) return;
+        if (mid) seenMessageIds.add(mid);
+        seenFollowTexts.add(final);
+        followUps.push(final);
+        opts.onAssistantMessage?.({ messageId: mid || randomUuid(), text: final });
+        return;
+      }
+      if (final.startsWith(streamText)) {
+        const suffix = final.slice(streamText.length);
+        if (suffix) opts.onDelta?.(suffix);
+      }
+      streamText = final;
+      finalText = final;
+      if (mid) seenMessageIds.add(mid);
+    };
+
+    const registerMedia = (payload: Record<string, unknown>): void => {
+      const before = media.length;
+      extractMediaRefs(payload, media);
+      if (media.length > before) opts.onMedia?.(media.slice(before));
     };
 
     const listener = (obj: Record<string, unknown>): void => {
@@ -2278,48 +2336,56 @@ export async function askMuseDirect(
         obj.payload && typeof obj.payload === "object"
           ? (obj.payload as Record<string, unknown>)
           : {};
-      // Proactive pushes / background chatter are not replies.
+      // Proactive pushes / background chatter are not replies. v0.9.3: once
+      // the first reply arrived, Muse may send async generation follow-ups
+      // carrying reply_to_message_id — accept those during the settle wait.
       const replyTo = obj.reply_to_message_id ?? payload.reply_to_message_id;
+      const hasReplyTo = typeof replyTo === "string" && replyTo.trim().length > 0;
       if (ev === "delta.presentation" || ev === "widget.state_updated" || ev === "task.status") {
-        extractMediaRefs(payload, media);
+        registerMedia(payload);
         if (opts.stopWhen?.(media)) {
           finishEarly = true;
           notify();
         }
         return;
       }
-      if (typeof replyTo === "string" && replyTo.trim()) return;
+      if (hasReplyTo && !completed) return;
       if (ev === "delta.text_append") {
         const delta = payload.text ?? payload.delta;
         if (typeof delta === "string" && delta) {
+          const mid = pickString(payload, ["message_id", "messageId", "id"]);
+          if (mid && streamMsgId && mid !== streamMsgId && streamText) {
+            const prev = streamText;
+            streamText = "";
+            appendFinal(prev, streamMsgId);
+          }
+          if (mid) streamMsgId = mid;
           streamText += delta;
           opts.onDelta?.(delta);
           notify();
         }
       } else if (ev === "delta.message_done") {
         const transcriptText = extractTranscriptText(payload);
-        if (transcriptText) appendFinal(transcriptText);
-        completed = true;
-        completedAt = Date.now();
+        registerMedia(payload);
+        const mid = pickString(payload, ["message_id", "messageId", "id"]);
+        if (transcriptText) appendFinal(transcriptText, mid);
+        if (transcriptText) {
+          if (!completed) completed = true;
+          completedAt = Date.now();
+        }
         notify();
       } else if (ev === "message.assistant") {
-        const t = payload.display_text ?? payload.content ?? "";
-        if (typeof t === "string" && t) appendFinal(t);
-        completed = true;
-        completedAt = Date.now();
+        const t = payload.display_text ?? payload.content ?? payload.text ?? "";
+        const mid = pickString(payload, ["message_id", "messageId", "id"]);
+        registerMedia(payload);
+        if (typeof t === "string" && t) {
+          appendFinal(t, mid);
+          if (!completed) completed = true;
+          completedAt = Date.now();
+        }
         notify();
       }
     };
-
-    function appendFinal(final: string): void {
-      if (final === finalText) return;
-      if (final.startsWith(streamText)) {
-        const suffix = final.slice(streamText.length);
-        if (suffix) opts.onDelta?.(suffix);
-        streamText = final;
-      }
-      finalText = final;
-    }
 
     const removeListener = gateway.addChatListener(listener);
     try {
@@ -2388,6 +2454,7 @@ export async function askMuseDirect(
         messageId: messageId || randomUuid(),
         media,
         durationMs: Date.now() - started,
+        followUps,
       };
     } finally {
       removeListener();
@@ -2396,7 +2463,7 @@ export async function askMuseDirect(
 }
 
 async function downloadWorkspaceMedia(
-  gateway: DirectGateway,
+  gateway: Pick<DirectGateway, "request">,
   ref: DirectMediaRef,
 ): Promise<string> {
   const res = await gateway.request(
@@ -2445,6 +2512,8 @@ type DirectAgentRun = {
   error: string;
   createdAt: string;
   updatedAt: string;
+  // v0.9.3: honest direct-mode autopilot state (nodes/media really created).
+  direct?: DirectRunMeta | null;
 };
 
 type DirectAgentSession = {
@@ -2522,6 +2591,7 @@ function toPublicRun(r: DirectAgentRun): Record<string, unknown> {
     error: r.error,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+    direct: r.direct ?? null,
   };
 }
 
@@ -2547,6 +2617,60 @@ function ensureLoggedInForDirect(): void {
   } catch (e) {
     if (e instanceof ActionError) throw e;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Direct-mode autopilot canvas builder (v0.9.3)
+// ---------------------------------------------------------------------------
+
+const BLUEPRINT_INSTRUCTION = [
+  "",
+  "---",
+  "【画布蓝图协议】请在回复里额外附一个 ```muse-canvas 代码块，里面是合法 JSON（不要注释、不要在代码块前后加解释）：",
+  '{"title":"作品标题","nodes":[{"id":"n1","type":"script","title":"脚本","text":"..."},{"id":"n2","type":"image","title":"主图","prompt":"可直接用于生成的完整提示词","aspect":"9:16"}],"edges":[{"from":"n1","to":"n2"}]}',
+  "节点 type 只能用 text/script/image/video/audio/compose（角色、场景都用 image）；prompt 写清主体/场景/光线/风格/镜头与时长；文字说明写在代码块外面。",
+  "蓝图里的节点会直接建到我的画布上；需要生成的图片/视频，生成好后请直接把文件发我（或先发文字，生成好了再发给我）。",
+].join("\n");
+
+const NON_CANVAS_DIRECT_SKILLS = new Set(["全自动发布", "发布文案生成"]);
+
+function shouldRequestBlueprint(text: string, skillName: string): boolean {
+  if (NON_CANVAS_DIRECT_SKILLS.has(skillName)) return false;
+  if (/^(为待发布条目生成发布文案|全自动发布待发布条目)/.test(text.trim())) return false;
+  return true;
+}
+
+type DirectTurnGateway = {
+  isClosed: boolean;
+  addChatListener(fn: (obj: Record<string, unknown>) => void): () => void;
+  request: DirectGateway["request"];
+};
+
+type DirectTurnDriver = {
+  ask: (text: string, opts: AskMuseOptions) => Promise<AskMuseResult>;
+  getGateway: () => DirectTurnGateway | null;
+  asyncWaitMs: number;
+  quietAfterMediaMs: number;
+  pollMs: number;
+  /* test hooks */
+  useBlueprintPrompt?: boolean;
+};
+
+let directTurnDriverOverride: Partial<DirectTurnDriver> | null = null;
+
+const DEFAULT_DIRECT_ASYNC_WAIT_MS = 5 * 60 * 1000;
+const DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS = 20 * 1000;
+
+function getDirectTurnDriver(): DirectTurnDriver {
+  const def: DirectTurnDriver = {
+    ask: (text, opts) => askMuseDirect(text, opts),
+    getGateway: () =>
+      activeConnection && !activeConnection.gateway.isClosed ? activeConnection.gateway : null,
+    asyncWaitMs: DEFAULT_DIRECT_ASYNC_WAIT_MS,
+    quietAfterMediaMs: DEFAULT_DIRECT_QUIET_AFTER_MEDIA_MS,
+    pollMs: 1000,
+  };
+  return { ...def, ...(directTurnDriverOverride ?? {}) };
 }
 
 async function directSendAgentMessage(
@@ -2609,6 +2733,7 @@ async function directSendAgentMessage(
     error: "",
     createdAt: now,
     updatedAt: now,
+    direct: initialDirectRunMeta(),
   };
   store.messages.push(userMessage);
   store.runs.push(run);
@@ -2618,17 +2743,39 @@ async function directSendAgentMessage(
   activeChatControllers.set(runId, controller);
 
   const assistantMsgId = newId("dmsg");
+  const driver = getDirectTurnDriver();
+  const wantsBlueprint = shouldRequestBlueprint(text, skillName);
+  const runSuffix = runId.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase() || "run";
+  const runDefaults = {
+    aspect: typeof settings?.aspect === "string" ? settings.aspect : undefined,
+    resolution: typeof settings?.resolution === "string" ? settings.resolution : undefined,
+    duration: typeof settings?.duration === "number" ? settings.duration : undefined,
+    count: typeof settings?.count === "number" ? settings.count : undefined,
+  };
+
   void (async () => {
     let streamingText = "";
     let lastFlush = 0;
-    const flush = (force: boolean): void => {
+    let rawParts: string[] = [];
+    let rawFull = "";
+    let waiting: Array<{ id: string; type: string; title: string }> = [];
+    let blueprint: MuseCanvasBlueprint | null = null;
+    let blueprintApplied = false;
+    let mediaNodeSeq = 0;
+    let mediaAttached = 0;
+    const seenMediaKeys = new Set<string>();
+    const seenFollowTexts = new Set<string>();
+    const seenFollowIds = new Set<string>();
+    const meta: DirectRunMeta = initialDirectRunMeta();
+
+    const flush = (force: boolean, finalText?: string): void => {
       const t = Date.now();
       if (!force && t - lastFlush < 250) return;
       lastFlush = t;
       const s = readAgentStore();
       const r = s.runs.find((x) => x.id === runId);
-      if (r) {
-        r.progress = streamingText ? "Muse 正在回复…" : r.progress;
+      if (r && streamingText && !meta.awaitingMedia) {
+        r.progress = "Muse 正在回复…";
         r.updatedAt = new Date().toISOString();
       }
       let m = s.messages.find((x) => x.id === assistantMsgId);
@@ -2647,37 +2794,360 @@ async function directSendAgentMessage(
         };
         s.messages.push(m);
       }
-      m.content = streamingText;
+      m.content = finalText !== undefined ? finalText : streamingText;
       writeAgentStore(s);
     };
 
+    const postProgress = (content: string): void => {
+      const s = readAgentStore();
+      const r = s.runs.find((x) => x.id === runId);
+      if (r?.status === "cancelled") return;
+      const nowIso = new Date().toISOString();
+      s.messages.push({
+        id: newId("dmsg"),
+        canvasId,
+        sessionId,
+        runId,
+        role: "progress",
+        content,
+        attachments: [],
+        references: [],
+        settings: null,
+        createdAt: nowIso,
+      });
+      if (r) {
+        r.progress = content.replace(/\s+/g, " ").slice(0, 160);
+        r.updatedAt = nowIso;
+      }
+      writeAgentStore(s);
+    };
+
+    const saveMeta = (): void => {
+      const s = readAgentStore();
+      const r = s.runs.find((x) => x.id === runId);
+      if (!r) return;
+      r.direct = { ...meta, waitingNodeIds: waiting.map((w) => w.id) };
+      r.updatedAt = new Date().toISOString();
+      writeAgentStore(s);
+    };
+
+    const applyBlueprint = (bp: MuseCanvasBlueprint): boolean => {
+      if (blueprintApplied || !bp || bp.nodes.length === 0) return false;
+      blueprintApplied = true;
+      const existingNodes = localCanvasNodes(canvasId);
+      const built = buildBlueprintCanvasOp({
+        canvasId,
+        runId,
+        blueprint: bp,
+        existingNodes,
+        defaults: runDefaults,
+      });
+      if (!built.nodes.length) return false;
+      applyDirectCanvasOpToLocalDoc(canvasId, built.op);
+      enqueueDirectCanvasOp(built.op);
+      notifyDirectCanvasOps();
+      waiting = built.waitingNodes.map((w) => ({ id: w.id, type: w.type, title: w.title }));
+      meta.planReceived = true;
+      meta.blueprintReceived = true;
+      meta.blueprintNodeCount = built.nodes.length;
+      meta.createdNodes = built.nodes.length;
+      meta.createdEdges = built.edges.length;
+      saveMeta();
+      postProgress(
+        `已收到 Muse 画布蓝图：${built.nodes.length} 个节点 / ${built.edges.length} 条连线，已在画布建好`,
+      );
+      return true;
+    };
+
+    const labelOfKind = (kind: string): string =>
+      kind === "video" ? "视频" : kind === "audio" ? "音频" : "图片";
+
+    const attachMediaRef = async (ref: DirectMediaRef): Promise<void> => {
+      if (controller.signal.aborted) return;
+      const gw = driver.getGateway();
+      if (!gw || gw.isClosed) return;
+      const kind: "image" | "video" | "audio" | "file" =
+        ref.kind === "file" ? mediaKindFromMime(guessMimeFromPath(ref.rawPath)) : ref.kind;
+      if (kind === "file") return;
+      let dataUrl = "";
+      try {
+        dataUrl = await downloadWorkspaceMedia(gw, ref);
+      } catch (e) {
+        postProgress(
+          `Muse 生成文件下载失败：${excerpt(ref.rawPath, 80)}（${e instanceof Error ? e.message : String(e)}）`,
+        );
+        return;
+      }
+      if (controller.signal.aborted) return;
+      const nowIso = new Date().toISOString();
+      const match = waiting.find((w) =>
+        kind === "video" ? w.type === "video" || w.type === "compose" : w.type === kind,
+      );
+      if (match) {
+        waiting = waiting.filter((w) => w.id !== match.id);
+        const patch: Record<string, unknown> = { mediaUrl: dataUrl, status: "done" };
+        if (match.type === "compose") meta.composeDone = true;
+        if (/封面/.test(match.title)) meta.coverDone = true;
+        const op = makeDirectUpdateOp(canvasId, runId, [{ id: match.id, patch }]);
+        op.createdAt = nowIso;
+        applyDirectCanvasOpToLocalDoc(canvasId, op);
+        enqueueDirectCanvasOp(op);
+        notifyDirectCanvasOps();
+        mediaAttached += 1;
+        meta.mediaAttached = mediaAttached;
+        saveMeta();
+        postProgress(`已收到 Muse 生成的${labelOfKind(kind)}并回填到节点「${match.title}」`);
+        return;
+      }
+      mediaNodeSeq += 1;
+      const existingNodes = localCanvasNodes(canvasId);
+      const pos = nextMediaNodePosition(existingNodes, mediaNodeSeq);
+      const title =
+        (ref.title && ref.title.trim().slice(0, 80)) || `Muse 生成${labelOfKind(kind)} ${mediaNodeSeq}`;
+      const spec: DirectCanvasNodeSpec = {
+        id: `dn-${runSuffix}-media-${mediaNodeSeq}`,
+        type: kind,
+        title,
+        content: excerpt(stripMuseCanvasFence(rawFull), 400) || `Muse 直连生成的${labelOfKind(kind)}`,
+        x: pos.x,
+        y: pos.y,
+        aspect: runDefaults.aspect,
+        duration: runDefaults.duration,
+        count: 1,
+        mediaUrl: dataUrl,
+        status: "done",
+      };
+      const node = materializeDirectNode(spec, existingNodes.length);
+      if (/封面/.test(title) && (kind === "image" || kind === "video")) meta.coverDone = true;
+      const op = makeDirectNodesOp(canvasId, runId, [node]);
+      op.createdAt = nowIso;
+      applyDirectCanvasOpToLocalDoc(canvasId, op);
+      enqueueDirectCanvasOp(op);
+      notifyDirectCanvasOps();
+      mediaAttached += 1;
+      meta.mediaAttached = mediaAttached;
+      saveMeta();
+      postProgress(`已收到 Muse 生成的${labelOfKind(kind)}，已在画布新建节点「${title}」`);
+    };
+
+    let mediaChain: Promise<void> = Promise.resolve();
+    const queueMediaRefs = (refs: DirectMediaRef[]): void => {
+      for (const ref of refs) {
+        if (!ref || !ref.rawPath || seenMediaKeys.has(ref.rawPath)) continue;
+        seenMediaKeys.add(ref.rawPath);
+        mediaChain = mediaChain.then(() => attachMediaRef(ref)).catch(() => undefined);
+      }
+    };
+
     try {
-      // The skill prefix is not shown to Muse; mention it only as context.
       const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
-      const res = await askMuseDirect(prompt, {
+      const fullPrompt = wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt;
+      const res = await driver.ask(fullPrompt, {
         timeoutMs: 300000,
+        completeSettleMs: 4000,
         signal: controller.signal,
         onDelta: (delta) => {
           streamingText += delta;
           flush(false);
         },
       });
-      streamingText = res.text || streamingText || "（Muse 没有返回文字内容）";
-      flush(true);
-      const s = readAgentStore();
-      const r = s.runs.find((x) => x.id === runId);
-      if (r) {
-        if (r.status === "cancelled") {
-          // cancelled while running: keep cancelled
+      rawParts = [res.text, ...(res.followUps ?? [])].filter(
+        (x): x is string => typeof x === "string" && x.trim().length > 0,
+      );
+      rawFull = rawParts.join("\n\n");
+      for (const part of rawParts) seenFollowTexts.add(part);
+      streamingText = stripMuseCanvasFence(rawFull) || streamingText;
+      flush(true, streamingText);
+
+      // 1) Structured blueprint → real nodes + edges on the local canvas.
+      blueprint = parseMuseCanvasBlueprint(rawFull);
+      if (blueprint && blueprint.nodes.length > 0) {
+        applyBlueprint(blueprint);
+      } else {
+        const isAck = isAckOnlyReply(rawFull);
+        meta.ackOnly = isAck;
+        if (isAck) {
+          meta.planReceived = false;
+          meta.draftFallback = false;
+          postProgress("已收到 Muse 文字回复，等待 Muse 后续生成…（暂未建节点）");
+        } else if (stripMuseCanvasFence(rawFull).trim()) {
+          meta.planReceived = true;
+          meta.draftFallback = true;
+          postProgress("已收到 Muse 文字回复（未含画布蓝图），暂未建节点");
+        }
+        saveMeta();
+      }
+
+      // 2) Media that arrived together with the first reply.
+      queueMediaRefs(res.media);
+      await mediaChain;
+
+      // 3) Keep listening on the subscribed Noise WS for async follow-ups.
+      const cleanedNow = stripMuseCanvasFence(rawFull);
+      const deliveryPromise = ackOnlyOrPromise(meta.ackOnly, cleanedNow);
+      const shouldAwait =
+        wantsBlueprint &&
+        !controller.signal.aborted &&
+        (waiting.length > 0 || (meta.createdNodes === 0 && deliveryPromise));
+
+      if (shouldAwait) {
+        meta.awaitingMedia = true;
+        saveMeta();
+        {
+          const s = readAgentStore();
+          const r = s.runs.find((x) => x.id === runId);
+          if (r) {
+            r.progress =
+              meta.createdNodes > 0
+                ? `已建 ${meta.createdNodes} 个节点，等待 Muse 后续生成媒体…`
+                : "已收到 Muse 文字回复，等待 Muse 后续生成…（暂未建节点）";
+            r.updatedAt = new Date().toISOString();
+            writeAgentStore(s);
+          }
+        }
+        const gw = driver.getGateway();
+        if (gw && !gw.isClosed) {
+          const waitStarted = Date.now();
+          let lastActivityAt = Date.now();
+          const deadline = waitStarted + Math.max(50, driver.asyncWaitMs);
+          let wakeWait: (() => void) | null = null;
+          const poke = (): void => {
+            const w = wakeWait;
+            wakeWait = null;
+            w?.();
+          };
+          const listener = (obj: Record<string, unknown>): void => {
+            const tsMs = typeof obj.ts_ms === "number" ? obj.ts_ms : 0;
+            if (tsMs > 0 && tsMs < waitStarted - 5000) return;
+            const ev = typeof obj.event === "string" ? obj.event : "";
+            const payload =
+              obj.payload && typeof obj.payload === "object"
+                ? (obj.payload as Record<string, unknown>)
+                : {};
+            if (ev === "delta.presentation" || ev === "widget.state_updated" || ev === "task.status") {
+              const refs: DirectMediaRef[] = [];
+              extractMediaRefs(payload, refs);
+              if (refs.length) {
+                queueMediaRefs(refs);
+                lastActivityAt = Date.now();
+                poke();
+              }
+              return;
+            }
+            if (ev === "message.assistant" || ev === "delta.message_done" || ev === "delta.text_append") {
+              const mid = pickString(payload, ["message_id", "messageId", "id"]);
+              const t =
+                ev === "message.assistant"
+                  ? typeof payload.display_text === "string"
+                    ? payload.display_text
+                    : typeof payload.content === "string"
+                      ? payload.content
+                      : typeof payload.text === "string"
+                        ? payload.text
+                        : ""
+                  : ev === "delta.message_done"
+                    ? extractTranscriptText(payload)
+                    : "";
+              if (t && t.trim()) {
+                if (!(mid && seenFollowIds.has(mid))) {
+                  if (mid) seenFollowIds.add(mid);
+                  if (!seenFollowTexts.has(t) && !rawFull.includes(t)) {
+                    seenFollowTexts.add(t);
+                    rawParts.push(t);
+                    rawFull = rawParts.join("\n\n");
+                    streamingText = stripMuseCanvasFence(rawFull) || streamingText;
+                    flush(true, streamingText);
+                    if (!blueprintApplied) {
+                      const bp = parseMuseCanvasBlueprint(rawFull);
+                      if (bp && bp.nodes.length > 0) {
+                        blueprint = bp;
+                        applyBlueprint(bp);
+                      } else if (meta.draftFallback || meta.createdNodes === 0) {
+                        meta.planReceived = true;
+                        meta.draftFallback = !isAckOnlyReply(rawFull);
+                        saveMeta();
+                      }
+                    }
+                  }
+                }
+              }
+              const refs: DirectMediaRef[] = [];
+              extractMediaRefs(payload, refs);
+              if (refs.length) {
+                queueMediaRefs(refs);
+                lastActivityAt = Date.now();
+                poke();
+              }
+            }
+          };
+          const remove = gw.addChatListener(listener);
+          try {
+            while (Date.now() < deadline) {
+              if (controller.signal.aborted) break;
+              const cur = readAgentStore().runs.find((x) => x.id === runId);
+              if (!cur || cur.status === "cancelled") break;
+              if (driver.getGateway()?.isClosed) break;
+              if (
+                waiting.length === 0 &&
+                mediaAttached > 0 &&
+                Date.now() - lastActivityAt >= driver.quietAfterMediaMs
+              ) {
+                break;
+              }
+              const remaining = deadline - Date.now();
+              const sleepMs = Math.min(driver.pollMs, Math.max(10, remaining));
+              await new Promise<void>((resolve) => {
+                const timer = setTimeout(() => {
+                  if (wakeWait === resolve) wakeWait = null;
+                  resolve();
+                }, sleepMs);
+                wakeWait = () => {
+                  clearTimeout(timer);
+                  resolve();
+                };
+              });
+            }
+          } finally {
+            remove();
+          }
+          await mediaChain;
+        }
+        meta.awaitingMedia = false;
+        saveMeta();
+      }
+
+      // 4) Honest final state — never report green stages that did not happen.
+      const curRun = readAgentStore().runs.find((x) => x.id === runId);
+      if (curRun?.status !== "cancelled" && !controller.signal.aborted) {
+        let finalProgress: string;
+        if (mediaAttached > 0) {
+          finalProgress =
+            meta.createdNodes > 0
+              ? `已完成：画布上已建 ${meta.createdNodes} 个节点，并回填 ${mediaAttached} 个生成媒体`
+              : `已完成：已回填 ${mediaAttached} 个 Muse 生成媒体`;
+        } else if (meta.createdNodes > 0) {
+          finalProgress = `已在画布建 ${meta.createdNodes} 个节点、${meta.createdEdges} 条连线；Muse 尚未发回生成媒体`;
+        } else if (meta.ackOnly) {
+          finalProgress = "已收到 Muse 文字回复，未建节点（等待后续生成超时）";
+          postProgress("等待 Muse 后续生成超时：Muse 还没有返回画布节点或媒体（暂未建节点）");
+        } else if (meta.draftFallback) {
+          finalProgress = "已收到 Muse 文字回复（未含画布蓝图），未建节点";
+          postProgress("Muse 的文字回复里没有画布蓝图，暂未建节点（可以点「按此文字建草稿节点」）");
         } else {
+          finalProgress = "Muse 未返回画布蓝图，未建节点";
+        }
+        const s = readAgentStore();
+        const r = s.runs.find((x) => x.id === runId);
+        if (r) {
           r.status = "done";
-          r.progress = "已完成（直连模式）";
+          r.progress = finalProgress;
+          r.direct = { ...meta, waitingNodeIds: waiting.map((w) => w.id) };
           r.updatedAt = new Date().toISOString();
         }
+        const sess = s.sessions.find((x) => x.id === sessionId);
+        if (sess) sess.updatedAt = new Date().toISOString();
+        writeAgentStore(s);
       }
-      const sess = s.sessions.find((x) => x.id === sessionId);
-      if (sess) sess.updatedAt = new Date().toISOString();
-      writeAgentStore(s);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       const s = readAgentStore();
@@ -2687,6 +3157,7 @@ async function directSendAgentMessage(
         r.status = cancelled ? "cancelled" : "failed";
         r.progress = cancelled ? "已停止" : "直连请求失败";
         r.error = cancelled ? "" : message;
+        if (r.direct) r.direct = { ...r.direct, awaitingMedia: false };
         r.updatedAt = new Date().toISOString();
       }
       let m = s.messages.find((x) => x.id === assistantMsgId);
@@ -2728,9 +3199,35 @@ async function directSendAgentMessage(
   };
 }
 
+function ackOnlyOrPromise(ackOnly: boolean, cleaned: string): boolean {
+  return ackOnly || promisesLaterDelivery(cleaned);
+}
+
+const STALE_DIRECT_RUN_MS = 15 * 60 * 1000;
+
+function refreshStaleDirectRuns(store: DirectAgentStore): boolean {
+  let changed = false;
+  const now = Date.now();
+  for (const r of store.runs) {
+    if (r.status !== "running" && r.status !== "queued") continue;
+    if (activeChatControllers.has(r.id)) continue;
+    const updated = Date.parse(r.updatedAt || r.createdAt);
+    if (Number.isFinite(updated) && now - updated > STALE_DIRECT_RUN_MS) {
+      r.status = "failed";
+      r.progress = "直连任务已中断（应用关闭或页面刷新）";
+      r.error = "直连任务已中断（应用关闭或页面刷新，未收到 Muse 的最终结果）。可以重新发送再试一次。";
+      if (r.direct) r.direct = { ...r.direct, awaitingMedia: false };
+      r.updatedAt = new Date().toISOString();
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 function directListAgentMessages(args: Record<string, unknown>): Record<string, unknown> {
   const canvasId = String(args.canvasId ?? "");
   const store = readAgentStore();
+  if (refreshStaleDirectRuns(store)) writeAgentStore(store);
   const sessionRows = store.sessions
     .filter((s) => s.canvasId === canvasId)
     .slice()
@@ -2749,8 +3246,9 @@ function directListAgentMessages(args: Record<string, unknown>): Record<string, 
       : typeof requested === "string" && sessions.some((s) => s.id === requested)
         ? requested
         : (sessions[0]?.id ?? null);
+  const canvasOps = listPendingDirectCanvasOps(canvasId);
   if (!activeSessionId) {
-    return { sessions, activeSessionId: null, messages: [], runs: [] };
+    return { sessions, activeSessionId: null, messages: [], runs: [], canvasOps };
   }
   const messages = store.messages
     .filter((m) => m.sessionId === activeSessionId)
@@ -2761,7 +3259,7 @@ function directListAgentMessages(args: Record<string, unknown>): Record<string, 
     .slice()
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .map(toPublicRun);
-  return { sessions, activeSessionId, messages, runs };
+  return { sessions, activeSessionId, messages, runs, canvasOps };
 }
 
 async function directStopAgentRun(args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -3285,4 +3783,16 @@ export async function invokeMuseDirectAction<T>(action: string, args: unknown): 
       throw directUnsupported(action);
   }
 }
+
+// Test seam (used by /workspace/.research/direct-canvas-plan-test.ts): swap
+// the Muse turn driver + gateway + wait timings without a live Noise VM.
+export type { DirectTurnDriver };
+export const __museDirectTestHooks = {
+  setTurnDriver(driver: Partial<DirectTurnDriver> | null): void {
+    directTurnDriverOverride = driver;
+  },
+  setActiveConnection(conn: ActiveConnection | null): void {
+    activeConnection = conn;
+  },
+};
 

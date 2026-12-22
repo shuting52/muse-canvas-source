@@ -27,6 +27,7 @@ import { useQuery } from "@tanstack/react-query";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError } from "./standalone/backend";
+import type { DirectCanvasOp } from "./standalone/directCanvas";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
 import {
   GlassMenu,
@@ -6160,6 +6161,70 @@ export function CanvasWorkspace({
       return node;
     },
     [addNodes, showToast, viewCenterWorld],
+  );
+
+  // v0.9.3: direct-mode Muse canvas builder — merge the ops the Noise listener
+  // produced (new nodes/edges from a blueprint, media backfills onto waiting
+  // nodes) into the live React canvas state. The local canvas document was
+  // already updated by the direct agent before the op was queued; this keeps
+  // the open canvas in sync immediately (and autosave persists it).
+  const applyDirectCanvasOps = useCallback(
+    (ops: DirectCanvasOp[]): boolean => {
+      if (!loaded) return false;
+      if (!ops.length) return true;
+      const cur = stateRef.current;
+      const nodeById = new Map(cur.nodes.map((n) => [n.id, n] as const));
+      const nextNodes: CanvasNode[] = [...cur.nodes];
+      const nextEdges: CanvasEdge[] = [...cur.edges];
+      let created = 0;
+      let updated = 0;
+      let edgesAdded = 0;
+      const createdIds: string[] = [];
+      for (const op of ops) {
+        for (const rawNode of op.nodes ?? []) {
+          const node = rawNode as unknown as CanvasNode;
+          const id = typeof node.id === "string" ? node.id : "";
+          if (!id || nodeById.has(id)) continue;
+          nodeById.set(id, node);
+          nextNodes.push(node);
+          createdIds.push(id);
+          created += 1;
+        }
+        for (const up of op.updates ?? []) {
+          const idx = nextNodes.findIndex((n) => n.id === up.id);
+          if (idx < 0) continue;
+          const merged = {
+            ...nextNodes[idx],
+            ...(up.patch as Partial<CanvasNode>),
+          } as CanvasNode;
+          nextNodes[idx] = merged;
+          nodeById.set(up.id, merged);
+          updated += 1;
+        }
+        for (const e of op.edges ?? []) {
+          if (!e.from || !e.to || e.from === e.to) continue;
+          if (!nodeById.has(e.from) || !nodeById.has(e.to)) continue;
+          if (nextEdges.some((x) => x.id === e.id || (x.from === e.from && x.to === e.to))) continue;
+          nextEdges.push({ id: e.id, from: e.from, to: e.to, kind: "" });
+          edgesAdded += 1;
+        }
+      }
+      if (!created && !updated && !edgesAdded) return true;
+      markDirty();
+      setNodes(nextNodes);
+      if (edgesAdded) setEdges(nextEdges);
+      if (created > 0) {
+        showToast(
+          `Muse 已在画布建了 ${created} 个节点${edgesAdded ? `、${edgesAdded} 条连线` : ""}`,
+        );
+        const frameTimer = window.setTimeout(() => frameAdaptive(nextNodes), 80);
+        void frameTimer;
+      } else if (updated > 0) {
+        showToast(`Muse 已回填 ${updated} 个节点的生成内容`);
+      }
+      return true;
+    },
+    [loaded, markDirty, showToast, frameAdaptive],
   );
 
   const deleteNodes = useCallback(
@@ -15708,6 +15773,7 @@ export function CanvasWorkspace({
         nodes={nodes}
         onClose={() => setAgentOpen(false)}
         onCreateMediaNode={createMediaNodeFromAttachment}
+        onApplyDirectCanvasOps={applyDirectCanvasOps}
         onRunActiveChange={setAgentActive}
         onLocateNode={(nodeId) => {
           const node = stateRef.current.nodes.find((n) => n.id === nodeId);

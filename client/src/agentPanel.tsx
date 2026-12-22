@@ -13,6 +13,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileToBase64 } from "./standalone/client";
 import { actionFields } from "./standalone/fields";
+import {
+  ackDirectCanvasOps,
+  computeDirectStages,
+  enqueueDraftNodeFromReply,
+  notifyDirectCanvasOps,
+  type DirectCanvasOp,
+  type DirectRunMeta,
+} from "./standalone/directCanvas";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
 import { BUILTIN_SKILLS, loadDisabledSkills } from "./skillCenter";
@@ -53,6 +61,8 @@ type CanvasNode = ApiResponse<typeof api, "getCanvas">["nodes"][number];
 type AgentData = ApiResponse<typeof api, "listAgentMessages">;
 type AgentMessage = AgentData["messages"][number];
 type AgentRun = AgentData["runs"][number];
+type AgentRunDirect = AgentRun & { direct?: DirectRunMeta | null };
+type AgentDataDirect = AgentData & { canvasOps?: DirectCanvasOp[] };
 type AgentSession = AgentData["sessions"][number];
 type CustomSkill = ApiResponse<typeof api, "listAgentSkills">["skills"][number];
 
@@ -200,6 +210,7 @@ export function AgentPanel({
   nodes,
   onClose,
   onCreateMediaNode,
+  onApplyDirectCanvasOps,
   onRunActiveChange,
   onLocateNode,
   onOpenStudio,
@@ -214,6 +225,10 @@ export function AgentPanel({
   nodes: CanvasNode[];
   onClose: () => void;
   onCreateMediaNode: (attachment: AgentAttachment) => string | null;
+  // Direct mode: merge ops (nodes/edges/media backfills Muse produced) into
+  // the live React canvas state. Returns false if the canvas isn't ready yet
+  // (the ops stay queued and are retried on the next poll).
+  onApplyDirectCanvasOps?: (ops: DirectCanvasOp[]) => boolean;
   onRunActiveChange: (active: boolean) => void;
   onLocateNode: (nodeId: string) => void;
   onOpenStudio: () => void;
@@ -283,10 +298,9 @@ export function AgentPanel({
     fetchInFlightRef.current = true;
     try {
       const wanted = target !== undefined ? target : sessionRef.current;
-      const res =
-        wanted === undefined
-          ? await api.listAgentMessages({ canvasId })
-          : await api.listAgentMessages({ canvasId, sessionId: wanted });
+      const res = (await (wanted === undefined
+        ? api.listAgentMessages({ canvasId })
+        : api.listAgentMessages({ canvasId, sessionId: wanted }))) as AgentDataDirect;
       setSessions(res.sessions);
       // Only adopt the server's active session on first load or when
       // it matches what we asked for, so polling never yanks the
@@ -296,12 +310,30 @@ export function AgentPanel({
         setMessages(res.messages);
         setRuns(res.runs);
       }
+      // Direct mode: Muse produced canvas nodes/edges/media — merge them into
+      // the live canvas, then acknowledge so they don't re-apply.
+      const ops = Array.isArray(res.canvasOps) ? res.canvasOps : [];
+      if (ops.length && onApplyDirectCanvasOps) {
+        const applied = onApplyDirectCanvasOps(ops);
+        if (applied) ackDirectCanvasOps(canvasId, ops.map((op) => op.id));
+      }
     } catch {
       fetchSkipRef.current = 2;
     } finally {
       fetchInFlightRef.current = false;
     }
-  }, [canvasId]);
+  }, [canvasId, onApplyDirectCanvasOps]);
+
+  // Direct-mode ops wake the panel immediately instead of waiting for the 3s
+  // poll: museDirect dispatches this event right after queueing an op.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onDirectOps = () => {
+      window.setTimeout(() => void fetchData(), 120);
+    };
+    window.addEventListener("muse-canvas-direct-ops", onDirectOps);
+    return () => window.removeEventListener("muse-canvas-direct-ops", onDirectOps);
+  }, [fetchData]);
 
   const fetchSkills = useCallback(async () => {
     try {
@@ -718,8 +750,87 @@ export function AgentPanel({
   // 全自动 stage checklist, derived from the run's 【全自动·阶段】
   // progress messages so the panel shows exactly where the chain is
   // （规划/建节点/生成 x/y/合成/封面/完成）, including 暂停/已停止.
+  // v0.9.3: direct-mode runs carry `run.direct` (honest facts: blueprint
+  // received, nodes really created, media really attached) — stages are computed
+  // from those facts only, NEVER from run.status === "done".
   const FULLAUTO_STAGES = ["规划", "建节点", "生成", "合成", "封面", "完成"] as const;
+  const directMetaOf = (run: AgentRun): DirectRunMeta | null =>
+    (run as AgentRunDirect).direct ?? null;
   const renderFullAutoStages = (run: AgentRun) => {
+    const dm = directMetaOf(run);
+    if (dm) {
+      const stopped = run.status === "cancelled";
+      const failed = run.status === "failed";
+      const running = run.status === "running" || run.status === "queued";
+      const stages = computeDirectStages({ ...dm, running, status: run.status });
+      const flags = [
+        stages.planning,
+        stages.nodes,
+        stages.generate,
+        stages.compose,
+        stages.cover,
+        stages.complete,
+      ];
+      const currentIdx = flags.findIndex((f) => !f);
+      const statusWord = stopped
+        ? "已停止"
+        : failed
+          ? "已暂停，可继续"
+          : running
+            ? dm.awaitingMedia
+              ? "等待 Muse 后续生成…"
+              : "执行中"
+            : stages.complete
+              ? "已完成"
+              : (dm.createdNodes ?? 0) > 0
+                ? "已建节点 · 尚未生成完成"
+                : "已收到回复 · 未建节点";
+      return (
+        <div
+          className="mt-2 w-full max-w-[88%] rounded-2xl border border-cyan-300/20 bg-cyan-400/8 px-3.5 py-2.5"
+          role="status"
+          aria-label={`全自动阶段：${statusWord}${dm.mediaAttached ? `，生成 ${dm.mediaAttached}` : ""}`}
+        >
+          <p className="flex items-center gap-1.5 text-xs font-medium text-cyan-100">
+            <IconBolt size={13} />
+            全自动 · {statusWord}
+            {dm.mediaAttached > 0 && (
+              <span className="font-normal text-[var(--dim)]">生成 {dm.mediaAttached}</span>
+            )}
+          </p>
+          <ol className="mt-2 flex flex-wrap items-center gap-x-1 gap-y-1.5">
+            {FULLAUTO_STAGES.map((stage, i) => {
+              const doneStage = flags[i] ?? false;
+              const current = !doneStage && i === currentIdx && !stopped;
+              return (
+                <li key={stage} className="flex items-center gap-1">
+                  <span
+                    className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] ${
+                      doneStage
+                        ? "bg-emerald-400/15 text-emerald-200"
+                        : current
+                          ? failed
+                            ? "bg-amber-400/20 font-medium text-amber-100"
+                            : "bg-cyan-300 font-semibold text-[#04121d]"
+                          : "bg-white/6 text-[var(--dim)]"
+                    }`}
+                  >
+                    {doneStage ? <IconCheck size={10} /> : null}
+                    {stage}
+                    {stage === "生成" && dm.mediaAttached > 0 ? ` ${dm.mediaAttached}` : ""}
+                  </span>
+                  {i < FULLAUTO_STAGES.length - 1 && (
+                    <span aria-hidden="true" className="text-[10px] text-[var(--dim)]">
+                      ›
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      );
+    }
     const progressTexts = messages
       .filter((m) => m.runId === run.id && m.role === "progress")
       .map((m) => m.content);
@@ -1356,57 +1467,90 @@ export function AgentPanel({
                       </p>
                     )}
                   </div>
-                  {run && (
-                    <AgentTaskCard
-                      planLabel={`${MODE_LABEL[run.mode]} · 按六步流程推进（权限：${PERMISSION_META[permission].label}）`}
-                      pendingLabel={
-                        permission === "confirm-generate"
-                          ? "生成前确认：建好节点后停下等你确认再生成"
-                          : nodes.filter((n) => n.review === "pending").length > 0
-                            ? `${nodes.filter((n) => n.review === "pending").length} 个节点待确认（节点卡上确认/弃用/重拍）`
-                            : "无待确认项"
-                      }
-                      progressLabel={
-                        run.status === "queued"
-                          ? queueIdx === 0
-                            ? "排队中，马上开始"
-                            : `排队中 · 前面还有 ${queueIdx} 条`
-                          : run.status === "running"
-                            ? run.progress || "执行中"
+                  {run && (() => {
+                    const dm = directMetaOf(run);
+                    const directRunning = run.status === "running" || run.status === "queued";
+                    const directStages = dm
+                      ? computeDirectStages({ ...dm, running: directRunning, status: run.status })
+                      : null;
+                    return (
+                      <AgentTaskCard
+                        planLabel={
+                          dm
+                            ? `${MODE_LABEL[run.mode]} · 直连 Muse（无需空间）`
+                            : `${MODE_LABEL[run.mode]} · 按六步流程推进（权限：${PERMISSION_META[permission].label}）`
+                        }
+                        pendingLabel={
+                          permission === "confirm-generate"
+                            ? "生成前确认：建好节点后停下等你确认再生成"
+                            : nodes.filter((n) => n.review === "pending").length > 0
+                              ? `${nodes.filter((n) => n.review === "pending").length} 个节点待确认（节点卡上确认/弃用/重拍）`
+                              : "无待确认项"
+                        }
+                        progressLabel={
+                          run.status === "queued"
+                            ? queueIdx === 0
+                              ? "排队中，马上开始"
+                              : `排队中 · 前面还有 ${queueIdx} 条`
+                            : run.status === "running"
+                              ? run.progress || "执行中"
+                              : run.status === "done"
+                                ? dm
+                                  ? (dm.createdNodes ?? 0) > 0
+                                    ? dm.mediaAttached > 0
+                                      ? `已完成：已建 ${dm.createdNodes} 个节点、回填 ${dm.mediaAttached} 个生成媒体`
+                                      : `已建 ${dm.createdNodes} 个节点（未收到生成媒体）`
+                                    : dm.ackOnly
+                                      ? "已收到 Muse 文字回复（未建节点）"
+                                      : "已收到 Muse 文字回复（未建节点）"
+                                  : "已完成"
+                                : run.status === "cancelled"
+                                  ? "已停止，已生成的结果保留"
+                                  : `已暂停：${run.error || "运行失败，可重试"}`
+                        }
+                        resultLabel={
+                          dm
+                            ? (dm.createdNodes ?? 0) > 0
+                              ? `已在画布建 ${dm.createdNodes} 个节点${dm.createdEdges ? `、${dm.createdEdges} 条连线` : ""}${dm.mediaAttached ? ` · 回填 ${dm.mediaAttached} 个生成媒体` : ""}`
+                              : "暂未建节点"
+                            : nodes.length
+                              ? `画布共 ${nodes.length} 个节点，最新「${nodes[nodes.length - 1]?.title ?? ""}」`
+                              : "结果将落到画布新节点"
+                        }
+                        flowIndex={
+                          dm && directStages
+                            ? directStages.complete
+                              ? 5
+                              : directStages.generate
+                                ? 4
+                                : directStages.nodes
+                                  ? 3
+                                  : directStages.planning
+                                    ? 2
+                                    : 1
                             : run.status === "done"
-                              ? "已完成"
-                              : run.status === "cancelled"
-                                ? "已停止，已生成的结果保留"
-                                : `已暂停：${run.error || "运行失败，可重试"}`
-                      }
-                      resultLabel={
-                        nodes.length
-                          ? `画布共 ${nodes.length} 个节点，最新「${nodes[nodes.length - 1]?.title ?? ""}」`
-                          : "结果将落到画布新节点"
-                      }
-                      flowIndex={
-                        run.status === "done"
-                          ? 5
-                          : run.status === "queued"
-                            ? 0
-                            : /合成|封面|成片/.test(run.progress)
-                              ? 4
-                              : /生成|样片/.test(run.progress)
-                                ? 3
-                                : /建节点|节点/.test(run.progress)
-                                  ? 2
-                                  : 1
-                      }
-                      onLocateResult={
-                        nodes.length
-                          ? () => {
-                              const last = nodes[nodes.length - 1];
-                              if (last) onLocateNode(last.id);
-                            }
-                          : undefined
-                      }
-                    />
-                  )}
+                              ? 5
+                              : run.status === "queued"
+                                ? 0
+                                : /合成|封面|成片/.test(run.progress)
+                                  ? 4
+                                  : /生成|样片/.test(run.progress)
+                                    ? 3
+                                    : /建节点|节点/.test(run.progress)
+                                      ? 2
+                                      : 1
+                        }
+                        onLocateResult={
+                          nodes.length
+                            ? () => {
+                                const last = nodes[nodes.length - 1];
+                                if (last) onLocateNode(last.id);
+                              }
+                            : undefined
+                        }
+                      />
+                    );
+                  })()}
                   {run && run.mode === "fullauto" && renderFullAutoStages(run)}
                   {run && (run.status === "queued" || run.status === "running") && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 pr-1 text-[13px] text-cyan-200" role="status">
@@ -1489,11 +1633,62 @@ export function AgentPanel({
                       )}
                     </div>
                   )}
-                  {run && run.status === "done" && (
-                    <p className="mt-1.5 flex items-center gap-1 pr-1 text-[11px] text-emerald-300">
-                      <IconCheck size={11} /> 已完成，节点在画布上
-                    </p>
-                  )}
+                  {run && run.status === "done" && (() => {
+                    const dm = directMetaOf(run);
+                    if (dm) {
+                      const created = dm.createdNodes ?? 0;
+                      if (created > 0) {
+                        return (
+                          <p className="mt-1.5 flex items-center gap-1 pr-1 text-[11px] text-emerald-300">
+                            <IconCheck size={11} /> 已完成：画布上已建 {created} 个节点
+                            {dm.mediaAttached > 0
+                              ? `，回填 ${dm.mediaAttached} 个生成媒体`
+                              : (dm.waitingNodeIds?.length ?? 0) > 0
+                                ? "，暂未收到生成媒体"
+                                : ""}
+                          </p>
+                        );
+                      }
+                      return (
+                        <p className="mt-1.5 flex items-center gap-1 pr-1 text-[11px] text-[var(--dim)]">
+                          已收到 Muse 文字回复（未建节点）{dm.ackOnly ? " · 等待后续生成超时" : ""}
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="mt-1.5 flex items-center gap-1 pr-1 text-[11px] text-emerald-300">
+                        <IconCheck size={11} /> 已完成，节点在画布上
+                      </p>
+                    );
+                  })()}
+                  {run && (() => {
+                    const dm = directMetaOf(run);
+                    if (!dm || !dm.draftFallback || (dm.createdNodes ?? 0) > 0) return null;
+                    const reply = [...messages]
+                      .reverse()
+                      .find((m) => m.runId === run.id && m.role === "agent" && m.content.trim());
+                    if (!reply) return null;
+                    return (
+                      <button
+                        type="button"
+                        aria-label="按此文字建草稿节点"
+                        title="把 Muse 的文字回复建成一个标注为草稿的本地文本节点"
+                        onClick={() => {
+                          const res = enqueueDraftNodeFromReply(canvasId, run.id, reply.content);
+                          notifyDirectCanvasOps();
+                          showToast(
+                            res.created
+                              ? "已把这段文字建成本地草稿节点（标题标注为草稿）"
+                              : "草稿节点已在画布上",
+                          );
+                          void fetchData();
+                        }}
+                        className="mt-2 flex min-h-10 items-center gap-1.5 rounded-full border border-white/20 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-white/10 active:scale-[0.98]"
+                      >
+                        <IconPenSquare size={13} /> 按此文字建草稿节点
+                      </button>
+                    );
+                  })()}
                 </div>
               );
             })}

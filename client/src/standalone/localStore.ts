@@ -315,6 +315,18 @@ function saveCanvas(args: JsonRecord): unknown {
   const mergedNodes = incoming.nodes.map((node) => {
     const stored = storedNodes.get(str(node.id));
     if (!stored) return node;
+    // v0.9.3: a direct-mode async media backfill (data URL written by the
+    // Noise listener before the React canvas merged it) must not be wiped
+    // by a stale autosave that still carries the waiting draft node.
+    if (!str(node.mediaUrl) && str(stored.mediaUrl).startsWith("data:") && str(node.status) !== "done") {
+      return {
+        ...node,
+        mediaUrl: stored.mediaUrl,
+        posterUrl: str(node.posterUrl) || str(stored.posterUrl),
+        thumbUrl: str(node.thumbUrl) || str(stored.thumbUrl),
+        status: stored.status,
+      };
+    }
     // A poster/thumbnail already written locally must not be wiped by a
     // stale autosave from a client that has not merged it yet.
     if (str(stored.mediaUrl) === str(node.mediaUrl)) {
