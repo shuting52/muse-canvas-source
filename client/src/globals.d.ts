@@ -34,12 +34,23 @@ interface MuseNativeBridge {
   museFetch?: (url: string, optionsJson: string) => string | Promise<string>;
   /** Electron only: subscribe to auth-changed pushes from the main process. */
   onAuthChanged?: (cb: () => void) => void;
+  /**
+   * v0.9.0 Android native OkHttp WebSocket bridge (MainActivity wsOpen etc.).
+   * Events arrive on `window.__museWsEvent(connId, eventType, payloadJson)`.
+   */
+  hasNativeWs?: () => boolean;
+  wsOpen?: (connId: string, url: string, headersJson: string) => void;
+  wsSendBinary?: (connId: string, base64Data: string) => void;
+  wsSendText?: (connId: string, text: string) => void;
+  wsClose?: (connId: string, code: number, reason: string) => void;
 }
 
 interface Window {
   MuseAndroid?: MuseNativeBridge;
   MuseDesktop?: MuseNativeBridge;
   __museAuthChanged?: () => void;
+  /** Native WebSocket bridge -> JS event hook: (connId, type, payloadJson). */
+  __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;
 }
 
 declare module "*.css";

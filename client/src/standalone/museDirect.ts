@@ -1,4 +1,8 @@
-// Built-in Muse.ai direct mode (v0.8.9) — no Muse space required.
+// Built-in Muse.ai direct mode (v0.8.9+, v0.9.0 native WS bridge) — no Muse
+// space required. Since v0.9.0 the Noise WebSocket runs through the Android
+// native OkHttp bridge (NativeWsBridge.kt) whenever available, so the real
+// HTTP upgrade status/reason/body is reported instead of WebView's opaque
+// "WebSocket 升级失败（无法取得 HTTP 状态）".
 //
 // When the user is logged in to muse.ai but cannot access a canvas space
 // (`spaceAccess: false`, e.g. HTTP 403 on /s/<slug>/actions), the app still
@@ -584,6 +588,8 @@ type BootstrapResult = {
   vmId: string;
   gatewayUrl: string;
   wsUrl: string;
+  /** Same URL without notary_token / request_id: one clean retry target. */
+  wsUrlNoNotary: string;
   notary: boolean;
   accessToken: string;
 };
@@ -874,16 +880,27 @@ async function bootstrapDirectSession(
   report(notaryStep);
 
   // ---- WS URL --------------------------------------------------------------
-  const params = new URLSearchParams();
-  params.set("vm_id", vmId);
-  params.set("auth_token", hatchToken);
-  params.set("app_id", MUSE_DIRECT_APP_ID);
+  // Tokens live in the query string and are never printed in diagnostics.
+  const baseParams = new URLSearchParams();
+  baseParams.set("vm_id", vmId);
+  baseParams.set("auth_token", hatchToken);
+  baseParams.set("app_id", MUSE_DIRECT_APP_ID);
+  const wsUrlNoNotary =
+    `wss://${MUSE_DIRECT_WS_HOST}${MUSE_DIRECT_WS_PATH}?${baseParams.toString()}`;
+  const params = new URLSearchParams(baseParams);
   if (notaryToken) {
     params.set("notary_token", notaryToken);
     params.set("request_id", randomUuid());
   }
   const wsUrl = `wss://${MUSE_DIRECT_WS_HOST}${MUSE_DIRECT_WS_PATH}?${params.toString()}`;
-  return { vmId, gatewayUrl, wsUrl, notary: Boolean(notaryToken), accessToken };
+  return {
+    vmId,
+    gatewayUrl,
+    wsUrl,
+    wsUrlNoNotary,
+    notary: Boolean(notaryToken),
+    accessToken,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -923,7 +940,7 @@ function sniffContentType(headers: Record<string, string>): string {
 
 class DirectGateway {
   readonly vmId: string;
-  private readonly ws: WebSocket;
+  private readonly ws: MuseWsLike;
   private readonly sendCipher: CipherState;
   private readonly recvCipher: CipherState;
   private nextStreamId = 1;
@@ -944,7 +961,7 @@ class DirectGateway {
 
   constructor(
     vmId: string,
-    ws: WebSocket,
+    ws: MuseWsLike,
     sendCipher: CipherState,
     recvCipher: CipherState,
     onClosed?: () => void,
@@ -974,8 +991,10 @@ class DirectGateway {
         `WebSocket 已关闭（code ${ev.code}${ev.reason ? ` · ${ev.reason}` : ""}）`,
       );
     });
-    this.ws.addEventListener("error", () => {
-      this.triggerClosed("WebSocket 连接出错");
+    this.ws.addEventListener("error", (ev: { message?: string; status?: number }) => {
+      const status = typeof ev?.status === "number" && ev.status > 0 ? `HTTP ${ev.status} · ` : "";
+      const msg = typeof ev?.message === "string" && ev.message ? ev.message : "WebSocket 连接出错";
+      this.triggerClosed(`${status}${msg}`);
     });
   }
 
@@ -1357,7 +1376,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.8.9",
+          version: "0.9.0",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1431,27 +1450,277 @@ export function isDirectGatewayOpen(): boolean {
   return Boolean(activeConnection && !activeConnection.gateway.isClosed);
 }
 
+// ---------------------------------------------------------------------------
+// v0.9.0 Native OkHttp WebSocket bridge (Android WebView)
+//
+// WebView's JS `new WebSocket(...)` sends `Origin: file://`, a `; wv` UA and
+// hides the HTTP upgrade status behind an opaque `onerror`. Inside the
+// Android app we therefore route the Noise WS through `window.MuseAndroid`
+// (`wsOpen` / `wsSendBinary` / `wsClose`; OkHttp 4.12 in NativeWsBridge.kt)
+// and receive events through `window.__museWsEvent(...)`. Desktop, Electron
+// and plain browsers keep the standard `new WebSocket(...)` fallback.
+// ---------------------------------------------------------------------------
+
+type WsListener = (ev: any) => void;
+export type WsEventType = "open" | "message" | "close" | "error";
+
+/** Minimal WebSocket surface shared by the browser WebSocket and NativeWsSocket. */
+export interface MuseWsLike {
+  binaryType: string;
+  send(data: Uint8Array | ArrayBuffer | string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: WsEventType, listener: WsListener): void;
+  removeEventListener(type: WsEventType, listener: WsListener): void;
+}
+
+type WsFailInfo = {
+  status: number;
+  message: string;
+  bodySnippet: string;
+  errorClass: string;
+};
+
+/** True when the Android activity exposes the native OkHttp WS bridge. */
+export function hasNativeWsBridge(): boolean {
+  try {
+    if (typeof window === "undefined") return false;
+    return typeof window.MuseAndroid?.wsOpen === "function";
+  } catch {
+    return false;
+  }
+}
+
+const nativeWsSockets = new Map<string, NativeWsSocket>();
+let nativeWsSeq = 0;
+
+function bytesFromBase64(b64: string): ArrayBuffer {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out.buffer as ArrayBuffer;
+}
+
+/** WebSocket-compatible wrapper over the Android OkHttp native bridge. */
+class NativeWsSocket implements MuseWsLike {
+  binaryType = "arraybuffer";
+  private readonly connId: string;
+  private readonly listeners: Record<WsEventType, Set<WsListener>> = {
+    open: new Set(),
+    message: new Set(),
+    close: new Set(),
+    error: new Set(),
+  };
+  private closedByClient = false;
+
+  constructor(url: string, headers: Record<string, string>) {
+    nativeWsSeq += 1;
+    this.connId = `mws_${Date.now().toString(36)}_${nativeWsSeq}`;
+    nativeWsSockets.set(this.connId, this);
+    let host = "";
+    try {
+      host = new URL(url).hostname.toLowerCase();
+    } catch {
+      /* invalid URL: Kotlin side reports it as an error event */
+    }
+    const useCookie = host === MUSE_DIRECT_WS_HOST || host.endsWith(`.${MUSE_DIRECT_WS_HOST}`);
+    try {
+      window.MuseAndroid?.wsOpen?.(
+        this.connId,
+        url,
+        JSON.stringify({ headers, useCookie }),
+      );
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      // Defer so listeners attached right after construction receive it.
+      setTimeout(() => {
+        this.dispatchError({ status: 0, message, bodySnippet: "", errorClass: "BridgeCallFailed" });
+      }, 0);
+    }
+  }
+
+  addEventListener(type: WsEventType, listener: WsListener): void {
+    this.listeners[type].add(listener);
+  }
+
+  removeEventListener(type: WsEventType, listener: WsListener): void {
+    this.listeners[type].delete(listener);
+  }
+
+  private fire(type: WsEventType, ev: unknown): void {
+    for (const listener of Array.from(this.listeners[type])) {
+      try {
+        listener(ev);
+      } catch {
+        /* listener errors are ignored, like DOM event listeners */
+      }
+    }
+  }
+
+  private dispatchError(info: WsFailInfo): void {
+    this.fire("error", { type: "error", ...info });
+  }
+
+  send(data: Uint8Array | ArrayBuffer | string): void {
+    if (this.closedByClient) return;
+    try {
+      if (typeof data === "string") {
+        window.MuseAndroid?.wsSendText?.(this.connId, data);
+        return;
+      }
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      window.MuseAndroid?.wsSendBinary?.(this.connId, bytesToBase64(bytes));
+    } catch (e) {
+      this.dispatchError({
+        status: 0,
+        message: `发送失败：${e instanceof Error ? e.message : String(e)}`,
+        bodySnippet: "",
+        errorClass: "SendFailed",
+      });
+    }
+  }
+
+  close(code?: number, reason?: string): void {
+    if (this.closedByClient) return;
+    this.closedByClient = true;
+    try {
+      window.MuseAndroid?.wsClose?.(this.connId, code ?? 1000, reason ?? "");
+    } catch {
+      /* ignore */
+    }
+    // If the native close event never arrives (e.g. socket still connecting),
+    // drop the registry entry after a short grace period.
+    setTimeout(() => {
+      if (nativeWsSockets.get(this.connId) === this) nativeWsSockets.delete(this.connId);
+    }, 5000);
+  }
+
+  /** Called from window.__museWsEvent(connId, eventType, payloadJson). */
+  handleNativeEvent(eventType: string, payloadJson: string): void {
+    let payload: Record<string, unknown> = {};
+    try {
+      const parsed: unknown = payloadJson ? JSON.parse(payloadJson) : {};
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        payload = parsed as Record<string, unknown>;
+      }
+    } catch {
+      /* keep empty payload */
+    }
+    if (eventType === "open") {
+      this.fire("open", { type: "open" });
+      return;
+    }
+    if (eventType === "binary") {
+      const b64 = typeof payload.b64 === "string" ? payload.b64 : "";
+      let data: ArrayBuffer = new ArrayBuffer(0);
+      try {
+        data = bytesFromBase64(b64);
+      } catch {
+        /* leave empty */
+      }
+      this.fire("message", { type: "message", data });
+      return;
+    }
+    if (eventType === "text") {
+      const text = typeof payload.text === "string" ? payload.text : "";
+      this.fire("message", { type: "message", data: text });
+      return;
+    }
+    if (eventType === "close") {
+      nativeWsSockets.delete(this.connId);
+      const code = typeof payload.code === "number" ? payload.code : 1006;
+      const reason = typeof payload.reason === "string" ? payload.reason : "";
+      this.fire("close", { type: "close", code, reason });
+      return;
+    }
+    if (eventType === "error") {
+      nativeWsSockets.delete(this.connId);
+      const status = typeof payload.status === "number" ? payload.status : 0;
+      const message = typeof payload.message === "string" ? payload.message : "";
+      const bodySnippet = typeof payload.bodySnippet === "string" ? payload.bodySnippet : "";
+      const errorClass = typeof payload.errorClass === "string" ? payload.errorClass : "";
+      this.dispatchError({ status, message, bodySnippet, errorClass });
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.__museWsEvent = (connId: string, eventType: string, payloadJson: string) => {
+    const sock = nativeWsSockets.get(connId);
+    if (sock) sock.handleNativeEvent(eventType, payloadJson);
+  };
+}
+
+function createNoiseSocket(url: string, headers: Record<string, string>): MuseWsLike {
+  if (hasNativeWsBridge()) return new NativeWsSocket(url, headers);
+  return new WebSocket(url) as unknown as MuseWsLike;
+}
+
+function normalizeWsError(ev: unknown): WsFailInfo {
+  const o = (ev && typeof ev === "object" ? ev : {}) as Record<string, unknown>;
+  const status = typeof o.status === "number" && Number.isFinite(o.status) ? o.status : 0;
+  const message = typeof o.message === "string" ? o.message : "";
+  const bodySnippet = typeof o.bodySnippet === "string" ? o.bodySnippet : "";
+  const errorClass = typeof o.errorClass === "string" ? o.errorClass : "";
+  if (status > 0) return { status, message, bodySnippet, errorClass };
+  if (!message) {
+    return {
+      status: 0,
+      message: hasNativeWsBridge()
+        ? "WebSocket 连接出错"
+        : "WebSocket 升级失败（WebView 未提供 HTTP 状态；常见为 VM 休眠网关 502、令牌过期或网络被拦）",
+      bodySnippet,
+      errorClass: errorClass || "WebSocketError",
+    };
+  }
+  return { status, message, bodySnippet, errorClass };
+}
+
+/** Clean, secret-free diagnostic core: `HTTP <code> <message> (<bodySnippet>)`. */
+function formatWsFailureCore(info: WsFailInfo, notaryAttached: boolean): string {
+  const note = notaryAttached ? "已附 notary_token" : "未附 notary_token";
+  const snippet = info.bodySnippet ? ` (${info.bodySnippet})` : "";
+  if (info.status > 0) {
+    const phrase = info.message ? ` ${info.message}` : "";
+    return `HTTP ${info.status}${phrase}${snippet} · 本次握手${note}`;
+  }
+  const message = info.message || info.errorClass || "网络异常";
+  const cls =
+    info.errorClass && !message.includes(info.errorClass) ? ` [${info.errorClass}]` : "";
+  return `${message}${cls}${snippet} · 本次握手${note}`;
+}
+
 function openNoiseWebSocket(
   wsUrl: string,
-  wake: () => Promise<void>,
-  attempts = 2,
-): Promise<{ ws: WebSocket; send: CipherState; recv: CipherState; remoteStatic: Uint8Array }> {
+  opts: {
+    /** Clean URL without notary_token, used on the single wake+retry. */
+    fallbackUrl?: string;
+    notaryAttached?: boolean;
+    wake: () => Promise<void>;
+    attempts?: number;
+  },
+): Promise<{ ws: MuseWsLike; send: CipherState; recv: CipherState; remoteStatic: Uint8Array }> {
+  const attempts = Math.max(1, opts.attempts ?? 2);
   return new Promise((resolve, reject) => {
     let attempt = 0;
+    let firstFailureCore = "";
 
     const tryOnce = (): void => {
       attempt += 1;
+      const usingNotary = attempt === 1 && Boolean(opts.notaryAttached);
+      const currentUrl = attempt === 1 ? wsUrl : (opts.fallbackUrl ?? wsUrl);
       let settled = false;
-      let ws: WebSocket;
+      let ws: MuseWsLike;
       try {
-        ws = new WebSocket(wsUrl);
+        // Keep Origin: https://muse.ai explicit for the native bridge (the
+        // browser WebSocket cannot set headers; the bridge sets it as well).
+        ws = createNoiseSocket(currentUrl, { Origin: "https://muse.ai" });
       } catch (e) {
         reject(new Error(`无法创建 WebSocket：${e instanceof Error ? e.message : String(e)}`));
         return;
       }
       ws.binaryType = "arraybuffer";
 
-      const fail = (reason: string): void => {
+      const fail = (info: WsFailInfo): void => {
         if (settled) return;
         settled = true;
         try {
@@ -1459,29 +1728,50 @@ function openNoiseWebSocket(
         } catch {
           /* ignore */
         }
+        const core = formatWsFailureCore(info, usingNotary);
         if (attempt < attempts) {
           // A sleeping personal VM answers the upgrade with HTTP 502 until
-          // /api/hatch/vm/wake is sent; wake and retry once.
-          void wake()
+          // /api/hatch/vm/wake is sent; 401/403/400 can mean the notary_token
+          // was rejected. Wake the VM and retry once cleanly (without
+          // notary_token when it had been attached).
+          firstFailureCore = core;
+          void opts
+            .wake()
             .catch(() => undefined)
             .then(() => {
               setTimeout(tryOnce, 2000);
             });
           return;
         }
-        reject(new Error(reason));
+        const detail = firstFailureCore
+          ? `WebSocket 升级失败：${core}（首次握手：${firstFailureCore}）`
+          : `WebSocket 升级失败：${core}`;
+        reject(new Error(detail));
       };
 
-      const openTimer = setTimeout(() => fail("WebSocket 连接超时（15s）"), 15000);
+      const openTimer = setTimeout(
+        () =>
+          fail({
+            status: 0,
+            message: "WebSocket 连接超时（15s）",
+            bodySnippet: "",
+            errorClass: "Timeout",
+          }),
+        15000,
+      );
 
-      ws.addEventListener("error", () => {
-        // Browsers do not expose the HTTP upgrade status here (502/403…).
+      ws.addEventListener("error", (ev: unknown) => {
         clearTimeout(openTimer);
-        fail("WebSocket 升级失败（无法取得 HTTP 状态；常见为 VM 休眠网关 502、令牌过期或网络被拦）");
+        fail(normalizeWsError(ev));
       });
-      ws.addEventListener("close", (ev: CloseEvent) => {
+      ws.addEventListener("close", (ev: { code?: number; reason?: string }) => {
         clearTimeout(openTimer);
-        fail(`WebSocket 在握手完成前被关闭（code ${ev.code}${ev.reason ? ` · ${ev.reason}` : ""}）`);
+        fail({
+          status: 0,
+          message: `WebSocket 在握手完成前被关闭（code ${ev.code ?? 1006}${ev.reason ? ` · ${ev.reason}` : ""}）`,
+          bodySnippet: "",
+          errorClass: "Closed",
+        });
       });
 
       ws.addEventListener("open", () => {
@@ -1510,7 +1800,7 @@ function openNoiseWebSocket(
   });
 }
 
-function runNoiseHandshake(ws: WebSocket): Promise<{
+function runNoiseHandshake(ws: MuseWsLike): Promise<{
   send: CipherState;
   recv: CipherState;
   remoteStatic: Uint8Array;
@@ -1580,21 +1870,26 @@ async function connectWithDiagnostics(
 
   // ---- 4. Noise WS ---------------------------------------------------------
   const t3 = Date.now();
-  let sock: { ws: WebSocket; send: CipherState; recv: CipherState; remoteStatic: Uint8Array };
+  let sock: { ws: MuseWsLike; send: CipherState; recv: CipherState; remoteStatic: Uint8Array };
   try {
-    sock = await openNoiseWebSocket(boot.wsUrl, async () => {
-      await museApiRequest("POST", "/api/hatch/vm/wake", {
-        vm_id: boot.vmId,
-        retry_count: 1,
-      });
+    sock = await openNoiseWebSocket(boot.wsUrl, {
+      fallbackUrl: boot.wsUrlNoNotary,
+      notaryAttached: boot.notary,
+      wake: async () => {
+        await museApiRequest("POST", "/api/hatch/vm/wake", {
+          vm_id: boot.vmId,
+          retry_count: 1,
+        });
+      },
     });
   } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e);
     const step: MuseDirectStep = {
       id: "noiseWs",
       index: 4,
       label: stepLabel(4, "noiseWs"),
       status: "err",
-      detail: e instanceof Error ? e.message : String(e),
+      detail,
       ms: Date.now() - t3,
     };
     push(step);
@@ -1605,7 +1900,7 @@ async function connectWithDiagnostics(
     index: 4,
     label: stepLabel(4, "noiseWs"),
     status: "ok",
-    detail: `WebSocket 已连接 · ${MUSE_DIRECT_NOISE_SUITE} 握手完成（远端静态公钥 ${bytesToBase64(sock.remoteStatic).slice(0, 12)}…）`,
+    detail: `WebSocket 已连接 · ${MUSE_DIRECT_NOISE_SUITE} 握手完成（远端静态公钥 ${bytesToBase64(sock.remoteStatic).slice(0, 12)}…）${boot.notary ? " · 已附 notary_token" : " · 未附 notary_token"}`,
     ms: Date.now() - t3,
   };
   push(wsStep);

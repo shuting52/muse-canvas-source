@@ -28,8 +28,8 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 22
-        versionName = "0.8.9"
+        versionCode = 23
+        versionName = "0.9.0"
         buildConfigField(
             "String",
             "UPDATE_URL",
@@ -97,4 +97,7 @@ dependencies {
     // stops Android WebView from sending `X-Requested-With: top.muse.canvas`
     // (which Muse.ai was rejecting).
     implementation("androidx.webkit:webkit:1.12.1")
+    // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS
+    // (attaches Origin/UA/cookies and exposes the real HTTP upgrade status).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

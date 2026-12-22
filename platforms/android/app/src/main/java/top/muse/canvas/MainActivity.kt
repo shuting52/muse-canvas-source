@@ -62,6 +62,8 @@ class MainActivity : Activity() {
 
     private lateinit var webView: WebView
     private var fileCallback: ValueCallback<Array<Uri>>? = null
+    // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS.
+    private var nativeWs: NativeWsBridge? = null
 
     // WebView methods may ONLY be called on the UI thread. @JavascriptInterface
     // methods run on the background "JavaBridge" thread, and touching
@@ -119,6 +121,8 @@ class MainActivity : Activity() {
         }
         // Main thread: snapshot the real WebView User-Agent for the JS bridge.
         cachedUserAgent = webView.settings.userAgentString
+        val wsBridge = NativeWsBridge(webView) { cachedUserAgent }
+        nativeWs = wsBridge
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
 
@@ -319,6 +323,33 @@ class MainActivity : Activity() {
                 }
             }
 
+            // ---- v0.9.0 native OkHttp WebSocket bridge (Noise WS) ----
+            // Lets the page open wss://hatch.metaaivm.com/v1/noise with a
+            // real browser Origin / clean Chrome UA / cookies and report the
+            // actual HTTP upgrade status + sanitized body on failure.
+            @android.webkit.JavascriptInterface
+            fun hasNativeWs(): Boolean = true
+
+            @android.webkit.JavascriptInterface
+            fun wsOpen(connId: String, url: String, headersJson: String) {
+                wsBridge.open(connId, url, headersJson)
+            }
+
+            @android.webkit.JavascriptInterface
+            fun wsSendBinary(connId: String, base64Data: String) {
+                wsBridge.sendBinary(connId, base64Data)
+            }
+
+            @android.webkit.JavascriptInterface
+            fun wsSendText(connId: String, text: String) {
+                wsBridge.sendText(connId, text)
+            }
+
+            @android.webkit.JavascriptInterface
+            fun wsClose(connId: String, code: Int, reason: String) {
+                wsBridge.close(connId, code, reason)
+            }
+
             /**
              * Cookie-authenticated HTTP request to muse.ai made on Kotlin's
              * WebView bridge thread (HttpURLConnection + CookieManager).
@@ -411,6 +442,16 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        try {
+            nativeWs?.shutdown()
+        } catch (_: Exception) {
+            /* ignore */
+        }
+        nativeWs = null
+        super.onDestroy()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

@@ -907,7 +907,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.8.9");
+  const [versionName, setVersionName] = useState("0.9.0");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   // The tab-bar dock collapses/reveals from the scroll container: hide while
@@ -1024,7 +1024,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.8.9");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.9.0");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
