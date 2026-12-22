@@ -9,6 +9,148 @@
 //   - 已填回 notifications are deduplicated by (jobId, nodeId) across polls;
 //   - a stale canvas snapshot must never downgrade a locally finished node
 //     back to 生成中 (helper `serverGenerationSnapshotIsStale`).
+//
+// v0.10.3: stale / orphan `generating` node reaper (pure, testable):
+//   - hard wall-clock timeouts mirror museDirect (script/image/audio 4 min,
+//     video/compose 9 min);
+//   - a `generating` node with no live job in the current session is an
+//     orphan once it has been waiting more than ORPHAN_GRACE_MS after the
+//     initial mount grace period (an actively tracked live job is never
+//     reaped before its hard timeout).
+
+export const GENERATION_TIMEOUT_MS: Record<string, number> = {
+  script: 4 * 60 * 1000,
+  text: 4 * 60 * 1000,
+  image: 4 * 60 * 1000,
+  audio: 4 * 60 * 1000,
+  video: 9 * 60 * 1000,
+  compose: 9 * 60 * 1000,
+};
+
+/** Longer fallback (config hub nodes mirror a downstream job). */
+export const DEFAULT_GENERATION_TIMEOUT_MS = 9 * 60 * 1000;
+/** Minimum wait before a no-live-job `generating` node is treated as orphan. */
+export const ORPHAN_GRACE_MS = 15 * 1000;
+
+export function generationTimeoutMsFor(nodeType: string): number {
+  return GENERATION_TIMEOUT_MS[nodeType] ?? DEFAULT_GENERATION_TIMEOUT_MS;
+}
+
+export type ReapReason = "timeout" | "orphan";
+
+export type ReapedGeneratingNode = {
+  nodeId: string;
+  title: string;
+  nodeType: string;
+  reason: ReapReason;
+  elapsedMs: number;
+  message: string;
+};
+
+export type ReapGeneratingResult<N extends MergeNodeLike> = {
+  nodes: N[];
+  changed: boolean;
+  reaped: ReapedGeneratingNode[];
+};
+
+export function staleGeneratingMessage(reason: ReapReason, nodeType: string): string {
+  if (reason === "orphan") {
+    return "等待超时（App 切后台或任务已中断），点击重试即可";
+  }
+  const minutes = Math.max(1, Math.round(generationTimeoutMsFor(nodeType) / 60000));
+  return `等待超时（超过 ${minutes} 分钟没有返回结果），点击重试即可`;
+}
+
+function parseGeneratingStartedAt(value: unknown): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+  return NaN;
+}
+
+/**
+ * v0.10.3: reap stale / orphan `generating` nodes so a killed backgrounded
+ * WebView can never leave the canvas blocked forever.
+ *
+ * A node in `status: "generating"` is reaped when either:
+ *   - it has a LIVE job in this session whose elapsed time exceeded the hard
+ *     wall-clock timeout for its type (reason `timeout`), or
+ *   - no live job exists for it (reason `orphan`) AND it has been waiting
+ *     more than ORPHAN_GRACE_MS, AND the app has been mounted at least
+ *     ORPHAN_GRACE_MS (so the first status poll after reload can report jobs
+ *     that are genuinely alive, and a freshly started node whose jobId is
+ *     still registering is never killed early).
+ *
+ * Reaped nodes become `status: "failed"`, clear generationJobId /
+ * generationStartedAt and carry an honest message. The caller decides
+ * whether to auto-retry an orphan once via directAutopilot.
+ */
+export function reapStaleGeneratingNodes<N extends MergeNodeLike>(params: {
+  nodes: N[];
+  liveJobIds: Iterable<string>;
+  now: number;
+  mountedAt: number;
+  orphanGraceMs?: number;
+}): ReapGeneratingResult<N> {
+  const live = new Set<string>();
+  for (const id of params.liveJobIds) {
+    if (typeof id === "string" && id) live.add(id);
+  }
+  const orphanGraceMs = params.orphanGraceMs ?? ORPHAN_GRACE_MS;
+  const mountGracePassed = params.now - params.mountedAt >= orphanGraceMs;
+  const reaped: ReapedGeneratingNode[] = [];
+  let changed = false;
+  const nodes = params.nodes.map((node) => {
+    if (node.status !== "generating") return node;
+    const nodeType = String(node.type ?? "");
+    const started = parseGeneratingStartedAt(node.generationStartedAt);
+    const elapsedMs = Number.isFinite(started) ? Math.max(0, params.now - started) : Infinity;
+    const jobId =
+      typeof node.generationJobId === "string" && node.generationJobId
+        ? node.generationJobId
+        : "";
+    const hasLiveJob = Boolean(jobId) && live.has(jobId);
+    const timeoutMs = generationTimeoutMsFor(nodeType);
+    const startedKnown = Number.isFinite(started);
+    const overTimeout = startedKnown && elapsedMs > timeoutMs;
+
+    let reason: ReapReason | null = null;
+    if (hasLiveJob) {
+      // Actively tracked job: never kill early; only its hard wall-clock
+      // timeout turns it into an honest failure.
+      if (overTimeout) reason = "timeout";
+    } else if (overTimeout || !startedKnown) {
+      // Past the hard limit (or missing start timestamp) with no live job:
+      // clearly an orphan, but wait for the mount grace period so a live
+      // server job after reload gets its first status poll before we touch it.
+      if (mountGracePassed) reason = "orphan";
+    } else if (Number.isFinite(elapsedMs) && elapsedMs > orphanGraceMs && mountGracePassed) {
+      reason = "orphan";
+    }
+    if (!reason) return node;
+
+    const message = staleGeneratingMessage(reason, nodeType);
+    changed = true;
+    reaped.push({
+      nodeId: String(node.id),
+      title: String(node.title ?? ""),
+      nodeType,
+      reason,
+      elapsedMs,
+      message,
+    });
+    return {
+      ...node,
+      status: "failed",
+      generationError: message,
+      generationJobId: null,
+      generationStartedAt: null,
+    } as N;
+  });
+  return { nodes, changed, reaped };
+}
 
 export type MergeJobLike = {
   id: string;

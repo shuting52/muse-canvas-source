@@ -883,7 +883,6 @@ export function HomePage({
   const [canvases, setCanvases] = useState<CanvasSummary[] | null>(readHomeCache);
   const [loadError, setLoadError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
-  const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [backendOpen, setBackendOpen] = useState(false);
@@ -937,7 +936,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.10.2");
+  const [versionName, setVersionName] = useState("0.10.3");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1000,7 +999,6 @@ export function HomePage({
   // leave the home page on skeleton cards forever （点不开）.
   const load = useCallback(async () => {
     setLoadError("");
-    setRefreshing(true);
     let lastError: unknown = null;
     try {
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -1042,7 +1040,6 @@ export function HomePage({
         return current;
       });
     } finally {
-      setRefreshing(false);
       setLoadAttempt(0);
     }
   }, []);
@@ -1080,7 +1077,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.10.2");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.10.3");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3064,10 +3061,6 @@ export function HomePage({
         <BrandMark size={54} className="shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[20px] font-bold tracking-tight text-white">设置</h2>
-          <p className="mt-0.5 text-xs text-white/45">
-            Muse无限画布 · v{versionName} · 数据源：{dataSourceLabel}
-            {refreshing ? " · 刷新中…" : ""}
-          </p>
         </div>
       </section>
 
@@ -3281,10 +3274,6 @@ export function HomePage({
           <span className="text-white/30">›</span>
         </button>
       </section>
-
-      <p className="mt-5 pb-2 text-center text-[11px] leading-relaxed text-white/25">
-        Muse无限画布 v{versionName} · 浅蓝渐变首页 / 清爽扁平 · 数据只保存在本机（或你的 Muse 空间）
-      </p>
     </>
   );
 
@@ -3999,7 +3988,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.10.2</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.10.3</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

@@ -29,6 +29,7 @@ import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError, getMuseConnectionMode } from "./standalone/backend";
 import {
   mergeJobsIntoNodes,
+  reapStaleGeneratingNodes,
   serverGenerationSnapshotIsStale,
   type MergeJobLike,
 } from "./standalone/jobMerge";
@@ -39,12 +40,16 @@ import {
 } from "./standalone/directCanvas";
 import {
   AUTOPILOT_EVENT,
+  autopilotFailedNodeIds,
   autopilotStageLabel,
+  formatAutopilotProgress,
   getAutopilotState,
   markAutopilotBlocked,
+  markAutopilotOrphanRetry,
   markAutopilotTriggered,
   planAutopilotTick,
   registerAutopilotRun,
+  retryAutopilotNodes,
   runIdOfAutopilotNode,
   setAutopilotEnabled,
   type AutopilotCanvasState,
@@ -5334,6 +5339,19 @@ export function CanvasWorkspace({
   const toastTimerRef = useRef<number | undefined>(undefined);
   const genJobsRef = useRef<GenJob[]>([]);
   const mergeJobsRef = useRef<((jobs: GenJob[]) => void) | null>(null);
+  // v0.10.3: stale / orphan generating-node reaper bookkeeping.
+  // - sessionJobIdsRef: direct-mode jobs enqueued by THIS page session (a job
+  //   persisted in localStorage from a previous session has no live promise
+  //   anymore; treating it as live was what kept the node stuck 22+ minutes);
+  // - mountedAtRef: mount grace so the first status poll after reload can
+  //   report jobs that are genuinely alive before any orphan is reaped;
+  // - lastReapAtRef: throttle (5s) for the periodic sweep.
+  const sessionJobIdsRef = useRef<Set<string>>(new Set());
+  const mountedAtRef = useRef<number>(Date.now());
+  const lastReapAtRef = useRef<number>(0);
+  // Signature → last handled time: prevents a same-tick double sweep from
+  // counting one orphan as two (which would wrongly exhaust its 1 auto-retry).
+  const reapHandledRef = useRef<Map<string, number>>(new Map());
   // (jobId:nodeId) already announced as 已填回 — one toast per completed job.
   const notifiedJobKeysRef = useRef<Set<string>>(new Set());
   // Poster backfill bookkeeping: which missing posters we already
@@ -5467,6 +5485,163 @@ export function CanvasWorkspace({
     dirtyRef.current = true;
     setSaveState((prev) => (prev === "saving" ? prev : "dirty"));
   }, []);
+
+  // v0.10.3: stale / orphan generating-node reaper. Runs on canvas load, when
+  // the app returns to the foreground (visibilitychange → visible), on the
+  // autopilot tick and every 5s while any node is `generating`. A node is
+  // reaped when its live job exceeded the hard wall-clock timeout (4 min for
+  // script/image/audio, 9 min for video/compose) or when no live job exists
+  // for it in THIS session (orphan from a killed/backgrounded WebView) after
+  // the grace periods. Orphan nodes get at most one automatic retry when
+  // autopilot is enabled; otherwise they become `failed` + blocked with an
+  // honest message so the slot / downstream nodes are never stuck forever.
+  const runStaleReaper = useCallback(
+    (force = false): void => {
+      if (!loaded) return;
+      const now = Date.now();
+      if (!force && now - lastReapAtRef.current < 4000) return;
+      lastReapAtRef.current = now;
+      const cur = stateRef.current;
+      if (!cur.nodes.some((n) => n.status === "generating")) return;
+      let mode = "local";
+      try {
+        mode = getMuseConnectionMode();
+      } catch {
+        /* ignore */
+      }
+      const liveJobIds: string[] = [];
+      for (const job of genJobsRef.current) {
+        if (job.status !== "running" && job.status !== "queued") continue;
+        // Direct mode: only jobs enqueued in this page session still have a
+        // live wait/download promise. A persisted "running" row from a
+        // previous session is an orphan, not a live job.
+        if (mode === "direct" && !sessionJobIdsRef.current.has(job.id)) continue;
+        liveJobIds.push(job.id);
+      }
+      const res = reapStaleGeneratingNodes({
+        nodes: cur.nodes,
+        liveJobIds,
+        now,
+        mountedAt: mountedAtRef.current,
+      });
+      if (!res.changed) return;
+      const handled = reapHandledRef.current;
+      if (handled.size > 120) handled.clear();
+      const freshItems = res.reaped.filter((item) => {
+        const orig = cur.nodes.find((n) => n.id === item.nodeId);
+        const sig = `${item.nodeId}|${String(orig?.generationJobId ?? "")}|${String(orig?.generationStartedAt ?? "")}`;
+        const last = handled.get(sig) ?? 0;
+        if (now - last < 3000) return false;
+        handled.set(sig, now);
+        return true;
+      });
+      if (!freshItems.length) return;
+      const patches = new Map<string, Partial<CanvasNode>>();
+      const autoRetried: string[] = [];
+      for (const item of freshItems) {
+        let retried = false;
+        if (item.reason === "orphan") {
+          const rec = markAutopilotOrphanRetry(canvasId, item.nodeId);
+          retried = rec.retried;
+        }
+        if (retried) {
+          // One automatic retry: back to draft with the triggered guard
+          // released so the next autopilot tick re-triggers it.
+          patches.set(item.nodeId, {
+            status: "draft",
+            generationError: "",
+            generationJobId: null,
+            generationStartedAt: null,
+          });
+          autoRetried.push(item.title || "节点");
+        } else {
+          patches.set(item.nodeId, {
+            status: "failed",
+            generationError: item.message,
+            generationJobId: null,
+            generationStartedAt: null,
+          });
+          markAutopilotBlocked(canvasId, item.nodeId);
+        }
+      }
+      markDirty();
+      setNodes((list) =>
+        list.map((n) => {
+          const patch = patches.get(n.id);
+          return patch ? ({ ...n, ...patch } as CanvasNode) : n;
+        }),
+      );
+      setAutopilotState(getAutopilotState(canvasId));
+      if (autoRetried.length) {
+        setAutopilotTick((t) => t + 1);
+        showToast(`「${autoRetried[0]}」上次生成中断，已自动重试（最多 1 次）`);
+      } else {
+        const first = freshItems[0];
+        if (first) {
+          showToast(
+            `「${first.title || "节点"}」${first.reason === "orphan" ? "生成已中断" : "等待超时"}，点重试即可继续`,
+          );
+        }
+      }
+    },
+    [canvasId, loaded, markDirty, showToast],
+  );
+
+  useEffect(() => {
+    if (!loaded) return;
+    runStaleReaper(true);
+    const onVisible = () => {
+      try {
+        if (document.visibilityState === "visible") runStaleReaper(true);
+      } catch {
+        /* ignore */
+      }
+    };
+    try {
+      document.addEventListener("visibilitychange", onVisible);
+    } catch {
+      /* ignore */
+    }
+    const timer = window.setInterval(() => {
+      if (stateRef.current.nodes.some((n) => n.status === "generating")) {
+        runStaleReaper(false);
+      }
+    }, 5000);
+    return () => {
+      window.clearInterval(timer);
+      try {
+        document.removeEventListener("visibilitychange", onVisible);
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [loaded, runStaleReaper]);
+
+  // v0.10.3: 「重试失败项」 — reset failed / blocked autopilot nodes to draft
+  // and release their blocked + triggered guards so the next tick reruns them.
+  const retryFailedAutopilotNodes = useCallback(() => {
+    const cur = getAutopilotState(canvasId);
+    const ids = autopilotFailedNodeIds(stateRef.current.nodes, cur);
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    markDirty();
+    setNodes((list) =>
+      list.map((n) =>
+        idSet.has(n.id) && n.status !== "done"
+          ? {
+              ...n,
+              status: "draft" as const,
+              generationError: "",
+              generationJobId: null,
+              generationStartedAt: null,
+            }
+          : n,
+      ),
+    );
+    setAutopilotState(retryAutopilotNodes(canvasId, ids));
+    setAutopilotTick((t) => t + 1);
+    showToast(`已重置 ${ids.length} 个失败节点，正在重试`);
+  }, [canvasId, markDirty, showToast]);
 
   // 导演台/剪辑台切换： editor expands the timeline dock under the
   // canvas; director folds it back to the slim bar. Same nodes,
@@ -7435,6 +7610,7 @@ export function CanvasWorkspace({
             swapKind: "" as const,
           })),
         });
+        sessionJobIdsRef.current.add(res.jobId);
         patchNode(target.id, { generationJobId: res.jobId });
         patchNode(config.id, { generationJobId: res.jobId });
         showToast(
@@ -7472,12 +7648,48 @@ export function CanvasWorkspace({
   // 停止生成： real cancel — the server marks the job cancelled and
   // terminal, so a late backfill is ignored. Every node mirroring
   // the job (target + 生成配置 hub) returns to draft.
+  // v0.10.3: always clears the local `generating` state + frees the
+  // autopilot slot even when the job no longer exists in memory / the
+  // direct job store (orphan from a killed/backgrounded app).
   const handleCancelGenerate = useCallback(
     async (node: CanvasNode) => {
       const current = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
       const jobId = current.generationJobId;
+      const clearMatchingNodes = (match: (n: CanvasNode) => boolean): boolean => {
+        const matchedIds: string[] = [];
+        for (const n of stateRef.current.nodes) {
+          if (n.status === "generating" && match(n)) matchedIds.push(n.id);
+        }
+        if (!matchedIds.length) return false;
+        markDirty();
+        // v0.10.2: user clicked 停止生成 — autopilot must never restart it.
+        for (const id of matchedIds) markAutopilotBlocked(canvasId, id);
+        setAutopilotState(getAutopilotState(canvasId));
+        const idSet = new Set(matchedIds);
+        setNodes((list) =>
+          list.map((n) =>
+            idSet.has(n.id) && n.status === "generating"
+              ? {
+                  ...n,
+                  status: "draft" as const,
+                  generationError: "",
+                  generationJobId: null,
+                  generationStartedAt: null,
+                }
+              : n,
+          ),
+        );
+        return true;
+      };
+
       if (!jobId) {
-        showToast("生成任务还在登记，稍等一下再停止");
+        // No job id: the node may be an interrupted/orphan registration that
+        // is still marked `generating`. Clear it locally instead of refusing.
+        if (clearMatchingNodes((n) => n.id === current.id)) {
+          showToast(`已停止「${current.title}」的生成`);
+        } else {
+          showToast("生成任务还在登记，稍等一下再停止");
+        }
         return;
       }
       try {
@@ -7489,22 +7701,49 @@ export function CanvasWorkspace({
           setNodes((list) =>
             list.map((n) =>
               n.generationJobId === jobId
-                ? { ...n, status: "draft" as const, generationError: "", generationStartedAt: null }
+                ? {
+                    ...n,
+                    status: "draft" as const,
+                    generationError: "",
+                    generationJobId: null,
+                    generationStartedAt: null,
+                  }
                 : n,
             ),
           );
           showToast(`已停止「${current.title}」的生成，后台结果不会填回`);
+        } else if (res.status === "done") {
+          showToast("已经生成好了，来不及停止");
+        } else if (
+          res.status == null ||
+          res.status === "failed" ||
+          res.status === "cancelled" ||
+          res.status === "awaiting-backfill"
+        ) {
+          // Job not found (status null — orphan from a previous session) or
+          // already terminal: clear any node still stuck `generating` for
+          // this job so the slot frees and the user can retry immediately.
+          if (clearMatchingNodes((n) => n.generationJobId === jobId)) {
+            showToast(`已停止「${current.title}」的生成`);
+          } else {
+            showToast(
+              res.status === "cancelled" ? "这个生成已经停了" : "这个生成已经结束了",
+            );
+          }
         } else {
-          showToast(
-            res.status === "done"
-              ? "已经生成好了，来不及停止"
-              : res.status === "cancelled"
-                ? "这个生成已经停了"
-                : "这个生成已经结束了",
-          );
+          showToast("这个生成已经结束了");
         }
       } catch (e) {
-        showToast(e instanceof Error ? `停止失败：${e.message}` : "停止失败，再试一次");
+        // Backend unreachable: still clear a node with no live job (orphan),
+        // otherwise report the real error.
+        const live = genJobsRef.current.some(
+          (j) => j.id === jobId && (j.status === "running" || j.status === "queued"),
+        );
+        if (!live && clearMatchingNodes((n) => n.generationJobId === jobId)) {
+          showToast(`已停止「${current.title}」的生成`);
+        } else {
+          showToast(e instanceof Error ? `停止失败：${e.message}` : "停止失败，再试一次");
+        }
       }
     },
     [canvasId, markDirty, showToast],
@@ -7713,6 +7952,7 @@ export function CanvasWorkspace({
           params,
           referenceMedia,
         });
+        sessionJobIdsRef.current.add(res.jobId);
         patchNode(current.id, { generationJobId: res.jobId });
         showToast(
           res.queueAhead > 0
@@ -7757,6 +7997,9 @@ export function CanvasWorkspace({
       /* ignore */
     }
     if (mode !== "direct") return;
+    // v0.10.3: sweep stale/orphan generating nodes on every autopilot tick
+    // (throttled internally) before planning the next triggers.
+    runStaleReaper(false);
     const state = getAutopilotState(canvasId);
     if (!state.enabled) return;
     if (!Object.keys(state.runs).length) return;
@@ -7786,7 +8029,7 @@ export function CanvasWorkspace({
       autopilotBusyRef.current = false;
       setAutopilotTick((t) => t + 1);
     });
-  }, [loaded, canvasId, nodes, edges, autopilotTick, handleGenerate]);
+  }, [loaded, canvasId, nodes, edges, autopilotTick, handleGenerate, runStaleReaper]);
 
   const batchGenerate = useCallback(
     async (
@@ -8571,10 +8814,38 @@ export function CanvasWorkspace({
   const mergeJobs = useCallback(
     (jobs: GenJob[]) => {
       setGenJobs(jobs);
+      // v0.10.3: in direct mode a job row persisted from a PREVIOUS page
+      // session has no live promise anymore (the WebView was killed or the app
+      // was closed mid-generation). Never let its stale `running` / `failed`
+      // row resurrect or permanently block a node — the stale-node reaper
+      // handles those nodes honestly (orphan → at most one auto-retry).
+      // `done` results are still merged so a result that landed before the
+      // app closed is never lost.
+      let connMode = "local";
+      try {
+        connMode = getMuseConnectionMode();
+      } catch {
+        /* ignore */
+      }
+      const sessionLive = sessionJobIdsRef.current;
+      const effectiveJobs =
+        connMode === "direct"
+          ? jobs.filter((job) => {
+              if (
+                job.status === "running" ||
+                job.status === "queued" ||
+                job.status === "failed" ||
+                job.status === "cancelled"
+              ) {
+                return sessionLive.has(job.id);
+              }
+              return true;
+            })
+          : jobs;
       // v0.10.2: a failed / cancelled / awaiting-backfill autopilot node is
       // marked blocked so it will never be auto-restarted.
       let blockedAny = false;
-      for (const job of jobs) {
+      for (const job of effectiveJobs) {
         if (job.status !== "failed" && job.status !== "cancelled" && job.status !== "awaiting-backfill") continue;
         const st = getAutopilotState(canvasId);
         if (!runIdOfAutopilotNode(st, job.nodeId)) continue;
@@ -8587,7 +8858,11 @@ export function CanvasWorkspace({
         setAutopilotTick((t) => t + 1);
       }
       const cur = stateRef.current.nodes;
-      const res = mergeJobsIntoNodes(cur, jobs as unknown as MergeJobLike[], notifiedJobKeysRef.current);
+      const res = mergeJobsIntoNodes(
+        cur,
+        effectiveJobs as unknown as MergeJobLike[],
+        notifiedJobKeysRef.current,
+      );
       if (res.changed) {
         setNodes(res.nodes as CanvasNode[]);
         // Server mode persists completion server-side; direct/local modes keep
@@ -15013,10 +15288,11 @@ export function CanvasWorkspace({
         )}
 
         {/* v0.10.2: direct-mode autopilot status pill (honest creative stage copy) + pause toggle */}
+        {/* v0.10.3: honest failed count (`X/Y · N 失败`) + one-tap 「重试失败项」 */}
         {hasAutopilotRun && autopilotSummary.total > 0 && autopilotSummary.label && (
           <div
             role="status"
-            aria-label={`全自动创作状态：${autopilotSummary.label}，已完成 ${autopilotSummary.done}/${autopilotSummary.total}`}
+            aria-label={`全自动创作状态：${autopilotSummary.label}，已完成 ${autopilotSummary.done}/${autopilotSummary.total}${autopilotSummary.failed > 0 ? `，失败 ${autopilotSummary.failed}` : ""}`}
             className="glass absolute left-1/2 top-safe-offset-16 z-[65] flex w-max max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-xs font-medium text-cyan-100"
           >
             <span
@@ -15024,12 +15300,24 @@ export function CanvasWorkspace({
               className={`h-2 w-2 shrink-0 rounded-full ${
                 autopilotState.enabled && autopilotSummary.running > 0
                   ? "animate-pulse bg-cyan-300"
-                  : "bg-white/40"
+                  : autopilotSummary.failed > 0
+                    ? "bg-rose-400"
+                    : "bg-white/40"
               }`}
             />
             <span className="min-w-0 truncate">
-              {autopilotSummary.label} · {autopilotSummary.done}/{autopilotSummary.total}
+              {autopilotSummary.label} · {formatAutopilotProgress(autopilotSummary)}
             </span>
+            {autopilotSummary.failed > 0 && autopilotState.enabled && (
+              <button
+                type="button"
+                aria-label="重试失败项"
+                onClick={retryFailedAutopilotNodes}
+                className="shrink-0 rounded-full bg-rose-400/90 px-2.5 py-1 text-[11px] font-semibold text-[#2a0710] transition hover:bg-rose-300 active:scale-[0.97]"
+              >
+                重试失败项
+              </button>
+            )}
             <button
               type="button"
               aria-label={autopilotState.enabled ? "暂停全自动创作" : "开启全自动创作"}

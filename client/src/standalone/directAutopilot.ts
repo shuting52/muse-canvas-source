@@ -1,4 +1,6 @@
 // v0.10.2: direct-mode end-to-end autopilot scheduler.
+// v0.10.3: orphan recovery (auto-retry at most once per run+node) + honest
+// failed count in the status pill.
 //
 // After a ```muse-canvas blueprint creates script → image → video → compose
 // nodes in built-in Muse direct mode, nothing used to generate the downstream
@@ -11,9 +13,11 @@
 //     auto-trigger (dependency-complete, not done/generating/failed/stopped,
 //     not already auto-triggered once, capped concurrency);
 //   - `triggered` (per run + node id) is the loop guard; `blocked` (per run +
-//     node id) records nodes the user stopped — those never auto-restart;
+//     node id) records nodes the user stopped / exhausted failures — those
+//     never auto-restart; `retries` counts automatic orphan retries (max 1);
 //   - autopilotStageLabel() produces the honest creative stage copy
-//     (正在编剧 / 正在绘制画面 / 正在生成视频 / 正在合成成片 / 正在创作).
+//     (正在编剧 / 正在绘制画面 / 正在生成视频 / 正在合成成片 / 正在创作)
+//     plus a truthful `failed` count for the progress pill (e.g. 4/18 · 1 失败).
 //
 // Pure functions only touch plain objects, so the regression test can import
 // them under bun without a DOM.
@@ -29,6 +33,8 @@ export type AutopilotCanvasState = {
   triggered: string[];
   /** `${runId}:${nodeId}` keys stopped/failed: never auto-triggered again. */
   blocked: string[];
+  /** `${runId}:${nodeId}` → automatic orphan retries used (capped at 1). */
+  retries: Record<string, number>;
   updatedAt: number;
 };
 
@@ -58,6 +64,8 @@ export type AutopilotStageSummary = {
   total: number;
   done: number;
   pending: number;
+  /** Failed or blocked (and not done) nodes — reported honestly in the pill. */
+  failed: number;
 };
 
 const AUTO_TYPES = new Set(["script", "image", "video", "audio", "compose"]);
@@ -67,7 +75,7 @@ export function autopilotKey(runId: string, nodeId: string): string {
 }
 
 export function emptyAutopilotState(): AutopilotCanvasState {
-  return { enabled: true, runs: {}, triggered: [], blocked: [], updatedAt: Date.now() };
+  return { enabled: true, runs: {}, triggered: [], blocked: [], retries: {}, updatedAt: Date.now() };
 }
 
 export function normalizeAutopilotState(raw: unknown): AutopilotCanvasState {
@@ -82,6 +90,14 @@ export function normalizeAutopilotState(raw: unknown): AutopilotCanvasState {
       if (clean.length) runs[runId] = Array.from(new Set(clean));
     }
   }
+  const retries: Record<string, number> = {};
+  if (r.retries && typeof r.retries === "object" && !Array.isArray(r.retries)) {
+    for (const [key, value] of Object.entries(r.retries)) {
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+        retries[key] = Math.floor(value);
+      }
+    }
+  }
   return {
     enabled: r.enabled !== false,
     runs,
@@ -91,6 +107,7 @@ export function normalizeAutopilotState(raw: unknown): AutopilotCanvasState {
     blocked: Array.isArray(r.blocked)
       ? r.blocked.filter((k): k is string => typeof k === "string").slice(-400)
       : [],
+    retries,
     updatedAt: typeof r.updatedAt === "number" ? r.updatedAt : Date.now(),
   };
 }
@@ -231,6 +248,98 @@ export function runIdOfAutopilotNode(state: AutopilotCanvasState, nodeId: string
   return null;
 }
 
+/**
+ * v0.10.3: an orphan `generating` node was reaped (app backgrounded/killed).
+ * If autopilot is enabled and the node belongs to a run, allow at most ONE
+ * automatic retry per run+node:
+ *   - retry allowed → remove the triggered guard + bump retries (the node is
+ *     reset to draft by the caller and the next tick re-triggers it);
+ *   - retry already used / autopilot off / not in a run → no auto retry; the
+ *     node is marked blocked so it never silently infinite-loops.
+ */
+export const MAX_AUTOPILOT_ORPHAN_RETRIES = 1;
+
+export function markAutopilotOrphanRetry(
+  canvasId: string,
+  nodeId: string,
+): { state: AutopilotCanvasState; retried: boolean; retryCount: number } {
+  const cur = getAutopilotState(canvasId);
+  const runId = runIdOfAutopilotNode(cur, nodeId);
+  if (!canvasId || !nodeId || !runId) {
+    return { state: cur, retried: false, retryCount: 0 };
+  }
+  const key = autopilotKey(runId, nodeId);
+  const count = cur.retries[key] ?? 0;
+  if (!cur.enabled || count >= MAX_AUTOPILOT_ORPHAN_RETRIES) {
+    const blocked = new Set(cur.blocked);
+    if (!blocked.has(key)) {
+      blocked.add(key);
+      return {
+        state: saveAutopilotState(canvasId, { ...cur, blocked: Array.from(blocked).slice(-400) }),
+        retried: false,
+        retryCount: count,
+      };
+    }
+    return { state: cur, retried: false, retryCount: count };
+  }
+  const next = saveAutopilotState(canvasId, {
+    ...cur,
+    // Release the one-shot trigger guard so the scheduler can auto-retry it.
+    triggered: cur.triggered.filter((k) => k !== key),
+    retries: { ...cur.retries, [key]: count + 1 },
+  });
+  return { state: next, retried: true, retryCount: count + 1 };
+}
+
+/** v0.10.3: failed / blocked (not done) node ids of active autopilot runs. */
+export function autopilotFailedNodeIds(
+  nodes: AutopilotNode[],
+  state: AutopilotCanvasState,
+): string[] {
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const blocked = new Set(state.blocked);
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [runId, ids] of Object.entries(state.runs ?? {})) {
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const node = byId.get(id);
+      if (!node) continue;
+      if (node.status === "done" || Boolean(node.mediaUrl)) continue;
+      if (node.status === "failed" || blocked.has(autopilotKey(runId, id))) out.push(id);
+    }
+  }
+  return out;
+}
+
+/**
+ * v0.10.3: one-tap 「重试失败项」 — clear blocked + triggered guards for these
+ * nodes so the next scheduler tick can run them again (retries counter stays
+ * consumed so orphan auto-retry still happens at most once).
+ */
+export function retryAutopilotNodes(
+  canvasId: string,
+  nodeIds: string[],
+): AutopilotCanvasState {
+  const cur = getAutopilotState(canvasId);
+  const wanted = new Set(nodeIds.filter((id) => typeof id === "string" && id));
+  if (!canvasId || !wanted.size) return cur;
+  const keys = new Set<string>();
+  for (const [runId, ids] of Object.entries(cur.runs)) {
+    for (const id of ids) {
+      if (wanted.has(id)) keys.add(autopilotKey(runId, id));
+    }
+  }
+  if (!keys.size) return cur;
+  const blocked = cur.blocked.filter((k) => !keys.has(k));
+  const triggered = cur.triggered.filter((k) => !keys.has(k));
+  if (blocked.length === cur.blocked.length && triggered.length === cur.triggered.length) {
+    return cur;
+  }
+  return saveAutopilotState(canvasId, { ...cur, blocked, triggered });
+}
+
 /** Upstream node is finished enough for dependents to start. */
 function upstreamReady(node: AutopilotNode): boolean {
   if (node.type === "text") return true;
@@ -349,25 +458,37 @@ export function autopilotStageLabel(
   state: AutopilotCanvasState,
 ): AutopilotStageSummary {
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  const registered: AutopilotNode[] = [];
+  const entries: Array<{ runId: string; node: AutopilotNode }> = [];
   const seen = new Set<string>();
-  for (const ids of Object.values(state.runs ?? {})) {
+  for (const [runId, ids] of Object.entries(state.runs ?? {})) {
     for (const id of ids) {
       if (seen.has(id)) continue;
       seen.add(id);
       const node = byId.get(id);
-      if (node) registered.push(node);
+      if (node) entries.push({ runId, node });
     }
   }
+  const registered = entries.map((e) => e.node);
   const total = registered.length;
   const done = registered.filter((n) => n.status === "done" || Boolean(n.mediaUrl)).length;
   const runningNodes = registered.filter((n) => n.status === "generating");
+  const blockedSet = new Set(state.blocked);
+  const failedEntries = entries.filter(({ runId, node }) => {
+    if (node.status === "done" || Boolean(node.mediaUrl)) return false;
+    return node.status === "failed" || blockedSet.has(autopilotKey(runId, node.id));
+  });
+  const failed = failedEntries.length;
+  const failedSet = new Set(failedEntries.map((e) => e.node.id));
   const pending = registered.filter(
-    (n) => n.status !== "done" && n.status !== "failed" && !n.mediaUrl,
+    (n) =>
+      n.status !== "done" &&
+      n.status !== "failed" &&
+      !n.mediaUrl &&
+      !failedSet.has(n.id),
   ).length;
 
   let label = "";
-  if (!total) return { label, running: 0, total: 0, done: 0, pending: 0 };
+  if (!total) return { label, running: 0, total: 0, done: 0, pending: 0, failed: 0 };
   if (!state.enabled) {
     label = "全自动已暂停";
   } else if (done === total) {
@@ -382,8 +503,17 @@ export function autopilotStageLabel(
     label = "正在配音…";
   } else if (runningNodes.some((n) => n.type === "compose")) {
     label = "正在合成成片…";
+  } else if (failed > 0) {
+    // Nothing is running and some nodes failed/were blocked: report it
+    // honestly instead of looking like it is still working forever.
+    label = "部分节点失败";
   } else {
     label = pending > 0 ? "正在创作…" : "创作完成";
   }
-  return { label, running: runningNodes.length, total, done, pending };
+  return { label, running: runningNodes.length, total, done, pending, failed };
+}
+
+/** v0.10.3: progress text for the status pill, e.g. `4/18 · 1 失败`. */
+export function formatAutopilotProgress(summary: AutopilotStageSummary): string {
+  return `${summary.done}/${summary.total}${summary.failed > 0 ? ` · ${summary.failed} 失败` : ""}`;
 }
