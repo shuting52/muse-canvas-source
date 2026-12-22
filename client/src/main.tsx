@@ -142,7 +142,7 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-22-group-scale-genre-realistic";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-22-auto-recognize-space";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   createRoot(rootEl).render(

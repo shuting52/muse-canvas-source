@@ -4,13 +4,12 @@
 // default that is `./actions` (works inside a Muse space); standalone Web /
 // Windows / Android builds can also sign in to muse.ai right here — the
 // session is auto-detected and routed straight to the configured Muse space's
-// own runtime endpoint (`https://muse.ai/s/<slug>/actions`) so AI generation
-// works without any custom backend. Users can change that slug / space URL
-// right here (saved to localStorage + native prefs, synced with the login
-// sheet). A custom action gateway / traffic-pool base URL + Bearer token
+// own runtime endpoint so AI generation works without any custom backend.
+// The panel auto-recognises the space's canvases on open and does not ask
+// the user to type or display a space slug. A custom action gateway / traffic-pool base URL + Bearer token
 // still takes priority when filled in.
 // All values live in localStorage only.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   getStoredApiBase,
   getStoredApiToken,
@@ -21,8 +20,6 @@ import {
   setStoredApiToken,
 } from "./standalone/backend";
 import {
-  getMuseSpaceActionsUrl,
-  getMuseSpaceSlug,
   hasNativeMuseBridge,
   isInsideMuseSpace,
   logoutMuse,
@@ -30,16 +27,59 @@ import {
 } from "./standalone/museClient";
 import { useMuseAuth } from "./useMuseAuth";
 import { MuseCredentialImport } from "./MuseCredentialImport";
+import { api } from "./api";
 
 export function BackendSettings({ onClose }: { onClose: () => void }) {
   const [base, setBase] = useState(() => getStoredApiBase());
   const [token, setToken] = useState(() => getStoredApiToken());
   const [saved, setSaved] = useState(false);
-  const [spaceSlug] = useState(() => getMuseSpaceSlug());
+  const [recognized, setRecognized] = useState<
+    { title: string; nodeCount: number; groupCount: number }[]
+  >([]);
+  const [recognizedTotals, setRecognizedTotals] = useState("");
+  const [recognizing, setRecognizing] = useState(false);
+  const [recognizeNote, setRecognizeNote] = useState("");
   const { muse, refreshing, refresh } = useMuseAuth();
   const endpoint = resolveActionEndpoint(base.trim());
   const localMode = isLocalStandaloneMode();
   const nativeBridge = hasNativeMuseBridge();
+
+  // 自动识别本空间画布：打开面板即读取真实画布列表（画布数/节点/编组
+  // 总数 + 最近 6 张标题），不用填写或显示空间地址/slug。内部路由不变，
+  // 这里只做展示，不改道。
+  const recognize = useCallback(async () => {
+    setRecognizing(true);
+    setRecognizeNote("");
+    try {
+      const res = await api.listCanvases({});
+      setRecognized(
+        res.canvases.slice(0, 6).map((c) => ({
+          title: c.title,
+          nodeCount: c.nodeCount,
+          groupCount: c.groupCount,
+        })),
+      );
+      const nodes = res.canvases.reduce((sum, c) => sum + c.nodeCount, 0);
+      const groups = res.canvases.reduce((sum, c) => sum + c.groupCount, 0);
+      setRecognizedTotals(
+        `${res.canvases.length} 张画布 · ${nodes} 个节点 · ${groups} 个编组`,
+      );
+    } catch (e) {
+      setRecognized([]);
+      setRecognizedTotals("");
+      setRecognizeNote(
+        `还没识别到画布：${e instanceof Error ? e.message : String(e)}。登录 Muse.ai 后点「重新识别」。`,
+      );
+    } finally {
+      setRecognizing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (muse.loggedIn || isInsideMuseSpace() || base.trim()) void recognize();
+    // 只在打开面板时自动识别一次；登录态变化后可点「重新识别」。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -66,7 +106,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
   const dataSource = base.trim()
     ? "自定义后端"
     : muse.loggedIn && muse.spaceAccess
-      ? `Muse 空间 · ${spaceSlug}`
+      ? "Muse 空间（本空间）"
       : muse.loggedIn
         ? "Muse 直连（无需空间）"
         : "本机离线";
@@ -96,7 +136,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                 {base.trim()
                   ? endpoint
                   : muse.loggedIn && muse.spaceAccess
-                    ? getMuseSpaceActionsUrl(spaceSlug)
+                    ? "本空间通道（自动识别）"
                     : muse.loggedIn
                       ? "Muse 直连通道（Noise WS → 你的 Muse VM）"
                       : "./actions"}
@@ -139,7 +179,7 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
                 </p>
                 <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
                   {muse.loggedIn && muse.spaceAccess
-                    ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}，生成 / Agent / 画布全部走 Muse 空间的「${spaceSlug}」，无需再填后端地址。`
+                    ? `已自动识别登录态${muse.profile.name ? `（${muse.profile.name}）` : ""}，生成 / Agent / 画布全部走本空间通道，已自动识别，无需再填任何地址。`
                     : muse.loggedIn
                       ? `已登录 Muse.ai${muse.profile.name ? `（${muse.profile.name}）` : ""} · 直连模式已就绪：不需要空间，AI 对话 / 生成直接走你账号自己的 Muse VM（占用你自己账号的额度），本机画布保存在本机。可在下方「测试直连通道」逐步验证。`
                       : "在 App 内登录 Muse.ai 后会自动识别登录成功，生成、Agent 跟网页版一样直接跑在 Muse 上。"}
@@ -202,6 +242,52 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
               {hasConfiguredApiKey() ? " 本机已保存 API Key，可在画布内用自有 Key 生成。" : ""}
             </p>
           )}
+
+          {/* ---- 自动识别本空间画布（不用填地址） ---- */}
+          <section
+            className="mt-4 rounded-[22px] border border-violet-300/20 bg-violet-400/[0.06] p-4"
+            aria-label="自动识别本空间画布"
+          >
+            <div className="flex items-center gap-2">
+              <p className="text-sm font-bold">本空间画布（自动识别）</p>
+              <button
+                type="button"
+                aria-label="重新识别本空间画布"
+                disabled={recognizing}
+                onClick={() => void recognize()}
+                className="ml-auto min-h-9 shrink-0 rounded-full bg-white/10 px-4 py-1.5 text-[13px] font-semibold disabled:opacity-60"
+              >
+                {recognizing ? "识别中…" : "重新识别"}
+              </button>
+            </div>
+            {recognizedTotals ? (
+              <>
+                <p className="mt-1 text-xs font-semibold text-cyan-200">
+                  {recognizedTotals}
+                </p>
+                <ul className="mt-2 space-y-1.5">
+                  {recognized.map((c, i) => (
+                    <li
+                      key={`${c.title}-${i}`}
+                      className="flex items-center justify-between gap-2 rounded-xl bg-black/25 px-3 py-1.5 text-xs ring-1 ring-white/10"
+                    >
+                      <span className="min-w-0 truncate font-semibold">{c.title}</span>
+                      <span className="shrink-0 text-[var(--dim)]">
+                        {c.nodeCount} 节点{c.groupCount ? ` · ${c.groupCount} 组` : ""}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p className="mt-1 text-xs leading-relaxed text-[var(--dim)]">
+                {recognizeNote ||
+                  (recognizing
+                    ? "正在自动识别本空间画布…"
+                    : "登录 Muse.ai 后会自动识别本空间画布，不用填任何地址。")}
+              </p>
+            )}
+          </section>
 
           <label className="mt-4 block">
             <span className="mb-1 block text-sm font-semibold">

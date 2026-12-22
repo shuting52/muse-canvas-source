@@ -124,3 +124,8 @@ Toolbox tab-strip horizontal slide (2026-12-19, user screenshot of the toolbox t
 
 ## 仓库合并同步（2026-12-22）
 - 空间最新更新已合并推送到 muse-canvas-source（保留 standalone 演进）：编组单独移动/缩放（App.tsx）、题材扩充 50 + 自定义（studioPanel.tsx，masters.tsx 题材芯片扩充）、真人写实硬锁（server/src/actions.ts）、Liquid Glass 样式补充（theme.css .home-sky/.lg-*）、构建标记更新。homePage/backendSettings/liquidGlass/bun.lock/index.html 保留仓库 standalone 版（空间版为空间适配，仓库版更新），未覆盖。
+
+## 2026-12-22 说明文字隐藏 + 连接自动识别（用户截图反馈）
+- 短剧工作室真人写实硬锁说明文字不再显示给用户，服务端硬锁照常内部生效。
+- 连接与后端面板去掉 slug 输入框：打开即自动识别本空间画布（listCanvases 真实数据：画布数/节点/编组总数 + 最近 6 张标题）并自动连接，不用填地址。
+- 仓库合并同步（2026-12-22）：空间 v128 增量已合并进 muse-canvas-source（保留 standalone）：studioPanel 隐藏写实说明（保留仓库题材并集）、backendSettings 自动识别适配 standalone（内部空间路由不变、不再显示/填写 slug）、构建标记更新。空间版 backendSettings/homePage 等空间适配文件未整文件覆盖仓库 standalone 版。

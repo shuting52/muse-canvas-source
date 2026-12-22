@@ -488,12 +488,6 @@ export function StudioPanel({
             </div>
           </div>
 
-          {style === "真人写实" && (
-            <p className="rounded-2xl bg-emerald-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-200 ring-1 ring-emerald-300/20">
-              真人写实硬锁：严格按现实生活的场景人物生成——普通长相、真实皮肤纹理、日常服装、真实生活空间、自然光；禁止混入动漫/3D/插画等其它风格，禁止 AI 感油腻味（塑料磨皮、网红脸、油光、样板间）。
-            </p>
-          )}
-
           <div className="grid grid-cols-2 gap-4">
             <div>
               <span className={label}>画幅</span>
