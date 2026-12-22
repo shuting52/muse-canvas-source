@@ -13133,6 +13133,45 @@ export function CanvasWorkspace({
     );
   };
 
+  // v0.11.3: ALL hooks MUST run before the `if (!loaded)` early returns
+  // below. Previously these keep-alive useEffects sat after the early
+  // return, so the first render (loaded=false) ran fewer hooks than the
+  // loaded render → React "Rendered more hooks than during the previous
+  // render" crash → top-level ErrorBoundary 「画布没打开」 on every canvas
+  // open. Keep them here above every early return.
+  const autopilotSummary = autopilotStageLabel(nodes, autopilotState);
+  const hasAutopilotRun = Object.keys(autopilotState.runs ?? {}).length > 0;
+  const keepAlive = computeKeepAliveState({
+    autopilotEnabled: autopilotState.enabled,
+    autopilotLabel: autopilotSummary.label,
+    autopilotProgress: formatAutopilotProgress(autopilotSummary),
+    autopilotTotal: autopilotSummary.total,
+    autopilotDone: autopilotSummary.done,
+    autopilotRunning: autopilotSummary.running,
+    generatingNodes: nodes.filter((n) => n.status === "generating").length,
+    runningJobs: genJobs.filter((j) => j.status === "running").length,
+    queuedJobs: genJobs.filter((j) => j.status === "queued").length,
+    agentActive,
+  });
+  const keepAliveKey = `${keepAlive.active ? 1 : 0}|${keepAlive.title}|${keepAlive.text}`;
+  useEffect(() => {
+    try {
+      window.MuseAndroid?.updateKeepAlive?.(keepAlive.active, keepAlive.title, keepAlive.text);
+    } catch {
+      /* bridge unavailable (web/Windows) */
+    }
+  }, [keepAliveKey]);
+  useEffect(
+    () => () => {
+      try {
+        window.MuseAndroid?.updateKeepAlive?.(false, "", "");
+      } catch {
+        /* ignore */
+      }
+    },
+    [],
+  );
+
   // Full-screen load states only before the first successful load.
   // Once the canvas is open, a failed background refetch keeps the
   // canvas on screen (one toast, see effect above) — it must never
@@ -13240,42 +13279,6 @@ export function CanvasWorkspace({
     : null;
   const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
-  const autopilotSummary = autopilotStageLabel(nodes, autopilotState);
-  const hasAutopilotRun = Object.keys(autopilotState.runs ?? {}).length > 0;
-
-  // v0.11.0: Android background keep-alive — foreground service + wake/wifi
-  // locks while autopilot / any generation job / Agent build is running.
-  const keepAlive = computeKeepAliveState({
-    autopilotEnabled: autopilotState.enabled,
-    autopilotLabel: autopilotSummary.label,
-    autopilotProgress: formatAutopilotProgress(autopilotSummary),
-    autopilotTotal: autopilotSummary.total,
-    autopilotDone: autopilotSummary.done,
-    autopilotRunning: autopilotSummary.running,
-    generatingNodes: nodes.filter((n) => n.status === "generating").length,
-    runningJobs: genJobs.filter((j) => j.status === "running").length,
-    queuedJobs: genJobs.filter((j) => j.status === "queued").length,
-    agentActive,
-  });
-  const keepAliveKey = `${keepAlive.active ? 1 : 0}|${keepAlive.title}|${keepAlive.text}`;
-  useEffect(() => {
-    try {
-      window.MuseAndroid?.updateKeepAlive?.(keepAlive.active, keepAlive.title, keepAlive.text);
-    } catch {
-      /* bridge unavailable (web/Windows) */
-    }
-  }, [keepAliveKey]);
-  useEffect(
-    () => () => {
-      try {
-        window.MuseAndroid?.updateKeepAlive?.(false, "", "");
-      } catch {
-        /* ignore */
-      }
-    },
-    [],
-  );
-
   return (
     <div
       className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"

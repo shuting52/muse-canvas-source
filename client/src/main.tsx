@@ -1,9 +1,14 @@
 import { spaceQueryClient } from "./standalone/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Component, StrictMode, type ReactNode } from "react";
+import { Component, StrictMode, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./shell";
 import { hardReopenCanvas } from "./reopen";
+import {
+  LICENSE_MACHINE_STORAGE_KEY,
+  LICENSE_STORAGE_KEY,
+  redactLicenseSecrets,
+} from "./standalone/licenseClient";
 import "./theme.css";
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -32,56 +37,280 @@ try {
   /* URL/history unavailable in this shell: param is harmless */
 }
 
+/* ------------------------------------------------------------------ */
+/* v0.11.3: sanitized crash report helpers for the ErrorBoundary       */
+/* ------------------------------------------------------------------ */
+
+function collectBoundaryRedactionSecrets(): string[] {
+  const out: string[] = [];
+  try {
+    if (typeof localStorage === "undefined") return out;
+    const raw = localStorage.getItem(LICENSE_STORAGE_KEY);
+    if (raw) {
+      try {
+        const lic = JSON.parse(raw) as {
+          key?: unknown;
+          machineId?: unknown;
+          machineLabel?: unknown;
+        };
+        if (typeof lic?.key === "string") out.push(lic.key);
+        if (typeof lic?.machineId === "string") out.push(lic.machineId);
+        if (typeof lic?.machineLabel === "string") out.push(lic.machineLabel);
+      } catch {
+        /* malformed stored license: nothing extra to redact */
+      }
+    }
+    const machineId = localStorage.getItem(LICENSE_MACHINE_STORAGE_KEY);
+    if (machineId) out.push(machineId);
+  } catch {
+    /* storage unavailable: shape-based scrubbing below still applies */
+  }
+  return out;
+}
+
+function sanitizeBoundaryText(text: string): string {
+  let out = String(text ?? "");
+  try {
+    out = redactLicenseSecrets(out, collectBoundaryRedactionSecrets());
+  } catch {
+    /* never let redaction fail the crash screen */
+  }
+  // Shape-based scrub: raw 64-hex machine ids / hashes, XXXX-XXXX-XXXX
+  // device codes & card keys, and 43-char base64 keys.
+  return out
+    .replace(/\b[a-f0-9]{64}\b/gi, "****")
+    .replace(/\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){2,3}\b/g, "****")
+    .replace(/\b[A-Za-z0-9+/]{43}=\b/g, "****");
+}
+
+function describeBoundaryError(error: unknown): { text: string; frames: string } {
+  const err = error instanceof Error ? error : new Error(String(error ?? "未知错误"));
+  const name = err.name || "Error";
+  const message = err.message || String(error ?? "");
+  const rawText = message ? `${name}: ${message}` : name;
+  const stackLines = String(err.stack ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && line !== rawText && !line.startsWith(`${name}:`));
+  return {
+    text: sanitizeBoundaryText(rawText).slice(0, 600),
+    frames: sanitizeBoundaryText(stackLines.slice(0, 3).join("\n")).slice(0, 900),
+  };
+}
+
+async function copyBoundaryText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to execCommand */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 // Last line of defence on the open path: if anything throws while
 // rendering (a node shape a phone webview chokes on, a panel bug),
-// the user gets a readable 画布没打开 screen with a working
-// 重新打开 button instead of a blank page. Canvas data lives on
-// the server, so reopening never loses nodes or media.
-class CanvasErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
+// the user gets a readable 画布没打开 screen instead of a blank page.
+// v0.11.3: the real (sanitized) error line + top frames are shown in a
+// selectable box and can be copied with 「复制报错」 so a live runtime
+// error can be diagnosed from her phone. 重新打开画布 reloads cleanly.
+type CanvasErrorBoundaryState = {
+  failed: boolean;
+  errorText: string;
+  errorFrames: string;
+  copied: boolean;
+};
 
-  static getDerivedStateFromError(): { failed: boolean } {
-    return { failed: true };
+class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasErrorBoundaryState> {
+  override state: CanvasErrorBoundaryState = {
+    failed: false,
+    errorText: "",
+    errorFrames: "",
+    copied: false,
+  };
+  private copiedTimer: number | null = null;
+
+  static getDerivedStateFromError(error: unknown): Partial<CanvasErrorBoundaryState> {
+    const desc = describeBoundaryError(error);
+    return { failed: true, errorText: desc.text, errorFrames: desc.frames, copied: false };
   }
+
+  override componentDidCatch(error: unknown, info: ErrorInfo): void {
+    const desc = describeBoundaryError(error);
+    const componentLines = String(info?.componentStack ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(" < ");
+    const frames = [
+      desc.frames,
+      componentLines ? `组件: ${componentLines}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    this.setState({
+      errorText: desc.text,
+      errorFrames: sanitizeBoundaryText(frames).slice(0, 1200),
+    });
+  }
+
+  override componentWillUnmount(): void {
+    if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
+  }
+
+  private copyErrorReport = async (): Promise<void> => {
+    const report = [this.state.errorText, this.state.errorFrames]
+      .filter(Boolean)
+      .join("\n");
+    await copyBoundaryText(report || "未知错误");
+    this.setState({ copied: true });
+    if (this.copiedTimer !== null) window.clearTimeout(this.copiedTimer);
+    this.copiedTimer = window.setTimeout(() => {
+      this.setState({ copied: false });
+      this.copiedTimer = null;
+    }, 2000);
+  };
 
   override render(): ReactNode {
     if (!this.state.failed) return this.props.children;
+    const btnBase: CSSProperties = {
+      minHeight: 46,
+      padding: "10px 16px",
+      border: "2px solid #2D2A26",
+      borderRadius: "16px 20px 17px 19px / 19px 17px 20px 16px",
+      boxShadow: "2px 2.5px 0 #2D2A26",
+      fontSize: 14,
+      fontWeight: 700,
+      color: "#2D2A26",
+      cursor: "pointer",
+      fontFamily: "inherit",
+    };
     return (
       <div
         style={{
           display: "grid",
           placeItems: "center",
-          height: "100dvh",
-          padding: "0 24px",
+          minHeight: "100dvh",
+          padding: "20px 16px",
           textAlign: "center",
-          background: "#05070d",
-          color: "#f2f5fa",
+          colorScheme: "light",
+          background: "#FFFDF7",
+          backgroundImage: "radial-gradient(#E7E1D3 1px, transparent 1px)",
+          backgroundSize: "22px 22px",
+          color: "#2D2A26",
           fontFamily:
-            '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
+            '"Comic Sans MS", "Chalkboard SE", "Kaiti SC", "STKaiti", "KaiTi", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
         }}
       >
-        <div>
-          <p style={{ margin: "0 0 8px", fontSize: 17, fontWeight: 600 }}>画布没打开</p>
-          <p style={{ margin: "0 0 20px", fontSize: 14, color: "#9aa7bd" }}>
-            节点和生成好的图片视频都还在，点下面重新打开就能接着用。
-          </p>
-          <button
-            type="button"
-            onClick={hardReopenCanvas}
+        <style>{`.canvas-error-btn:active{transform:translate(1.5px,1.5px);box-shadow:none!important}`}</style>
+        <div
+          style={{
+            width: "100%",
+            maxWidth: 460,
+            padding: "24px 20px 20px",
+            textAlign: "left",
+            background: "#FFFDF7",
+            border: "2.5px solid #2D2A26",
+            borderRadius: "26px 32px 24px 30px / 28px 24px 32px 26px",
+            boxShadow: "4px 5px 0 #2D2A26",
+            boxSizing: "border-box",
+          }}
+        >
+          <p
             style={{
-              minHeight: 44,
-              padding: "10px 28px",
-              border: "none",
-              borderRadius: 999,
-              background: "#ffffff",
-              color: "#000000",
-              fontSize: 15,
-              fontWeight: 600,
-              cursor: "pointer",
+              margin: "0 0 6px",
+              fontSize: 21,
+              fontWeight: 800,
+              textAlign: "center",
+              color: "#2D2A26",
             }}
           >
-            重新打开画布
-          </button>
+            画布没打开
+          </p>
+          <p
+            style={{
+              margin: "0 0 14px",
+              fontSize: 13,
+              lineHeight: 1.6,
+              textAlign: "center",
+              color: "#6E665C",
+            }}
+          >
+            节点和生成好的图片视频都还在，点下面重新打开就能接着用。
+          </p>
+
+          <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "#6E665C" }}>
+            错误信息（已脱敏，可选中复制）
+          </p>
+          <div
+            role="alert"
+            aria-label="已脱敏的错误信息"
+            style={{
+              padding: "10px 12px",
+              background: "#FFF9EC",
+              border: "2px solid #2D2A26",
+              borderRadius: "14px 18px 15px 17px / 17px 15px 18px 14px",
+              boxShadow: "2px 2.5px 0 #2D2A26",
+              fontFamily:
+                "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+              fontSize: 12,
+              lineHeight: 1.55,
+              color: "#2D2A26",
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-word",
+              maxHeight: 180,
+              overflowY: "auto",
+              userSelect: "text",
+              WebkitUserSelect: "text",
+              cursor: "text",
+            }}
+          >
+            {this.state.errorText || "未知错误"}
+            {this.state.errorFrames ? (
+              <>
+                {"\n"}
+                <span style={{ color: "#6E665C" }}>{this.state.errorFrames}</span>
+              </>
+            ) : null}
+          </div>
+
+          <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+            <button
+              type="button"
+              className="canvas-error-btn"
+              aria-label="复制报错"
+              onClick={() => void this.copyErrorReport()}
+              style={{ ...btnBase, flex: 1, background: "#FFFFFF" }}
+            >
+              {this.state.copied ? "已复制 ✓" : "复制报错"}
+            </button>
+            <button
+              type="button"
+              className="canvas-error-btn"
+              aria-label="重新打开画布"
+              onClick={hardReopenCanvas}
+              style={{ ...btnBase, flex: 1.35, background: "#7CC4FA" }}
+            >
+              重新打开画布
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -90,10 +319,10 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, { failed: b
 
 // The stylesheet loads async (see client/index.html) so first
 // paint is never blocked white. Normally it beats this bundle and
-// is already applied. If it is still in flight, keep the dark
-// boot shell up for up to 1.5s rather than flashing an unstyled
-// plaza; after that mount anyway — critical inline styles keep
-// it dark and usable, and the sheet applies the moment it lands.
+// is already applied. If it is still in flight, keep the boot shell
+// up for up to 0.4s rather than flashing unstyled content; after
+// that mount anyway — critical inline styles keep it usable, and
+// the sheet applies the moment it lands.
 // A stylesheet error is recovered by the head script (cache-
 // busting reload), so mounting on error here only happens once
 // its retry budget is spent.
@@ -113,10 +342,15 @@ function waitForStylesheet(): Promise<void> {
   // A 404 stylesheet still gets an (empty) sheet object, so
   // require actual rules before calling it ready — otherwise the
   // retry counter clears every reload and CSS recovery loops.
-  const cssReady =
-    !link ||
-    link.media === "all" ||
-    Boolean(link.sheet && link.sheet.cssRules.length > 0);
+  // v0.11.3: file:// stylesheets can throw SecurityError on cssRules;
+  // never let that crash module startup before React mounts.
+  let ruleCount = 0;
+  try {
+    ruleCount = link?.sheet?.cssRules?.length ?? 0;
+  } catch {
+    ruleCount = 0;
+  }
+  const cssReady = !link || link.media === "all" || ruleCount > 0;
   if (cssReady) {
     clearRetryCounter();
     return Promise.resolve();
@@ -142,7 +376,7 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-22-wishpool-quota-doudian";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-22-v0.11.3-sketchbook-ed25519";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   createRoot(rootEl).render(

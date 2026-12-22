@@ -526,16 +526,97 @@ export type VerifyServerTokenResult =
   | { valid: true; payload: LicenseTokenPayload }
   | { valid: false; error: string };
 
+const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** UTF-8 encode with a manual fallback (never throws if TextEncoder is absent). */
+function utf8Encode(text: string): Uint8Array {
+  try {
+    if (typeof TextEncoder !== "undefined") return new TextEncoder().encode(text);
+  } catch {
+    /* fall through to manual encoder */
+  }
+  const out: number[] = [];
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < text.length) {
+      const c2 = text.charCodeAt((i += 1));
+      const cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
+      out.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    } else {
+      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+    }
+  }
+  return new Uint8Array(out);
+}
+
+/** UTF-8 decode with a manual fallback (never throws if TextDecoder is absent). */
+function utf8Decode(bytes: Uint8Array): string {
+  try {
+    if (typeof TextDecoder !== "undefined") return new TextDecoder().decode(bytes);
+  } catch {
+    /* fall through to manual decoder */
+  }
+  let out = "";
+  for (let i = 0; i < bytes.length; ) {
+    const b1 = bytes[i++] ?? 0;
+    if (b1 < 0x80) {
+      out += String.fromCharCode(b1);
+    } else if (b1 >= 0xc0 && b1 < 0xe0 && i < bytes.length) {
+      const b2 = bytes[i++] ?? 0;
+      out += String.fromCharCode(((b1 & 0x1f) << 6) | (b2 & 0x3f));
+    } else if (b1 >= 0xe0 && b1 < 0xf0 && i + 1 < bytes.length) {
+      const b2 = bytes[i++] ?? 0;
+      const b3 = bytes[i++] ?? 0;
+      out += String.fromCharCode(((b1 & 0x0f) << 12) | ((b2 & 0x3f) << 6) | (b3 & 0x3f));
+    } else if (b1 >= 0xf0 && i + 2 < bytes.length) {
+      const b2 = bytes[i++] ?? 0;
+      const b3 = bytes[i++] ?? 0;
+      const b4 = bytes[i++] ?? 0;
+      const cp = ((b1 & 0x07) << 18) | ((b2 & 0x3f) << 12) | ((b3 & 0x3f) << 6) | (b4 & 0x3f);
+      const off = cp - 0x10000;
+      out += String.fromCharCode(0xd800 + (off >> 10), 0xdc00 + (off & 0x3ff));
+    }
+  }
+  return out;
+}
+
 function base64ToBytes(input: string, allowUrlSafe = false): Uint8Array {
   let s = String(input ?? "").trim();
   if (allowUrlSafe || s.includes("-") || s.includes("_")) {
     s = s.replace(/-/g, "+").replace(/_/g, "/");
   }
   const pad = s.length % 4 ? "=".repeat(4 - (s.length % 4)) : "";
-  const bin = atob(s + pad);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
+  const normalized = s + pad;
+  // Prefer atob when present; fall back to a tiny pure-JS decoder so an
+  // old/quirky Android WebView can never crash on atob.
+  try {
+    if (typeof atob === "function") {
+      const bin = atob(normalized);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+      return out;
+    }
+  } catch {
+    /* fall through to the manual decoder (also throws on bad input) */
+  }
+  const clean = normalized.replace(/=+$/, "");
+  if (!clean || /[^A-Za-z0-9+/]/.test(clean)) throw new Error("invalid base64");
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    const idx = B64_ALPHABET.indexOf(clean[i] ?? "");
+    if (idx < 0) throw new Error("invalid base64");
+    buffer = (buffer << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buffer >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(out);
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -545,7 +626,7 @@ function bytesToHex(bytes: Uint8Array): string {
 }
 
 async function sha256HexText(text: string): Promise<string> {
-  const data = new TextEncoder().encode(text);
+  const data = utf8Encode(text);
   try {
     const subtle = globalThis.crypto?.subtle;
     if (subtle && typeof subtle.digest === "function") {
@@ -640,13 +721,13 @@ export async function verifyServerToken(
   let payload: Record<string, unknown>;
   try {
     const header = JSON.parse(
-      new TextDecoder().decode(base64ToBytes(headerPart, true)),
+      utf8Decode(base64ToBytes(headerPart, true)),
     ) as Record<string, unknown>;
     if (!header || header.alg !== "Ed25519" || header.typ !== "MLT") {
       return { valid: false, error: "令牌格式错误" };
     }
     payload = JSON.parse(
-      new TextDecoder().decode(base64ToBytes(payloadPart, true)),
+      utf8Decode(base64ToBytes(payloadPart, true)),
     ) as Record<string, unknown>;
   } catch {
     return { valid: false, error: "令牌格式错误" };
@@ -674,7 +755,7 @@ export async function verifyServerToken(
     return { valid: false, error: "令牌签名无效" };
   }
   if (sigBytes.length !== 64) return { valid: false, error: "令牌签名无效" };
-  const signingInput = new TextEncoder().encode(`${headerPart}.${payloadPart}`);
+  const signingInput = utf8Encode(`${headerPart}.${payloadPart}`);
   const sigOk = await verifyEd25519Signature(spkiBytes, sigBytes, signingInput);
   if (!sigOk) return { valid: false, error: "令牌签名无效" };
 
@@ -802,18 +883,26 @@ export function createNativeLicenseStorage(
 }
 
 export function hasNativeEncryptedLicenseStorage(): boolean {
-  const android = bridgeWindow()?.MuseAndroid;
-  return Boolean(
-    android &&
-      typeof android.loadLicenseRecord === "function" &&
-      typeof android.saveLicenseRecord === "function",
-  );
+  try {
+    const android = bridgeWindow()?.MuseAndroid;
+    return Boolean(
+      android &&
+        typeof android.loadLicenseRecord === "function" &&
+        typeof android.saveLicenseRecord === "function",
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Prefer the Android encrypted native bridge; localStorage elsewhere. */
 export function createPreferredLicenseStorage(): LicenseKeyValueStorage | null {
-  const native = createNativeLicenseStorage(bridgeWindow()?.MuseAndroid);
-  if (native) return native;
+  try {
+    const native = createNativeLicenseStorage(bridgeWindow()?.MuseAndroid);
+    if (native) return native;
+  } catch {
+    /* bridge quirks must never crash app startup: use localStorage */
+  }
   return defaultStorage();
 }
 
@@ -1632,20 +1721,36 @@ let singletonLoading: Promise<LicenseManager> | null = null;
 export function getLicenseManager(): Promise<LicenseManager> {
   if (singletonManager) return Promise.resolve(singletonManager);
   if (!singletonLoading) {
-    singletonLoading = resolveMachineIdentity().then((ident) => {
-      const storage = createPreferredLicenseStorage();
-      if (hasNativeEncryptedLicenseStorage()) {
-        // v0.11.2: migrate any existing valid localStorage record into the
-        // Android encrypted native store and delete the plaintext copy.
-        migrateLegacyLicenseStorage(storage, ident.machineId, defaultStorage());
-      }
-      singletonManager = new LicenseManager({
-        storage,
-        machineId: ident.machineId,
-        machineLabel: ident.machineLabel,
-        integrityOk: ident.integrityOk !== false,
+    singletonLoading = resolveMachineIdentity()
+      .catch(() => fallbackMachineIdentity(defaultStorage()))
+      .then((ident) => {
+        let storage: LicenseKeyValueStorage | null = null;
+        try {
+          storage = createPreferredLicenseStorage();
+        } catch {
+          storage = defaultStorage();
+        }
+        try {
+          if (hasNativeEncryptedLicenseStorage()) {
+            // v0.11.2: migrate any existing valid localStorage record into the
+            // Android encrypted native store and delete the plaintext copy.
+            migrateLegacyLicenseStorage(storage, ident.machineId, defaultStorage());
+          }
+        } catch {
+          /* migration is best-effort; never block license manager creation */
+        }
+        singletonManager = new LicenseManager({
+          storage,
+          machineId: ident.machineId,
+          machineLabel: ident.machineLabel,
+          integrityOk: ident.integrityOk !== false,
+        });
+        return singletonManager;
       });
-      return singletonManager;
+    singletonLoading.catch((e) => {
+      // Last-resort guard: never leave callers hanging on a rejected promise.
+      console.error("license manager init failed", e);
+      singletonLoading = null;
     });
   }
   return singletonLoading;

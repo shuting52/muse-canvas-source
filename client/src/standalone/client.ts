@@ -63,13 +63,38 @@ export const spaceQueryClient = new QueryClient({
 });
 
 export function bytesToBase64(bytes: Uint8Array): string {
-  const decoder = new TextDecoder("latin1");
   let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += decoder.decode(bytes.subarray(i, i + chunkSize));
+  try {
+    if (typeof TextDecoder !== "undefined") {
+      const decoder = new TextDecoder("latin1");
+      const chunkSize = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        binary += decoder.decode(bytes.subarray(i, i + chunkSize));
+      }
+    } else {
+      throw new Error("no TextDecoder");
+    }
+  } catch {
+    binary = "";
+    for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i] ?? 0);
   }
-  return btoa(binary);
+  try {
+    if (typeof btoa === "function") return btoa(binary);
+  } catch {
+    /* fall through to manual encoder */
+  }
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b1 = bytes[i] ?? 0;
+    const b2 = bytes[i + 1] ?? 0;
+    const b3 = bytes[i + 2] ?? 0;
+    out += chars[b1 >> 2] ?? "";
+    out += chars[((b1 & 3) << 4) | (b2 >> 4)] ?? "";
+    out += i + 1 < bytes.length ? chars[((b2 & 15) << 2) | (b3 >> 6)] ?? "" : "=";
+    out += i + 2 < bytes.length ? chars[b3 & 63] ?? "" : "=";
+  }
+  return out;
 }
 
 export async function fileToBase64(

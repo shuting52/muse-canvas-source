@@ -307,7 +307,8 @@ class MainActivity : Activity() {
 
             // ---- Muse.ai login bridge ----
             @android.webkit.JavascriptInterface
-            fun getMuseAuthStatus(): String = museAuthStatusJson()
+            fun getMuseAuthStatus(): String =
+                runCatching { museAuthStatusJson() }.getOrDefault("{}")
 
             @android.webkit.JavascriptInterface
             fun setMuseAuthStatus(json: String) {
@@ -330,7 +331,8 @@ class MainActivity : Activity() {
 
             /** Configured Muse space slug (synced with localStorage). */
             @android.webkit.JavascriptInterface
-            fun getMuseSpaceSlug(): String = MuseSpace.getSlug(this@MainActivity)
+            fun getMuseSpaceSlug(): String =
+                runCatching { MuseSpace.getSlug(this@MainActivity) }.getOrDefault("")
 
             @android.webkit.JavascriptInterface
             fun setMuseSpaceSlug(slug: String) {
@@ -396,7 +398,7 @@ class MainActivity : Activity() {
             /** Current native muse.ai session snapshot JSON (cookies/token/profile). */
             @android.webkit.JavascriptInterface
             fun getMuseAccountSnapshot(): String =
-                MuseAccountPool.snapshot(this@MainActivity).toString()
+                runCatching { MuseAccountPool.snapshot(this@MainActivity).toString() }.getOrDefault("{}")
 
             /** Switch the native session to one pool account (cookies + token + profile). */
             @android.webkit.JavascriptInterface
@@ -506,29 +508,33 @@ class MainActivity : Activity() {
              * debuggable } — privacy-safe hashed identity + tamper flag.
              */
             @android.webkit.JavascriptInterface
-            fun getLicenseMachine(): String = LicenseBridge.identityJson(this@MainActivity)
+            fun getLicenseMachine(): String =
+                runCatching { LicenseBridge.identityJson(this@MainActivity) }.getOrElse {
+                    "{\"machineId\":\"unknown\",\"machineLabel\":\"\",\"integrityOk\":false,\"tampered\":true,\"debuggable\":false}"
+                }
 
             /** v0.11.2: true only when signed with our pinned release cert. */
             @android.webkit.JavascriptInterface
             fun verifyAppIntegrity(): Boolean =
-                LicenseBridge.verifyAppIntegrity(this@MainActivity)
+                runCatching { LicenseBridge.verifyAppIntegrity(this@MainActivity) }.getOrDefault(false)
 
             /** v0.11.2: informational only (never blocks licensing). */
             @android.webkit.JavascriptInterface
-            fun isDebuggable(): Boolean = LicenseBridge.isDebuggable(this@MainActivity)
+            fun isDebuggable(): Boolean =
+                runCatching { LicenseBridge.isDebuggable(this@MainActivity) }.getOrDefault(false)
 
             /** v0.11.2: encrypted native license record (AES-256-GCM). */
             @android.webkit.JavascriptInterface
             fun saveLicenseRecord(json: String): Boolean =
-                LicenseBridge.saveLicenseRecord(this@MainActivity, json)
+                runCatching { LicenseBridge.saveLicenseRecord(this@MainActivity, json) }.getOrDefault(false)
 
             @android.webkit.JavascriptInterface
             fun loadLicenseRecord(): String =
-                LicenseBridge.loadLicenseRecord(this@MainActivity)
+                runCatching { LicenseBridge.loadLicenseRecord(this@MainActivity) }.getOrDefault("")
 
             @android.webkit.JavascriptInterface
             fun clearLicenseRecord(): Boolean =
-                LicenseBridge.clearLicenseRecord(this@MainActivity)
+                runCatching { LicenseBridge.clearLicenseRecord(this@MainActivity) }.getOrDefault(false)
 
             /**
              * Non-blocking POST JSON to the license server(s). Enqueues on the

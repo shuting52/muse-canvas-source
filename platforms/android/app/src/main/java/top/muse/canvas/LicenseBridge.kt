@@ -156,14 +156,20 @@ object LicenseBridge {
         (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     fun identityJson(context: Context): String {
-        val integrityOk = verifyAppIntegrity(context)
-        return JSONObject()
-            .put("machineId", machineId(context))
-            .put("machineLabel", displayCode(context))
-            .put("integrityOk", integrityOk)
-            .put("tampered", !integrityOk)
-            .put("debuggable", isDebuggable(context))
-            .toString()
+        val integrityOk = runCatching { verifyAppIntegrity(context) }.getOrDefault(false)
+        val deviceId = runCatching { machineId(context) }.getOrElse { "unknown" }
+        val deviceLabel = runCatching { displayCode(context) }.getOrDefault("")
+        return try {
+            JSONObject()
+                .put("machineId", deviceId)
+                .put("machineLabel", deviceLabel)
+                .put("integrityOk", integrityOk)
+                .put("tampered", !integrityOk)
+                .put("debuggable", isDebuggable(context))
+                .toString()
+        } catch (_: Throwable) {
+            "{\"machineId\":\"unknown\",\"machineLabel\":\"\",\"integrityOk\":false,\"tampered\":true,\"debuggable\":false}"
+        }
     }
 
     /* ------------------------------------------------------------------ */
