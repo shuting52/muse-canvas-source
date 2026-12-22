@@ -201,11 +201,40 @@ button {
     0 0 0 1px rgba(125, 211, 252, 0.2),
     0 0 36px rgba(79, 70, 229, 0.24);
   transform-origin: var(--lg-menu-origin, top right);
-  animation: lg-menu-morph 0.26s cubic-bezier(0.34, 1.45, 0.64, 1);
+  animation: lg-menu-morph 0.32s cubic-bezier(0.32, 1.48, 0.52, 1);
   will-change: transform, opacity;
+}
+.lg-menu-popup.lg-menu-closing {
+  animation: lg-menu-collapse 0.15s cubic-bezier(0.4, 0, 0.9, 0.5) forwards;
+  pointer-events: none;
 }
 .lg-menu-popup::-webkit-scrollbar {
   display: none;
+}
+/* v0.9.4: single shared liquid highlight pill that slides row → row. */
+.lg-menu-highlight {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  border-radius: 14px;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.2), rgba(125, 211, 252, 0.14)),
+    var(--lg-menu-item-tint, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    0 4px 14px rgba(8, 145, 178, 0.2);
+  transition:
+    transform 0.26s cubic-bezier(0.32, 1.38, 0.52, 1),
+    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
+  will-change: transform, width, height, opacity;
+}
+.lg-menu-highlight.lg-on {
+  opacity: 1;
 }
 .lg-menu-clear {
   background:
@@ -214,6 +243,7 @@ button {
 }
 .lg-menu-item {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -228,19 +258,15 @@ button {
   outline: none;
   user-select: none;
   -webkit-tap-highlight-color: transparent;
-  transition: background 0.16s ease, color 0.16s ease, transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition: background 0.16s ease, color 0.16s ease, transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .lg-menu-item:active {
-  transform: scale(0.985);
+  transform: scale(0.955);
 }
 .lg-menu-item:hover,
 .lg-menu-item:focus-visible {
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.18), rgba(125, 211, 252, 0.12)),
-    var(--lg-menu-item-tint, transparent);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.38),
-    0 4px 14px rgba(8, 145, 178, 0.18);
+  background: transparent;
+  box-shadow: none;
 }
 .lg-menu-item.lg-menu-current,
 .lg-menu-item.lg-menu-checked {
@@ -355,13 +381,27 @@ button {
   height: 20px;
 }
 @keyframes lg-menu-morph {
-  from {
-    transform: scale(0.86) translateY(6px);
+  0% {
+    transform: scale(0.58) translateY(-4px);
     opacity: 0;
   }
-  to {
+  58% {
+    transform: scale(1.035) translateY(0);
+    opacity: 1;
+  }
+  100% {
     transform: scale(1) translateY(0);
     opacity: 1;
+  }
+}
+@keyframes lg-menu-collapse {
+  from {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+  to {
+    transform: scale(0.62) translateY(-3px);
+    opacity: 0;
   }
 }
 
@@ -426,9 +466,35 @@ button {
   pointer-events: none;
   will-change: transform, width;
   transition:
-    transform 0.32s cubic-bezier(0.34, 1.38, 0.64, 1),
-    width 0.32s cubic-bezier(0.34, 1.38, 0.64, 1),
+    transform 0.34s cubic-bezier(0.32, 1.38, 0.52, 1),
+    width 0.34s cubic-bezier(0.32, 1.38, 0.52, 1),
     opacity 0.18s ease;
+}
+/* While dragging the pill tracks the finger with zero lag. */
+.lg-pill.lg-pill-dragging {
+  transition: none;
+  background:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.46), rgba(125, 211, 252, 0.22) 55%, rgba(34, 211, 238, 0.18)),
+    rgba(34, 211, 238, 0.18);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.72),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+    0 8px 22px rgba(34, 211, 238, 0.3);
+  will-change: transform, width;
+}
+@keyframes lg-segment-snap {
+  0% {
+    transform: scale(0.9);
+  }
+  55% {
+    transform: scale(1.08);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.lg-segment-item.lg-snap .lg-segment-label {
+  animation: lg-segment-snap 0.34s cubic-bezier(0.32, 1.48, 0.52, 1);
 }
 .lg-item {
   position: relative;
@@ -458,6 +524,12 @@ button {
    the track is max-content wide, inline-flex, one crisp horizontal line. */
 .lg-segmented {
   white-space: nowrap;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.lg-segmented.lg-dragging {
+  cursor: grabbing;
 }
 .lg-segmented .lg-track {
   display: inline-flex;
@@ -540,14 +612,29 @@ button {
     0 0 16px rgba(125, 211, 252, 0.28);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  transform-origin: center bottom;
   transition:
-    transform 0.46s cubic-bezier(0.3, 1.35, 0.45, 1),
-    width 0.42s cubic-bezier(0.3, 1.35, 0.45, 1),
+    transform 0.44s cubic-bezier(0.32, 1.38, 0.52, 1),
+    width 0.42s cubic-bezier(0.32, 1.38, 0.52, 1),
     opacity 0.18s ease;
 }
+/* Finger-driven droplet lens: zero CSS lag while dragging. */
 .lg-tabbar .lg-pill-dragging {
-  transition: transform 0.05s linear, width 0.08s linear;
+  transition: none;
+  border-color: rgba(255, 255, 255, 0.5);
+}
+@keyframes lg-tab-bounce {
+  0% {
+    transform: translateY(2px) scale(0.84);
+  }
+  55% {
+    transform: translateY(-3px) scale(1.12);
+  }
+  100% {
+    transform: translateY(-1px) scale(1.04);
+  }
+}
+.lg-tabbar .lg-tab-item.lg-bounce .lg-tab-icon {
+  animation: lg-tab-bounce 0.36s cubic-bezier(0.32, 1.48, 0.52, 1);
 }
 .lg-tabbar .lg-tab-item {
   position: relative;
@@ -801,6 +888,9 @@ button {
   .glass-pop,
   .glass-pop-center,
   .lg-menu-popup,
+  .lg-menu-highlight,
+  .lg-segment-item.lg-snap .lg-segment-label,
+  .lg-tabbar .lg-tab-item.lg-bounce .lg-tab-icon,
   .home-tabbar-dock,
   .sheet-up,
   .voice-listening,
@@ -1051,8 +1141,14 @@ button {
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:hover,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:focus-visible {
-  background: linear-gradient(135deg, rgba(51, 168, 255, 0.16), rgba(15, 122, 245, 0.1));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  background: transparent;
+  box-shadow: none;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-highlight {
+  background: linear-gradient(135deg, rgba(51, 168, 255, 0.2), rgba(15, 122, 245, 0.12));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 4px 14px rgba(15, 122, 245, 0.16);
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-current,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-checked {

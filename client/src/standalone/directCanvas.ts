@@ -633,6 +633,7 @@ export function materializeDirectNode(spec: DirectCanvasNodeSpec, fallbackIndex 
     genStage: "none",
     sampleNodeId: "",
     locked: false,
+    scale: 1,
     refSemantics: {
       product: true,
       person: true,

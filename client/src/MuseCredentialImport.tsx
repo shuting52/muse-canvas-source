@@ -6,18 +6,12 @@
 // taps 「验证并绑定」. The native bridge writes the credentials and this panel
 // immediately probes POST /s/.../actions + GET /api/me — the UI only reports
 // 「已连接」 after Muse's own server accepts the credentials.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   testMuseDirectChannel,
   type MuseDirectStep,
   type MuseDirectTestResult,
 } from "./standalone/museDirect";
-import {
-  DEFAULT_MUSE_SPACE_SLUG,
-  getMuseSpaceSlug,
-  saveAndTestMuseSpaceSlug,
-  subscribeMuseSpaceSlug,
-} from "./standalone/museClient";
 import { useMuseAuth } from "./useMuseAuth";
 
 type Tone = "info" | "ok" | "warn" | "err";
@@ -41,23 +35,9 @@ export function MuseCredentialImport({
   const [raw, setRaw] = useState("");
   const [message, setMessage] = useState("");
   const [tone, setTone] = useState<Tone>("info");
-  const [spaceSlug, setSpaceSlug] = useState(() => muse.spaceSlug || getMuseSpaceSlug());
-  const [spaceOpen, setSpaceOpen] = useState(false);
-  const [spaceInput, setSpaceInput] = useState(() => getMuseSpaceSlug());
-  const [spaceBusy, setSpaceBusy] = useState(false);
-  const [spaceMessage, setSpaceMessage] = useState("");
-  const [spaceTone, setSpaceTone] = useState<Tone>("info");
   const [directBusy, setDirectBusy] = useState(false);
   const [directSteps, setDirectSteps] = useState<MuseDirectStep[]>([]);
   const [directResult, setDirectResult] = useState<MuseDirectTestResult | null>(null);
-  // Keep the displayed slug in sync with localStorage / native pref changes.
-  useEffect(() => {
-    setSpaceSlug(muse.spaceSlug || getMuseSpaceSlug());
-  }, [muse.spaceSlug, muse.loggedIn, muse.spaceAccess]);
-  useEffect(() => {
-    return subscribeMuseSpaceSlug(() => setSpaceSlug(getMuseSpaceSlug()));
-  }, []);
-
   // 「测试直连通道」: live bootstrap + Noise XX handshake + channel probe.
   const runDirectTest = async () => {
     if (directBusy) return;
@@ -87,23 +67,6 @@ export function MuseCredentialImport({
       : status === "warn"
         ? "text-amber-200"
         : "text-rose-200";
-
-  const testSpace = async (value: string) => {
-    setSpaceBusy(true);
-    setSpaceMessage("");
-    try {
-      const res = await saveAndTestMuseSpaceSlug(value);
-      setSpaceSlug(getMuseSpaceSlug());
-      if (res.slug) setSpaceInput(res.slug);
-      setSpaceTone(res.tone);
-      setSpaceMessage(res.message);
-    } catch (e) {
-      setSpaceTone("err");
-      setSpaceMessage(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSpaceBusy(false);
-    }
-  };
 
   const show = (text: string, nextTone: Tone) => {
     setMessage(text);
@@ -144,10 +107,9 @@ export function MuseCredentialImport({
           ? `Cookie-Editor JSON × ${res.count}`
           : `Cookie × ${res.count}`;
     const st = res.status;
-    const activeSlug = st?.spaceSlug || getMuseSpaceSlug();
     if (st?.loggedIn && st.spaceAccess) {
       show(
-        `验证成功（${kindLabel}）：已连接 Muse 空间「${activeSlug}」，可以直接开始生成。`,
+        `验证成功（${kindLabel}）：已连接 Muse 空间，可以直接开始生成。`,
         "ok",
       );
       setRaw("");
@@ -231,65 +193,6 @@ export function MuseCredentialImport({
           空间模式（可访问 Muse 空间时）能力更全；直连协议按公开开源实现编写，若 Muse 调整接口，上面的测试会逐步显示卡在哪一步。
         </p>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11px] leading-relaxed text-[var(--dim)]">
-        <span>
-          当前空间：<code className="text-cyan-200">{spaceSlug}</code>
-        </span>
-        <button
-          type="button"
-          aria-label="更换 Muse 空间地址"
-          aria-expanded={spaceOpen}
-          onClick={() => {
-            setSpaceOpen((v) => !v);
-            setSpaceInput(getMuseSpaceSlug());
-            setSpaceMessage("");
-          }}
-          className="text-cyan-200 underline underline-offset-2"
-        >
-          {spaceOpen ? "收起空间地址" : "更换空间地址"}
-        </button>
-      </div>
-      {spaceOpen && (
-        <div className="mt-2 rounded-2xl border border-white/10 bg-black/25 p-3">
-          <p className="text-[11px] leading-relaxed text-[var(--dim)]">
-            填你自己的 Muse 空间链接或 slug（例如 <code>https://muse.ai/s/my-canvas</code> 或{" "}
-            <code>my-canvas</code>），保存后会立即检测该空间。
-          </p>
-          <input
-            aria-label="更换 Muse 空间地址或 Slug 输入框"
-            value={spaceInput}
-            onChange={(e) => {
-              setSpaceInput(e.target.value);
-              if (spaceMessage) setSpaceMessage("");
-            }}
-            placeholder={`my-canvas 或 https://muse.ai/s/my-canvas（默认 ${DEFAULT_MUSE_SPACE_SLUG}）`}
-            autoComplete="off"
-            spellCheck={false}
-            className="mt-2 min-h-10 w-full rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-[12px] text-white outline-none placeholder:text-white/25 focus:border-cyan-300"
-          />
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              aria-label="保存并检测新的 Muse 空间地址"
-              disabled={spaceBusy}
-              onClick={() => void testSpace(spaceInput)}
-              className="min-h-9 rounded-full bg-cyan-300 px-4 text-xs font-bold text-black disabled:opacity-60"
-            >
-              {spaceBusy ? "检测中…" : "保存并检测"}
-            </button>
-          </div>
-          {spaceMessage && (
-            <p
-              role="status"
-              className={`mt-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${
-                TONE_CLASS[spaceTone]
-              }`}
-            >
-              {spaceMessage}
-            </p>
-          )}
-        </div>
-      )}
       <button
         type="button"
         aria-expanded={open}

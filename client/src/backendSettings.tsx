@@ -21,60 +21,25 @@ import {
   setStoredApiToken,
 } from "./standalone/backend";
 import {
-  DEFAULT_MUSE_SPACE_SLUG,
   getMuseSpaceActionsUrl,
   getMuseSpaceSlug,
   hasNativeMuseBridge,
   isInsideMuseSpace,
   logoutMuse,
   openMuseLogin,
-  saveAndTestMuseSpaceSlug,
-  subscribeMuseSpaceSlug,
-  type MuseSpaceTestTone,
 } from "./standalone/museClient";
 import { useMuseAuth } from "./useMuseAuth";
 import { MuseCredentialImport } from "./MuseCredentialImport";
-
-const SPACE_TONE_CLASS: Record<MuseSpaceTestTone, string> = {
-  ok: "border-emerald-300/30 bg-emerald-400/10 text-emerald-100",
-  warn: "border-amber-300/30 bg-amber-300/10 text-amber-100",
-  err: "border-rose-300/30 bg-rose-400/10 text-rose-100",
-};
 
 export function BackendSettings({ onClose }: { onClose: () => void }) {
   const [base, setBase] = useState(() => getStoredApiBase());
   const [token, setToken] = useState(() => getStoredApiToken());
   const [saved, setSaved] = useState(false);
-  const [spaceSlug, setSpaceSlug] = useState(() => getMuseSpaceSlug());
-  const [spaceInput, setSpaceInput] = useState(() => getMuseSpaceSlug());
-  const [spaceBusy, setSpaceBusy] = useState(false);
-  const [spaceTone, setSpaceTone] = useState<MuseSpaceTestTone | "">("");
-  const [spaceMsg, setSpaceMsg] = useState("");
+  const [spaceSlug] = useState(() => getMuseSpaceSlug());
   const { muse, refreshing, refresh } = useMuseAuth();
   const endpoint = resolveActionEndpoint(base.trim());
   const localMode = isLocalStandaloneMode();
   const nativeBridge = hasNativeMuseBridge();
-
-  useEffect(() => {
-    return subscribeMuseSpaceSlug(() => setSpaceSlug(getMuseSpaceSlug()));
-  }, []);
-
-  const runSpaceTest = async (value: string) => {
-    setSpaceBusy(true);
-    setSpaceMsg("");
-    try {
-      const res = await saveAndTestMuseSpaceSlug(value);
-      setSpaceSlug(getMuseSpaceSlug());
-      if (res.slug) setSpaceInput(res.slug);
-      setSpaceTone(res.tone);
-      setSpaceMsg(res.message);
-    } catch (e) {
-      setSpaceTone("err");
-      setSpaceMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSpaceBusy(false);
-    }
-  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -237,64 +202,6 @@ export function BackendSettings({ onClose }: { onClose: () => void }) {
               {hasConfiguredApiKey() ? " 本机已保存 API Key，可在画布内用自有 Key 生成。" : ""}
             </p>
           )}
-
-          {/* ---- Muse 空间地址 / Slug（可配置 + 自动探测） ---- */}
-          <section
-            className="mt-4 rounded-[22px] border border-violet-300/20 bg-violet-400/[0.06] p-4"
-            aria-label="Muse 空间地址 / Slug"
-          >
-            <p className="text-sm font-bold">Muse 空间地址 / Slug</p>
-            <p className="mt-0.5 text-xs leading-relaxed text-[var(--dim)]">
-              可填空间 slug（如 <code>my-canvas</code>）或完整链接（
-              <code>https://muse.ai/s/my-canvas</code> 或 <code>.../actions</code>）。当前生效：
-              <code className="text-cyan-200">{spaceSlug}</code>
-            </p>
-            <input
-              aria-label="Muse 空间地址 / Slug 输入框"
-              value={spaceInput}
-              onChange={(e) => {
-                setSpaceInput(e.target.value);
-                setSpaceMsg("");
-              }}
-              placeholder={`例如 my-canvas 或 https://muse.ai/s/my-canvas（默认 ${DEFAULT_MUSE_SPACE_SLUG}）`}
-              autoComplete="off"
-              spellCheck={false}
-              className="mt-2 min-h-11 w-full rounded-2xl border border-white/15 bg-black/30 px-4 py-2.5 text-sm outline-none focus:border-cyan-300"
-            />
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                aria-label="保存并检测 Muse 空间地址"
-                disabled={spaceBusy}
-                onClick={() => void runSpaceTest(spaceInput)}
-                className="min-h-10 rounded-full bg-cyan-300 px-4 py-2 text-sm font-bold text-black disabled:opacity-60"
-              >
-                {spaceBusy ? "检测中…" : "保存并检测"}
-              </button>
-              <button
-                type="button"
-                aria-label="恢复默认 Muse 空间地址"
-                disabled={spaceBusy}
-                onClick={() => {
-                  setSpaceInput(DEFAULT_MUSE_SPACE_SLUG);
-                  void runSpaceTest(DEFAULT_MUSE_SPACE_SLUG);
-                }}
-                className="min-h-10 rounded-full bg-white/10 px-4 py-2 text-sm disabled:opacity-60"
-              >
-                恢复默认
-              </button>
-            </div>
-            {spaceMsg && (
-              <p
-                role="status"
-                className={`mt-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${
-                  spaceTone ? SPACE_TONE_CLASS[spaceTone] : "border-white/10 text-white/70"
-                }`}
-              >
-                {spaceMsg}
-              </p>
-            )}
-          </section>
 
           <label className="mt-4 block">
             <span className="mb-1 block text-sm font-semibold">

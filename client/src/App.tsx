@@ -26,7 +26,12 @@ type ReactNode,
 import { useQuery } from "@tanstack/react-query";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
-import { ActionError } from "./standalone/backend";
+import { ActionError, getMuseConnectionMode } from "./standalone/backend";
+import {
+  mergeJobsIntoNodes,
+  serverGenerationSnapshotIsStale,
+  type MergeJobLike,
+} from "./standalone/jobMerge";
 import type { DirectCanvasOp } from "./standalone/directCanvas";
 import { openMuseLogin, getCachedMuseAuth, subscribeMuseAuth } from "./standalone/museClient";
 import {
@@ -5287,6 +5292,8 @@ export function CanvasWorkspace({
   const toastTimerRef = useRef<number | undefined>(undefined);
   const genJobsRef = useRef<GenJob[]>([]);
   const mergeJobsRef = useRef<((jobs: GenJob[]) => void) | null>(null);
+  // (jobId:nodeId) already announced as 已填回 — one toast per completed job.
+  const notifiedJobKeysRef = useRef<Set<string>>(new Set());
   // Poster backfill bookkeeping: which missing posters we already
   // asked the server about, and which the client extractor tried.
   const posterSeenRef = useRef(new Set<string>());
@@ -8421,204 +8428,31 @@ export function CanvasWorkspace({
   const mergeJobs = useCallback(
     (jobs: GenJob[]) => {
       setGenJobs(jobs);
-      let changed = false;
-      const finishedTitles: string[] = [];
-      {
-        let next = stateRef.current.nodes;
-        for (const job of jobs) {
-          const node = next.find((n) => n.id === job.nodeId);
-          if (!node) continue;
-          const mine =
-            node.generationJobId === job.id ||
-            (node.status === "generating" && !node.generationJobId);
-          if (!mine) continue;
-          if (job.status === "done") {
-            const patch: Partial<CanvasNode> = {
-              status: "done",
-              generationError: "",
-              generationJobId: job.id,
-              generationStartedAt: null,
-            };
-            if (job.resultMediaUrl) {
-              patch.mediaUrl = job.resultMediaUrl;
-              patch.posterUrl = job.resultPosterUrl;
-              patch.thumbUrl = job.resultThumbUrl;
-              patch.localOnly = false;
-            }
-            if (job.nodeType === "text" && job.resultText.trim()) patch.content = job.resultText;
-            if (job.nodeType === "script" && job.resultShots.length) patch.shots = job.resultShots;
-            const already =
-              node.status === "done" &&
-              node.generationJobId === job.id &&
-              node.posterUrl === (job.resultMediaUrl ? job.resultPosterUrl : node.posterUrl) &&
-              node.thumbUrl === (job.resultMediaUrl ? job.resultThumbUrl : node.thumbUrl);
-            if (!already) {
-              changed = true;
-              if (node.status === "generating") finishedTitles.push(node.title);
-              // A/B 保留旧版 (client mirror of the server archive):
-              // the outgoing take stays in versions, never lost.
-              const outgoingChanged =
-                (job.resultMediaUrl &&
-                  node.mediaUrl &&
-                  node.mediaUrl !== job.resultMediaUrl) ||
-                (job.nodeType === "text" &&
-                  job.resultText.trim() &&
-                  node.content.trim() &&
-                  node.content !== job.resultText);
-              if (outgoingChanged) {
-                const archiveId = `ver-${job.id}`.slice(0, 80);
-                patch.versions = [
-                  {
-                    id: archiveId,
-                    label: node.version || `旧版 ${node.versions.length + 1}`,
-                    mediaUrl: node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl,
-                    posterUrl: node.posterUrl,
-                    thumbUrl: node.thumbUrl,
-                    content: node.content,
-                    version: node.version,
-                    createdAt: new Date().toISOString(),
-                    jobId: node.generationJobId ?? "",
-                  },
-                  ...node.versions.filter((v) => v.id !== archiveId),
-                ].slice(0, 20);
-              }
-              next = next.map((n) => (n.id === node.id ? { ...n, ...patch } : n));
-            }
-            // Extra images (count > 1) become sibling nodes, with the
-            // same deterministic ids the server used on write-back.
-            job.extraMediaUrls.forEach((url, i) => {
-              const siblingId = `${job.nodeId}-extra-${job.id}-${i + 1}`.slice(0, 64);
-              if (next.some((n) => n.id === siblingId || n.mediaUrl === url)) return;
-              changed = true;
-              const base = next.find((n) => n.id === job.nodeId) ?? node;
-              next = [
-                ...next,
-                {
-                  ...base,
-                  id: siblingId,
-                  title: `${base.title} ${i + 2}`,
-                  mediaUrl: url,
-                  posterUrl: "",
-                  thumbUrl: "",
-                  x: base.x + 380 * (i + 1),
-                  groupId: null,
-                  generationJobId: null,
-                },
-              ];
-            });
-          } else if (job.status === "awaiting-backfill") {
-            // 生成与回传解耦： result generated + staged, not yet on
-            // the node. Surface 待回传 with a retry entry (detail
-            // panel / generator), never as a plain failure to rerun.
-            const message =
-              job.error ||
-              "结果已生成并暂存，待回传到节点。点节点详情里的「重试回传」，不用重新生成、不耗额度。";
-            if (node.status !== "failed" || node.generationError !== message) {
-              changed = true;
-              next = next.map((n) =>
-                n.id === node.id
-                  ? {
-                      ...n,
-                      status: "failed" as const,
-                      generationError: message,
-                      generationJobId: job.id,
-                      generationStartedAt: null,
-                    }
-                  : n,
-              );
-            }
-          } else if (job.status === "cancelled") {
-            // User stopped it: node back to draft, no error banner,
-            // and the late backfill (if any) never lands.
-            if (node.status === "generating") {
-              changed = true;
-              next = next.map((n) =>
-                n.id === node.id
-                  ? { ...n, status: "draft" as const, generationError: "", generationStartedAt: null }
-                  : n,
-              );
-            }
-          } else if (job.status === "failed") {
-            if (node.status !== "failed" || node.generationError !== job.error) {
-              changed = true;
-              next = next.map((n) =>
-                n.id === node.id
-                  ? {
-                      ...n,
-                      status: "failed" as const,
-                      generationError: job.error || "生成失败，再试一次。",
-                      generationJobId: job.id,
-                      generationStartedAt: null,
-                    }
-                  : n,
-              );
-            }
-          } else if (node.status !== "generating" || node.generationJobId !== job.id) {
-            // queued/running: keep the node in 生成中 (also restores
-            // the state after a refresh mid-generation).
-            changed = true;
-            next = next.map((n) =>
-              n.id === node.id
-                ? {
-                    ...n,
-                    status: "generating" as const,
-                    generationJobId: job.id,
-                    generationStartedAt: n.generationStartedAt ?? job.createdAt,
-                  }
-                : n,
-            );
-          }
+      const cur = stateRef.current.nodes;
+      const res = mergeJobsIntoNodes(cur, jobs as unknown as MergeJobLike[], notifiedJobKeysRef.current);
+      if (res.changed) {
+        setNodes(res.nodes as CanvasNode[]);
+        // Server mode persists completion server-side; direct/local modes keep
+        // the canvas in localStorage, so the finished node MUST be saved here
+        // (otherwise the Agent-panel canvas poll reads the stale 生成中 doc
+        // and replays the done job forever → infinite toast + stuck spinner).
+        try {
+          const mode = getMuseConnectionMode();
+          if (mode === "direct" || mode === "local") markDirty();
+        } catch {
+          /* ignore connection-mode probe */
         }
-        // 生成配置 hub nodes mirror their downstream job's state so
-        // the card shows 生成中/排队/失败/已停止 truthfully.
-        for (const job of jobs) {
-          const mirrors = next.filter(
-            (n) => n.type === "config" && n.id !== job.nodeId && n.generationJobId === job.id,
-          );
-          for (const mirror of mirrors) {
-            const patch: Partial<CanvasNode> | null =
-              job.status === "done"
-                ? { status: "done", generationError: "", generationStartedAt: null }
-                : job.status === "awaiting-backfill"
-                  ? {
-                      status: "failed",
-                      generationError:
-                        job.error ||
-                        "结果已生成并暂存，待回传。点下游节点详情里的「重试回传」。",
-                      generationStartedAt: null,
-                    }
-                  : job.status === "failed"
-                  ? {
-                      status: "failed",
-                      generationError: job.error || "生成失败，再试一次。",
-                      generationStartedAt: null,
-                    }
-                  : job.status === "cancelled"
-                    ? { status: "draft", generationError: "", generationStartedAt: null }
-                    : mirror.status !== "generating"
-                      ? { status: "generating", generationStartedAt: mirror.generationStartedAt ?? job.createdAt }
-                      : null;
-            if (patch && (mirror.status !== patch.status || mirror.generationError !== (patch.generationError ?? mirror.generationError))) {
-              changed = true;
-              next = next.map((n) => (n.id === mirror.id ? { ...n, ...patch } : n));
-            }
-          }
-        }
-        if (changed) setNodes(next);
       }
-      // No markDirty: completeGeneration/failGeneration/enqueue already
-      // persisted these fields server-side. Saving the whole document
-      // back on every poll merge was half of the write contention.
-      const first = finishedTitles[0];
-      if (first) {
+      if (res.finished.length) {
+        const titles = res.finished.map((f) => f.title);
         showToast(
-          finishedTitles.length > 1
-            ? `${finishedTitles.length} 个节点生成好了，已填回画布`
-            : `「${first}」生成好了，已填回节点`,
+          titles.length > 1
+            ? `${titles.length} 个节点生成好了，已填回画布`
+            : `「${titles[0]}」生成好了，已填回节点`,
         );
       }
     },
-    [showToast],
+    [markDirty, showToast],
   );
   mergeJobsRef.current = mergeJobs;
 
@@ -8710,6 +8544,18 @@ export function CanvasWorkspace({
             server.thumbUrl !== node.thumbUrl ||
             server.generationError !== node.generationError;
           if (!generationChanged) return base;
+          // v0.9.4: never let a stale local-doc snapshot in direct mode
+          // downgrade a finished node back to 生成中 (that caused the
+          // endless 已填回 toast loop).
+          if (
+            serverGenerationSnapshotIsStale(
+              node,
+              server as unknown as MergeJobLike,
+              genJobsRef.current as unknown as MergeJobLike[],
+            )
+          ) {
+            return base;
+          }
           // Only generation-owned fields follow the server; title,
           // prompt, position and shots the user may be editing stay.
           if (

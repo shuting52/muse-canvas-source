@@ -258,7 +258,7 @@ async function invokeMuseAction<T>(action: string, args: unknown): Promise<T> {
       }
       const slug = getMuseSpaceSlug();
       throw new ActionError(
-        `当前 Muse.ai 账号无权访问空间「${slug}」：请在「··· → 后端」或「更换空间地址」填写你自己的 Muse 空间链接，或改用有权限的账号登录 Muse.ai。`,
+        `当前 Muse.ai 账号无权访问空间「${slug}」：请在「··· → 后端」填写你自己的后端地址，或改用有权限的账号登录 Muse.ai（直连模式无需空间）。`,
         403,
         "MUSE_FORBIDDEN",
       );

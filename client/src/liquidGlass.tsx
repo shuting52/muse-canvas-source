@@ -39,6 +39,50 @@ import {
 import { createPortal } from "react-dom";
 
 type PillRect = { left: number; width: number; ready: boolean };
+type TrackItemRect = { key: string; left: number; width: number; center: number };
+
+/** Solve a horizontal drag along a pill track with rubber-band edges. */
+function solveTrackDrag(items: TrackItemRect[], x: number) {
+  const first = items[0]!;
+  const lastItem = items[items.length - 1]!;
+  let effX = x;
+  let over = 0;
+  if (x < first.center) {
+    over = first.center - x;
+    effX = first.center - Math.min(44, over) * 0.22;
+  } else if (x > lastItem.center) {
+    over = x - lastItem.center;
+    effX = lastItem.center + Math.min(44, over) * 0.22;
+  }
+  let left: number;
+  let width: number;
+  if (effX <= first.center) {
+    left = first.left;
+    width = first.width;
+  } else if (effX >= lastItem.center) {
+    left = lastItem.left;
+    width = lastItem.width;
+  } else {
+    let i = 0;
+    while (i < items.length - 2 && effX > items[i + 1]!.center) i += 1;
+    const a = items[i]!;
+    const b = items[i + 1]!;
+    const t = Math.max(0, Math.min(1, (effX - a.center) / Math.max(1, b.center - a.center)));
+    left = a.left + (b.left - a.left) * t;
+    width = a.width + (b.width - a.width) * t;
+  }
+  const clamped = Math.min(Math.max(x, first.center), lastItem.center);
+  let nearestKey = first.key;
+  let best = Infinity;
+  for (const it of items) {
+    const d = Math.abs(clamped - it.center);
+    if (d < best) {
+      best = d;
+      nearestKey = it.key;
+    }
+  }
+  return { left, width, nearestKey, over };
+}
 
 function useSlidingPill(activeKey: string | null, count: number) {
   const trackRef = useRef<HTMLDivElement | null>(null);
@@ -128,8 +172,38 @@ export function GlassSegmented({
     );
   }, [children]);
   const keys = items.map((it) => String(it.props.value));
+  const disabledKeys = useMemo(
+    () => new Set(items.filter((it) => it.props.disabled).map((it) => String(it.props.value))),
+    [items],
+  );
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
   const { trackRef, registerItem, pillStyle, itemEls } = useSlidingPill(activeKey, items.length);
+
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    lastX: number;
+    lastT: number;
+    vx: number;
+    moved: boolean;
+    items: TrackItemRect[];
+    trackRect: DOMRect;
+    nearestKey: string | null;
+  } | null>(null);
+  const suppressClickRef = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const [dragPill, setDragPill] = useState<CSSProperties | null>(null);
+  const [snapKey, setSnapKey] = useState<string | null>(null);
+  const prevActiveRef = useRef<string | null>(activeKey);
+
+  useEffect(() => {
+    if (prevActiveRef.current === activeKey) return;
+    prevActiveRef.current = activeKey;
+    if (activeKey === null) return;
+    setSnapKey(activeKey);
+    const timer = window.setTimeout(() => setSnapKey(null), 340);
+    return () => window.clearTimeout(timer);
+  }, [activeKey]);
 
   // Keep the active segment visible inside a horizontal `.lg-chip-scroll`
   // strip (e.g. tapping a category at the right edge). The pill itself lives
@@ -149,14 +223,106 @@ export function GlassSegmented({
     }
   }, [activeKey, itemEls]);
 
+  const getRects = (): TrackItemRect[] => {
+    const out: TrackItemRect[] = [];
+    for (const key of keys) {
+      const el = itemEls.current.get(key);
+      if (!el) continue;
+      out.push({ key, left: el.offsetLeft, width: el.offsetWidth, center: el.offsetLeft + el.offsetWidth / 2 });
+    }
+    return out;
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if ((e.target as HTMLElement | null)?.closest?.("[disabled]")) return;
+    const track = trackRef.current;
+    if (!track) return;
+    const rects = getRects();
+    if (rects.length === 0) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      lastX: e.clientX,
+      lastT: typeof performance !== "undefined" ? performance.now() : Date.now(),
+      vx: 0,
+      moved: false,
+      items: rects,
+      trackRect: track.getBoundingClientRect(),
+      nearestKey: activeKey,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* pointer capture unavailable */
+    }
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    if (!drag.moved && Math.abs(e.clientX - drag.startX) < 4) return;
+    drag.moved = true;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dt = Math.max(1, now - drag.lastT);
+    const rawVx = (e.clientX - drag.lastX) / dt;
+    drag.vx = drag.vx * 0.65 + rawVx * 0.35;
+    drag.lastX = e.clientX;
+    drag.lastT = now;
+    if (!dragging) setDragging(true);
+    const x = e.clientX - drag.trackRect.left;
+    const solved = solveTrackDrag(drag.items, x);
+    drag.nearestKey = disabledKeys.has(solved.nearestKey) ? drag.nearestKey : solved.nearestKey;
+    const velocityStretch = Math.min(0.12, Math.abs(drag.vx) * 0.09);
+    const edgeStretch = Math.min(0.14, solved.over / 260);
+    const sx = 1.04 + velocityStretch + edgeStretch;
+    const sy = 1.03 + edgeStretch;
+    const lift = solved.over > 0 ? -1.5 : -0.5;
+    setDragPill({
+      width: `${solved.width}px`,
+      transform: `translate3d(${solved.left}px, ${lift}px, 0) scale(${sx}, ${sy})`,
+      transformOrigin: `${drag.vx >= 0 ? "left" : "right"} center`,
+      opacity: 1,
+    });
+  };
+
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    if (drag.moved) {
+      suppressClickRef.current = true;
+      window.setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 90);
+      const key = drag.nearestKey ?? activeKey;
+      if (key && key !== value && !disabledKeys.has(key)) onValueChange?.(key);
+    }
+    setDragging(false);
+    setDragPill(null);
+  };
+
   return (
     <div
-      className={`lg-glass lg-segmented ${className ?? ""}`}
+      className={`lg-glass lg-segmented${dragging ? " lg-dragging" : ""}${className ? ` ${className}` : ""}`}
       role={kind === "tabs" ? "tablist" : "radiogroup"}
       aria-label={rest["aria-label"]}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
     >
       <div className="lg-track" ref={trackRef}>
-        <span className="lg-pill" style={pillStyle} aria-hidden="true" />
+        <span
+          className={`lg-pill${dragging ? " lg-pill-dragging" : ""}`}
+          style={dragPill ?? pillStyle}
+          aria-hidden="true"
+        />
         {items.map((it) => {
           const key = String(it.props.value);
           const active = key === activeKey;
@@ -171,9 +337,10 @@ export function GlassSegmented({
               disabled={Boolean(it.props.disabled)}
               onClick={(e) => {
                 e.stopPropagation();
+                if (suppressClickRef.current) return;
                 if (!active) onValueChange?.(key);
               }}
-              className={`lg-item lg-segment-item${active ? " lg-active" : ""}`}
+              className={`lg-item lg-segment-item${active ? " lg-active" : ""}${snapKey === key ? " lg-snap" : ""}`}
             >
               <span className="lg-segment-label">{it.props.children}</span>
             </button>
@@ -228,11 +395,24 @@ export function GlassTabBar({
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
   const { trackRef, registerItem, pillStyle, itemEls } = useSlidingPill(activeKey, tabs.length);
   const barRef = useRef<HTMLDivElement | null>(null);
-  const dragRef = useRef<TabDragState | null>(null);
+  const dragRef = useRef<
+    (TabDragState & { lastT: number; vx: number }) | null
+  >(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [dragPill, setDragPill] = useState<CSSProperties | null>(null);
   const [barStyle, setBarStyle] = useState<CSSProperties>({});
+  const [bounceKey, setBounceKey] = useState<string | null>(null);
+  const prevActiveRef = useRef<string | null>(activeKey);
+
+  useEffect(() => {
+    if (prevActiveRef.current === activeKey) return;
+    prevActiveRef.current = activeKey;
+    if (activeKey === null) return;
+    setBounceKey(activeKey);
+    const timer = window.setTimeout(() => setBounceKey(null), 360);
+    return () => window.clearTimeout(timer);
+  }, [activeKey]);
 
   const getItemRects = (): TabItemRect[] => {
     const out: TabItemRect[] = [];
@@ -249,53 +429,6 @@ export function GlassTabBar({
     return out;
   };
 
-  // Interpolate the lifted lens pill between tab centers and compute the
-  // edge rubber-band stretch when the finger is pulled past either end.
-  const solveDrag = (drag: TabDragState, clientX: number) => {
-    const items = drag.items;
-    if (items.length === 0) return null;
-    const first = items[0]!;
-    const lastItem = items[items.length - 1]!;
-    const x = clientX - drag.trackRect.left;
-    let left: number;
-    let width: number;
-    if (x <= first.center) {
-      left = first.left;
-      width = first.width;
-    } else if (x >= lastItem.center) {
-      left = lastItem.left;
-      width = lastItem.width;
-    } else {
-      let i = 0;
-      while (i < items.length - 2 && x > items[i + 1]!.center) i += 1;
-      const a = items[i]!;
-      const b = items[i + 1]!;
-      const t = Math.max(0, Math.min(1, (x - a.center) / Math.max(1, b.center - a.center)));
-      left = a.left + (b.left - a.left) * t;
-      width = a.width + (b.width - a.width) * t;
-    }
-    let nearest = first;
-    let best = Infinity;
-    for (const it of items) {
-      const d = Math.abs(x - it.center);
-      if (d < best) {
-        best = d;
-        nearest = it;
-      }
-    }
-    let edge: { shift: number; scaleX: number; origin: string } | null = null;
-    if (drag.barRect) {
-      if (clientX < drag.barRect.left) {
-        const d = Math.min(48, drag.barRect.left - clientX);
-        edge = { shift: -d * 0.16, scaleX: 1 + (d / 48) * 0.06, origin: "right center" };
-      } else if (clientX > drag.barRect.right) {
-        const d = Math.min(48, clientX - drag.barRect.right);
-        edge = { shift: d * 0.16, scaleX: 1 + (d / 48) * 0.06, origin: "left center" };
-      }
-    }
-    return { left, width, nearestKey: nearest.key, edge };
-  };
-
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     const track = trackRef.current;
@@ -307,6 +440,8 @@ export function GlassTabBar({
       pointerId: e.pointerId,
       startX: e.clientX,
       lastX: e.clientX,
+      lastT: typeof performance !== "undefined" ? performance.now() : Date.now(),
+      vx: 0,
       moved: false,
       hoverKey: activeKey,
       items,
@@ -325,22 +460,47 @@ export function GlassTabBar({
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (!drag.moved && Math.abs(e.clientX - drag.startX) < 5) return;
     drag.moved = true;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dt = Math.max(1, now - drag.lastT);
+    drag.vx = drag.vx * 0.65 + ((e.clientX - drag.lastX) / dt) * 0.35;
     drag.lastX = e.clientX;
+    drag.lastT = now;
     if (!dragging) setDragging(true);
-    const solved = solveDrag(drag, e.clientX);
-    if (!solved) return;
+    const solved = solveTrackDrag(drag.items, e.clientX - drag.trackRect.left);
     drag.hoverKey = solved.nearestKey;
-    const lift = solved.edge ? -3 : -1.5;
+    // Rubber-band the whole capsule when the finger pulls past either end.
+    let edgeShift = 0;
+    let edgeScale = 1;
+    let edgeOrigin = "center";
+    if (drag.barRect) {
+      if (e.clientX < drag.barRect.left) {
+        const d = Math.min(48, drag.barRect.left - e.clientX);
+        edgeShift = -d * 0.16;
+        edgeScale = 1 + (d / 48) * 0.05;
+        edgeOrigin = "right center";
+      } else if (e.clientX > drag.barRect.right) {
+        const d = Math.min(48, e.clientX - drag.barRect.right);
+        edgeShift = d * 0.16;
+        edgeScale = 1 + (d / 48) * 0.05;
+        edgeOrigin = "left center";
+      }
+    }
+    const velocityStretch = Math.min(0.12, Math.abs(drag.vx) * 0.09);
+    const edgeStretch = Math.min(0.13, solved.over / 280);
+    const sx = 1.05 + velocityStretch + edgeStretch;
+    const sy = 1.07 + edgeStretch;
+    const lift = solved.over > 0 ? -2.5 : -1.5;
     setDragPill({
       width: `${solved.width}px`,
-      transform: `translate3d(${solved.left}px, ${lift}px, 0) scaleY(${solved.edge ? 1.06 : 1.03})`,
+      transform: `translate3d(${solved.left}px, ${lift}px, 0) scale(${sx}, ${sy})`,
+      transformOrigin: `${drag.vx >= 0 ? "left" : "right"} center`,
       opacity: 1,
     });
     setBarStyle(
-      solved.edge
+      edgeShift !== 0
         ? {
-            transform: `translateX(${solved.edge.shift}px) scaleX(${solved.edge.scaleX})`,
-            transformOrigin: solved.edge.origin,
+            transform: `translateX(${edgeShift}px) scaleX(${edgeScale})`,
+            transformOrigin: edgeOrigin,
           }
         : { transform: "none" },
     );
@@ -360,8 +520,8 @@ export function GlassTabBar({
       window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 90);
-      const solved = solveDrag({ ...drag, barRect: null }, e.clientX);
-      const key = solved?.nearestKey ?? drag.hoverKey ?? activeKey;
+      const solved = solveTrackDrag(drag.items, e.clientX - drag.trackRect.left);
+      const key = solved.nearestKey ?? drag.hoverKey ?? activeKey;
       if (key && key !== value) onValueChange?.(key);
     }
     setDragging(false);
@@ -402,7 +562,7 @@ export function GlassTabBar({
                 if (suppressClickRef.current) return;
                 onValueChange?.(key);
               }}
-              className={`lg-item lg-tab-item${active ? " lg-active" : ""}`}
+              className={`lg-item lg-tab-item${active ? " lg-active" : ""}${bounceKey === key ? " lg-bounce" : ""}`}
             >
               <span className="lg-tab-icon">{t.props.icon}</span>
               <span className="lg-tab-label">{t.props.label ?? t.props.children}</span>
@@ -575,6 +735,34 @@ export function GlassMenuPopup({
     ready: false,
   });
   const open = Boolean(ctx?.open);
+  // v0.9.4: keep the popup mounted for a crisp collapse animation on close.
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+  // Shared liquid highlight pill that slides row → row under the pointer /
+  // keyboard focus instead of instant per-row background swaps.
+  const [highlight, setHighlight] = useState({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+    active: false,
+  });
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    setHighlight((h) => (h.active ? { ...h, active: false } : h));
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [open, rendered]);
 
   useLayoutEffect(() => {
     if (!open || !ctx) return;
@@ -625,7 +813,10 @@ export function GlassMenuPopup({
       left = Math.min(Math.max(left, gap), Math.max(gap, vw - w - gap));
       top = actualSide === "bottom" ? r.bottom + offset : r.top - offset - shownH;
       top = Math.min(Math.max(top, gap), Math.max(gap, vh - shownH - gap));
-      const originX = Math.min(Math.max(r.left + r.width / 2 - left, 16), w - 16);
+      // Anchor the droplet's transform-origin exactly to the trigger edge.
+      const anchorX =
+        align === "start" ? r.left : align === "end" ? r.right : r.left + r.width / 2;
+      const originX = Math.min(Math.max(anchorX - left, 0), w);
       const originY = actualSide === "bottom" ? 0 : shownH;
       origin = `${originX}px ${originY}px`;
       setPlacement({ left, top, width: w, maxHeight: h, origin, ready: true });
@@ -660,7 +851,25 @@ export function GlassMenuPopup({
     };
   }, [open, ctx]);
 
-  if (!open || !ctx) return null;
+  if ((!open && !rendered) || !ctx) return null;
+
+  const syncHighlight = (target: EventTarget | null): void => {
+    const panel = popupRef.current;
+    const el = (target as Element | null)?.closest?.(".lg-menu-item") as HTMLElement | null;
+    if (!panel || !el || !panel.contains(el) || el.classList.contains("lg-menu-disabled")) {
+      setHighlight((h) => (h.active ? { ...h, active: false } : h));
+      return;
+    }
+    const left = el.offsetLeft;
+    const top = el.offsetTop;
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    setHighlight((h) =>
+      h.active && h.left === left && h.top === top && h.width === width && h.height === height
+        ? h
+        : { left, top, width, height, active: true },
+    );
+  };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -689,10 +898,16 @@ export function GlassMenuPopup({
       id={ctx.contentId}
       role="menu"
       tabIndex={-1}
+      aria-hidden={closing || undefined}
       data-material={material}
       data-appearance={appearance ?? "dark"}
       onKeyDown={onKeyDown}
-      className={`lg-menu-popup${material === "clear" ? " lg-menu-clear" : ""}${className ? ` ${className}` : ""}`}
+      onPointerMove={(e) => syncHighlight(e.target)}
+      onPointerLeave={() =>
+        setHighlight((h) => (h.active ? { ...h, active: false } : h))
+      }
+      onFocusCapture={(e) => syncHighlight(e.target)}
+      className={`lg-menu-popup${material === "clear" ? " lg-menu-clear" : ""}${closing ? " lg-menu-closing" : ""}${className ? ` ${className}` : ""}`}
       style={{
         position: "fixed",
         left: `${placement.left}px`,
@@ -701,11 +916,21 @@ export function GlassMenuPopup({
         maxHeight: `${placement.maxHeight}px`,
         borderRadius: `${radius}px`,
         backgroundColor: tint ?? undefined,
-        opacity: placement.ready ? 1 : 0,
+        opacity: placement.ready && !closing ? 1 : closing ? undefined : 0,
+        pointerEvents: closing ? "none" : undefined,
         ...style,
         ...(({ ["--lg-menu-origin"]: placement.origin }) as CSSProperties),
       }}
     >
+      <span
+        className={`lg-menu-highlight${highlight.active && !closing ? " lg-on" : ""}`}
+        style={{
+          width: `${highlight.width}px`,
+          height: `${highlight.height}px`,
+          transform: `translate3d(${highlight.left}px, ${highlight.top}px, 0)`,
+        }}
+        aria-hidden="true"
+      />
       {children}
     </div>,
     container ?? document.body,

@@ -1423,7 +1423,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.9.3",
+          version: "0.9.4",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2401,12 +2401,12 @@ export async function askMuseDirect(
       };
       if (opts.sessionId) body.session_id = opts.sessionId;
 
-      let aborted = false;
+      let aborted = Boolean(opts.signal?.aborted);
       const onAbort = (): void => {
         aborted = true;
         notify();
       };
-      opts.signal?.addEventListener("abort", onAbort);
+      if (!aborted) opts.signal?.addEventListener("abort", onAbort);
 
       void gateway
         .requestJson("POST", "/chat/stream", body, 60000)
@@ -2620,7 +2620,7 @@ function ensureLoggedInForDirect(): void {
 }
 
 // ---------------------------------------------------------------------------
-// Direct-mode autopilot canvas builder (v0.9.3)
+// Direct-mode autopilot canvas builder (v0.9.3, job fixes v0.9.4)
 // ---------------------------------------------------------------------------
 
 const BLUEPRINT_INSTRUCTION = [
@@ -3386,6 +3386,114 @@ function refreshStaleJobs(jobs: DirectJob[]): boolean {
   return changed;
 }
 
+// v0.9.4: per-kind direct generation timings (test hook can shrink them).
+const DEFAULT_GENERATION_TIMINGS = {
+  textMs: 90000,
+  imageMs: 180000,
+  imageSettleMs: 30000,
+  videoMs: 480000,
+  videoSettleMs: 45000,
+  audioMs: 180000,
+  audioSettleMs: 30000,
+};
+let generationTimings = { ...DEFAULT_GENERATION_TIMINGS };
+
+/**
+ * Extract storyboard rows from a script/text reply so a script node filled in
+ * direct mode shows real shots (mirrors the server-side shot parser).
+ * Supports markdown tables and numbered shot lists; falls back to one shot
+ * carrying the reply text so the result is never silently lost.
+ */
+export function parseScriptShotsFromText(
+  text: string,
+): Array<{ id: string; no: string; duration: string; shot: string; visual: string; dialogue: string }> {
+  const cleaned = String(text ?? "")
+    .replace(/```[\s\S]*?```/g, "")
+    .trim();
+  if (!cleaned) return [];
+  const shots: Array<{ id: string; no: string; duration: string; shot: string; visual: string; dialogue: string }> = [];
+  const pushShot = (no: string, duration: string, shot: string, visual: string, dialogue: string) => {
+    if (shots.length >= 60) return;
+    const v = visual.trim().slice(0, 2000);
+    const d = dialogue.trim().slice(0, 1000);
+    if (!v && !d) return;
+    shots.push({
+      id: `dshot-${shots.length + 1}`,
+      no: (no || String(shots.length + 1)).trim().slice(0, 12),
+      duration: (duration || "4s").trim().slice(0, 12),
+      shot: (shot || "全景").trim().slice(0, 24),
+      visual: v,
+      dialogue: d,
+    });
+  };
+  const lines = cleaned.split(/\r?\n/);
+  // 1) Markdown table: locate the header row, map columns by keyword.
+  const tableLines = lines.filter((l) => /^\s*\|.*\|\s*$/.test(l));
+  if (tableLines.length >= 3) {
+    const cells = (l: string) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    let headerIdx = tableLines.findIndex((l) => /镜号|镜头|景别|画面|台词/.test(l));
+    if (headerIdx < 0) headerIdx = 0;
+    const header = cells(tableLines[headerIdx] ?? "").map((h) => h.toLowerCase());
+    const col = (...names: string[]) =>
+      header.findIndex((h) => names.some((n) => h.includes(n.toLowerCase())));
+    const noCol = col("镜号", "镜头", "no", "#");
+    const durCol = col("时长", "duration", "时间");
+    const typeCol = col("景别", "shot", "机位");
+    const visCol = col("画面", "visual", "提示词", "内容", "description");
+    const dlgCol = col("台词", "dialogue", "对白", "旁白");
+    for (let i = headerIdx + 1; i < tableLines.length; i += 1) {
+      const row = tableLines[i] ?? "";
+      if (/^\s*\|[\s:|-]+\|\s*$/.test(row)) continue;
+      const c = cells(row);
+      if (c.length < 2) continue;
+      const at = (idx: number) => (idx >= 0 ? c[idx] ?? "" : "");
+      const fallbackNo = String(shots.length + 1);
+      const visual = visCol >= 0 ? at(visCol) : c.slice(1).join(" ");
+      pushShot(
+        at(noCol) || c[0] || fallbackNo,
+        at(durCol),
+        at(typeCol),
+        visual,
+        at(dlgCol),
+      );
+    }
+    if (shots.length) return shots;
+  }
+  // 2) Numbered shot blocks: lines starting with 「镜1 / 1. / 镜头1 / 第1镜」.
+  const marker = /^(?:\s*)(?:镜(?:头)?\s*(\d+)|第\s*(\d+)\s*镜|(\d+)\s*[.、:：)])\s*(.*)$/;
+  const blocks: Array<{ no: string; lines: string[] }> = [];
+  for (const raw of lines) {
+    const m = raw.match(marker);
+    if (m) {
+      const no = m[1] ?? m[2] ?? m[3] ?? String(blocks.length + 1);
+      blocks.push({ no, lines: [m[4] ?? ""] });
+    } else if (blocks.length) {
+      blocks[blocks.length - 1]!.lines.push(raw);
+    }
+  }
+  for (const block of blocks) {
+    const body = block.lines.join(" ").replace(/\s+/g, " ").trim();
+    if (!body) continue;
+    const duration = body.match(/(\d+(?:\.\d+)?)\s*(?:s|秒)/i)?.[0] ?? "4s";
+    const shotType =
+      body.match(/(大特写|特写|近景|中景|中近景|远景|大全景|全景|空镜|俯拍|仰拍|跟拍|航拍)/)?.[0] ?? "全景";
+    let dialogue = "";
+    const dlgMatch = body.match(/(?:台词|对白|旁白)[：:]\s*([^\n]+)/);
+    if (dlgMatch) dialogue = dlgMatch[1]!.replace(/^[「“"]|[」”"]$/g, "").trim();
+    const rest = body
+      .replace(duration, "")
+      .replace(shotType, "")
+      .replace(/(?:台词|对白|旁白)[：:][\s\S]*$/, "")
+      .replace(/^[\s，,。:：\-—|]+/, "")
+      .trim();
+    pushShot(block.no, duration, shotType, rest || body, dialogue);
+  }
+  if (shots.length) return shots;
+  // 3) Fallback: keep the reply visible as one shot rather than dropping it.
+  pushShot("1", "4s", "全景", cleaned, "");
+  return shots;
+}
+
 function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
   const nodeType = job.nodeType;
   const params = job.params;
@@ -3507,17 +3615,27 @@ async function directEnqueueGeneration(
     try {
       const instruction = buildGenerationPrompt(args, job);
       const isMedia = nodeType === "image" || nodeType === "video" || nodeType === "audio" || nodeType === "compose";
+      const timings = generationTimings;
       const timeoutMs =
         nodeType === "video" || nodeType === "compose"
-          ? 900000
+          ? timings.videoMs
           : nodeType === "image"
-            ? 420000
-            : 300000;
-      const res = await askMuseDirect(instruction, {
+            ? timings.imageMs
+            : nodeType === "audio"
+              ? timings.audioMs
+              : timings.textMs;
+      const res = await getDirectTurnDriver().ask(instruction, {
         timeoutMs,
         // Generated media arrives as a separate assistant presentation after
-        // the text reply (~20s for an image); keep listening briefly.
-        completeSettleMs: isMedia ? (nodeType === "video" || nodeType === "compose" ? 120000 : 60000) : 0,
+        // the text reply (~20s for an image); keep listening briefly, then
+        // fail honestly instead of spinning forever.
+        completeSettleMs: !isMedia
+          ? 0
+          : nodeType === "video" || nodeType === "compose"
+            ? timings.videoSettleMs
+            : nodeType === "image"
+              ? timings.imageSettleMs
+              : timings.audioSettleMs,
         stopWhen: (media) => {
           const wantCount =
             nodeType === "image" && typeof job.params.count === "number"
@@ -3542,11 +3660,23 @@ async function directEnqueueGeneration(
       if (cur?.status === "cancelled") return;
 
       if (!isMedia) {
+        const textOut = (res.text || "").trim();
+        if (!textOut) {
+          updateJob({
+            status: "failed",
+            error: "Muse 没有返回文字内容（直连回复为空），可以重新点生成再试一次。",
+            finishedAt: new Date().toISOString(),
+          });
+          return;
+        }
         updateJob({
           status: "done",
-          resultText: res.text || "",
+          resultText: textOut,
+          // Script nodes render a storyboard table: parse rows from the text
+          // (falls back to one shot carrying the whole reply).
+          resultShots: nodeType === "script" ? parseScriptShotsFromText(textOut) : [],
           finishedAt: new Date().toISOString(),
-          error: res.text ? "" : "Muse 没有返回文字内容",
+          error: "",
         });
         return;
       }
@@ -3793,6 +3923,11 @@ export const __museDirectTestHooks = {
   },
   setActiveConnection(conn: ActiveConnection | null): void {
     activeConnection = conn;
+  },
+  setGenerationTimings(partial: Partial<typeof DEFAULT_GENERATION_TIMINGS> | null): void {
+    generationTimings = partial
+      ? { ...DEFAULT_GENERATION_TIMINGS, ...partial }
+      : { ...DEFAULT_GENERATION_TIMINGS };
   },
 };
 
