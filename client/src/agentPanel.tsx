@@ -191,6 +191,8 @@ type MenuKind = "add" | "settings" | "skills" | "at" | "mode" | "history" | "can
 export type AgentSignal = {
   seq: number;
   prefill?: string;
+  /** v0.11.5: prefill the composer with a ready-to-edit draft (用它二创). */
+  draft?: string;
   openSkills?: boolean;
   focus?: boolean;
   // Adopt this session (e.g. one the 短剧工作室 panel just started).
@@ -400,6 +402,9 @@ export function AgentPanel({
       setSkillTemplate("");
       setInput((cur) => (cur.includes(`/${name}`) ? cur : `/${name} ${cur}`));
     }
+    if (signal.draft) {
+      setInput(signal.draft);
+    }
     if (signal.fullAuto) {
       setSettings((cur) => ({ ...cur, mode: "fullauto" }));
     }
@@ -430,7 +435,7 @@ export function AgentPanel({
         });
       }
     }
-    if (signal.focus || signal.prefill) {
+    if (signal.focus || signal.prefill || signal.draft) {
       window.setTimeout(() => textareaRef.current?.focus(), 60);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

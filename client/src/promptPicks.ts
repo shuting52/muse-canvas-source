@@ -8,6 +8,7 @@
 // Every card opens the prompt preview modal and can be loaded into the composer
 // with one tap (装入输入框) or copied to the clipboard.
 import { X_FEATURED_PROMPTS } from "./xPrompts";
+import { NOAH_PROMPTS, NOAH_PROMPTS_PAGE_URL, NOAH_SOURCE_LABEL } from "./noahPrompts";
 import coverGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
 import coverPerfume from "./assets/plaza/brand-perfume.jpg";
@@ -29,9 +30,13 @@ export type PromptPick = {
   /** Optional preview MP4 (video prompts only). */
   video?: string;
   prompt: string;
-  /** X source attribution (video prompt cards only). */
+  /** X source attribution (X video prompt cards only). */
   authorHandle?: string;
   sourceUrl?: string;
+  /** v0.11.5: non-X attribution (e.g. NOAHVISUALSX prompt library). */
+  sourceLabel?: string;
+  /** Link back to the source library page (NOAHVISUALSX 提示词库). */
+  sourcePageUrl?: string;
 };
 
 /** 创作精选 category pills — prompt cards only (no dead skill categories). */
@@ -141,5 +146,19 @@ export const IMAGE_PROMPTS: PromptPick[] = [
   },
 ];
 
+/**
+ * v0.11.5: NOAHVISUALSX 创作精选（24 张：11 视频 + 13 图片）— real preview
+ * images downloaded once and bundled offline; attribution kept on every card.
+ */
+export const NOAH_VIDEO_PROMPTS: PromptPick[] = NOAH_PROMPTS.filter((p) => p.kind === "video");
+export const NOAH_IMAGE_PROMPTS: PromptPick[] = NOAH_PROMPTS.filter((p) => p.kind === "image");
+
 /** 创作精选 = 视频提示词 + 图片提示词（绝不混入技能模板）。 */
-export const CREATION_PROMPTS: PromptPick[] = [...VIDEO_PROMPTS, ...IMAGE_PROMPTS];
+export const CREATION_PROMPTS: PromptPick[] = [
+  ...VIDEO_PROMPTS,
+  ...NOAH_VIDEO_PROMPTS,
+  ...IMAGE_PROMPTS,
+  ...NOAH_IMAGE_PROMPTS,
+];
+
+export { NOAH_PROMPTS, NOAH_PROMPTS_PAGE_URL, NOAH_SOURCE_LABEL };

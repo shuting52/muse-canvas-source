@@ -144,26 +144,43 @@ button {
   box-shadow: 0 4px 16px rgba(15, 76, 129, 0.08);
 }
 
-/* ---------- Flat menu (client/src/liquidGlass.tsx) ----------
-   Clean rounded card with checked / current pills and destructive rows.
-   No morph / slide highlight animations. */
-.lg-menu-popup {
+/* ---------- Menu — iOS 26 motion grammar (client/src/liquidGlass.tsx) ----------
+   v0.11.5: the trigger's own glass is thrown as a pill and swells into the
+   menu (springs on transform / clip-path / opacity only — zero backdrop-filter,
+   zero idle rAF loop once settled). The surface and the item list are siblings
+   inside a fixed layer; the surface morphs its box, the list zooms 1.18 → 1.0
+   and is clipped with `clip-path: inset(… round …)`. */
+.lg-menu-layer {
+  position: fixed;
+  inset: 0;
   z-index: 100;
+  pointer-events: none;
+}
+.lg-menu-surface {
+  pointer-events: none;
+  box-sizing: border-box;
+  transform-origin: 0 0;
+  will-change: transform, border-radius;
+  background: #141923;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 16px 40px rgba(2, 8, 20, 0.5);
+}
+.lg-menu-popup {
+  box-sizing: border-box;
   padding: 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
   outline: none;
   color: #eef4ff;
-  background: #141d30;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 16px 40px rgba(2, 8, 20, 0.5);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  will-change: transform, opacity, clip-path;
+  -webkit-overflow-scrolling: touch;
 }
 .lg-menu-popup::-webkit-scrollbar {
   display: none;
-}
-.lg-menu-clear {
-  background: #141d30;
 }
 .lg-menu-item {
   position: relative;
@@ -247,17 +264,51 @@ button {
   font-size: 11px;
   color: rgba(190, 205, 230, 0.62);
 }
-.lg-menu-heading {
+.lg-menu-heading,
+.lg-menu-label {
   padding: 8px 12px 4px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   color: rgba(190, 205, 230, 0.66);
 }
+.lg-menu-label {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  padding: 6px 12px 3px;
+  opacity: 0.85;
+}
+.lg-menu-group {
+  display: block;
+}
+.lg-menu-radio-group {
+  display: block;
+}
+.lg-menu-check {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  margin-left: 4px;
+  color: inherit;
+}
+.lg-menu-check svg {
+  width: 15px;
+  height: 15px;
+}
+.lg-menu-shortcut {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+}
 .lg-menu-separator {
   height: 1px;
   margin: 6px 8px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.10);
 }
 .lg-menu-actions {
   display: flex;
@@ -296,13 +347,16 @@ button {
   height: 20px;
 }
 
-/* Portalled ··· menu uses data-appearance="light" (outside .home-minimal). */
-/* Portalled ··· menu outside .home-minimal: same hand-drawn cute theme. */
-.lg-menu-popup[data-appearance="light"] {
-  color: #2d2a26;
-  background: #fffef9;
+/* Light / Home / Settings: warm-cream sketchbook card (#FFFDF7 + #2D2A26 ink
+   + hard comic shadow) with pastel #D9F0FF hover/press highlight and coral
+   #FFD9CF / #B42318 destructive row. */
+.lg-menu-layer[data-appearance="light"] .lg-menu-surface {
+  background: #fffdf7;
   border: 2px solid #2d2a26;
   box-shadow: 3px 4px 0 #2d2a26;
+}
+.lg-menu-popup[data-appearance="light"] {
+  color: #2d2a26;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item {
   color: #2d2a26;
@@ -310,7 +364,10 @@ button {
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:hover,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:focus-visible {
-  background: #fff0b3;
+  background: #d9f0ff;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item:active {
+  background: #ffe58f;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-current,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-checked {
@@ -322,12 +379,18 @@ button {
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-subtitle,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-detail,
-.lg-menu-popup[data-appearance="light"] .lg-menu-heading {
+.lg-menu-popup[data-appearance="light"] .lg-menu-heading,
+.lg-menu-popup[data-appearance="light"] .lg-menu-label {
   color: #6e665c;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive .lg-menu-item-icon {
   color: #b42318;
+}
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:hover,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:focus-visible,
+.lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:active {
+  background: #ffd9cf;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-separator {
   background: rgba(45, 42, 38, 0.25);
@@ -1210,4 +1273,212 @@ button {
 .home-minimal textarea::placeholder {
   color: #a59b8d;
   opacity: 1;
+}
+
+
+/* ================= v0.11.5 无水印下载 — 手绘可爱涂鸦风 ================= */
+.wm-card {
+  background: #fffdf7;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  box-shadow: 4px 5px 0 #2d2a26;
+  border-radius: 26px 24px 27px 25px / 25px 27px 24px 26px;
+}
+.wm-card-head {
+  border-bottom: 2px dashed rgba(45, 42, 38, 0.22);
+  background: #fff9e8;
+}
+.wm-sticker {
+  background: #7cc4fa;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  box-shadow: 2px 2px 0 #2d2a26;
+  border-radius: 50% 46% 52% 48% / 48% 52% 46% 50%;
+}
+.wm-icon-btn {
+  background: #fffdf7;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  box-shadow: 2px 2px 0 #2d2a26;
+}
+.wm-icon-btn:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #2d2a26;
+}
+.wm-clip {
+  background: #e8f4ff;
+  border: 2px dashed #7cc4fa;
+  color: #2d2a26;
+  font-weight: 700;
+}
+.wm-input {
+  background: #ffffff;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  box-shadow: inset 1px 1px 0 rgba(45, 42, 38, 0.08);
+}
+.wm-input::placeholder {
+  color: #a59b8d;
+}
+.wm-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: #ffe58f;
+  border: 1.8px solid #2d2a26;
+  color: #2d2a26;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.1;
+  box-shadow: 1.5px 1.5px 0 #2d2a26;
+}
+.wm-badge-soft {
+  background: #d9f0ff;
+}
+.wm-note {
+  border-radius: 14px;
+  background: #fff6d6;
+  border: 1.5px dashed rgba(45, 42, 38, 0.35);
+  padding: 8px 10px;
+  color: #2d2a26;
+}
+.wm-toggle {
+  background: #ffffff;
+  border: 1.8px solid rgba(45, 42, 38, 0.85);
+  color: #2d2a26;
+  cursor: pointer;
+}
+.wm-checkbox {
+  background: #fffdf7;
+  border: 2px solid #2d2a26;
+  color: #2d2a26;
+}
+.wm-checkbox.is-on {
+  background: #7cc4fa;
+}
+.wm-stages {
+  display: grid;
+  gap: 4px;
+  border-radius: 16px;
+  border: 1.8px dashed rgba(45, 42, 38, 0.3);
+  padding: 8px 10px;
+  background: #ffffff;
+}
+.wm-stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #2d2a26;
+  opacity: 0.55;
+}
+.wm-stage[data-state="active"],
+.wm-stage[data-state="done"],
+.wm-stage[data-state="error"] {
+  opacity: 1;
+}
+.wm-stage-dot {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.8px solid #2d2a26;
+  background: #fffdf7;
+  font-size: 10px;
+  font-weight: 900;
+  flex-shrink: 0;
+}
+.wm-stage[data-state="active"] .wm-stage-dot {
+  background: #ffe58f;
+}
+.wm-stage[data-state="done"] .wm-stage-dot {
+  background: #7cc4fa;
+}
+.wm-stage[data-state="error"] .wm-stage-dot {
+  background: #ffd9cf;
+  color: #b42318;
+}
+.wm-stage[data-state="skip"] .wm-stage-dot {
+  background: #ece7dc;
+}
+.wm-pick {
+  background: #ffffff;
+  border: 1.8px solid #2d2a26;
+  box-shadow: 2px 2px 0 #2d2a26;
+  color: #2d2a26;
+}
+.wm-pick:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 #2d2a26;
+}
+.wm-success {
+  background: #e6f7ee;
+  border: 1.8px solid #2d2a26;
+  color: #1c5c3a;
+}
+.wm-error {
+  background: #ffd9cf;
+  border: 1.8px solid #b42318;
+  color: #b42318;
+}
+.wm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 2px solid #2d2a26;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+  font-size: 13px;
+  font-weight: 800;
+  color: #2d2a26;
+  background: #fffdf7;
+  transition: transform 0.08s ease;
+}
+.wm-btn:active {
+  transform: translate(1px, 1.5px);
+  box-shadow: 1px 1px 0 #2d2a26;
+}
+.wm-btn-primary {
+  background: #7cc4fa;
+}
+.wm-btn-butter {
+  background: #ffe58f;
+}
+.wm-btn-ghost {
+  background: #fffdf7;
+  box-shadow: none;
+  border-style: dashed;
+}
+.wm-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1.8px solid #2d2a26;
+  background: #fffdf7;
+  color: #2d2a26;
+  font-size: 12px;
+  font-weight: 700;
+}
+.wm-pill.is-on {
+  background: #7cc4fa;
+  box-shadow: 1.5px 1.5px 0 #2d2a26;
+}
+.wm-proto-doc {
+  background: #f4f0e6;
+  border: 1.5px dashed rgba(45, 42, 38, 0.3);
+  color: #2d2a26;
+  word-break: break-word;
+}
+.wm-settings {
+  background: #fffdf7;
+  color: #2d2a26;
+  border: 2px solid #2d2a26;
+  box-shadow: 3px 4px 0 #2d2a26;
+}
+.wm-settings-body {
+  border-color: rgba(45, 42, 38, 0.18);
 }

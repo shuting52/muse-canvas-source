@@ -184,6 +184,40 @@ export async function externalizeMediaUrl(
   }
 }
 
+/**
+ * v0.11.5: store an already-fetched Blob (e.g. watermark-free download) in
+ * IndexedDB and return its `idb-media://…` reference. Returns null when
+ * IndexedDB is unavailable or the write fails.
+ */
+export async function storeBlobMedia(blob: Blob): Promise<string | null> {
+  if (!blob || blob.size === 0) return null;
+  const adapter = await getAdapter();
+  if (!adapter) return null;
+  const id = newMediaId();
+  try {
+    await adapter.put(id, blob);
+    return `${MEDIA_URL_PREFIX}${id}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Convert a Blob to a base64 data URL (used for small posters / gallery fallback). */
+export async function blobToDataUrl(blob: Blob): Promise<string> {
+  try {
+    const buf = new Uint8Array(await blob.arrayBuffer());
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < buf.length; i += chunk) {
+      bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+    }
+    const mime = blob.type || "application/octet-stream";
+    return `data:${mime};base64,${btoa(bin)}`;
+  } catch {
+    return "";
+  }
+}
+
 const objectUrlCache = new Map<string, string>();
 const resolving = new Map<string, Promise<string>>();
 

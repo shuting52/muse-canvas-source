@@ -89,11 +89,23 @@ interface MuseNativeBridge {
   licensePostAsync?: (reqId: string, url: string, bodyJson: string) => void;
   /** Windows Electron IPC: POST JSON to an allowed license host. */
   licensePost?: (url: string, bodyJson: string) => string | Promise<string>;
+  // ---- v0.11.5 watermark-free downloader (Android MediaGalleryBridge) ----
+  /** Fire-and-forget gallery save; result via `window.__museGalleryCallback(reqId, resultJson)`. */
+  saveMediaToGalleryAsync?: (
+    reqId: string,
+    urlOrBase64: string,
+    mimeType: string,
+    fileName: string,
+  ) => void;
+  /** Read clipboard text once (user tap only) → JSON { ok, text, url }. */
+  peekClipboardUrl?: () => string;
 }
 
 interface Window {
   MuseAndroid?: MuseNativeBridge;
   MuseDesktop?: MuseNativeBridge;
+  /** v0.11.5 gallery save callback: (reqId, resultJson). */
+  __museGalleryCallback?: (reqId: string, resultJson: string) => void;
   __museAuthChanged?: () => void;
   /** Native WebSocket bridge -> JS event hook: (connId, type, payloadJson). */
   __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;

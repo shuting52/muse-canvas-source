@@ -187,15 +187,63 @@ export function GlassTab(_props: TabElementProps) {
 }
 
 /* ---------------- GlassMenu ----------------
-   Same public API as before: GlassMenu, GlassMenuTrigger, GlassMenuPopup,
-   GlassMenuItem, GlassMenuHeading, GlassMenuSeparator, GlassMenuActions.
-   Flat rounded card, keyboard navigation, outside-click / Escape close. */
+   v0.11.5 — iOS 26 `Menu` motion grammar (liquidglass.onemorethink.dev/docs/menu
+   v3.4.6) rebuilt with pure GPU-composited transform / clip-path / opacity —
+   zero backdrop-filter, zero WebGL, zero idle rAF loop once settled:
+
+   • Opening: the button's own glass is thrown towards the menu as a pill and
+     swells into it. The edge facing the menu (`reach`) and the size (`size`)
+     run on springs of their own, so the glass lands past the menu (~1/7 of
+     the travel) and comes back, then takes the menu's own corners. Menu items
+     come into focus under the clipped glass zoomed ~1.18 → 1.0 and fade in.
+     While open the trigger's own visual button hides (it BECAME the menu).
+   • Closing: shrinks box-to-box back into the trigger's rect; timers + rAF are
+     cancelled the moment it settles (no idle frame loop).
+   • Edge flipping: `side` (bottom/top/left/right) + `align` (start/center/end)
+     + `offset`; flips to the opposite side when viewport room is tight.
+   • Structure: GlassMenuGroup + quiet GlassMenuLabel, GlassMenuSeparator
+     hairline, GlassMenuItem (icon + label + optional shortcut), destructive
+     red row, GlassMenuCheckboxItem / GlassMenuRadioGroup + GlassMenuRadioItem
+     with a trailing checkmark and closeOnSelect=false.
+   • Surface theme follows the active appearance: warm-cream sketchbook card
+     on light (Home/Settings), sleek dark elevated card on dark (Canvas). */
+
+export type MenuTempo = "quick" | "default";
+
+/** Exact MENU v3.4.6 spring choreography (exported for tests + tuning). */
+export const MENU_MOTION = {
+  tempo: {
+    quick: { open: 250, close: 200, timeScale: 1 },
+    default: { open: 320, close: 260, timeScale: 0.78 },
+  },
+  springs: {
+    /** leading edge facing the menu — leads ahead, slight overshoot (~1/7 travel) */
+    reach: { stiffness: 520, damping: 24, mass: 1 },
+    /** primary-axis size */
+    size: { stiffness: 420, damping: 28, mass: 1 },
+    /** cross-axis displacement */
+    reachAcross: { stiffness: 460, damping: 30, mass: 1 },
+    /** cross-axis size */
+    sizeAcross: { stiffness: 440, damping: 32, mass: 1 },
+    /** items zoom 1.18 → 1.0 */
+    contentZoom: { stiffness: 360, damping: 30, mass: 1 },
+    fade: { stiffness: 420, damping: 34, mass: 1 },
+  },
+  contentZoomFrom: 1.18,
+  overshootRatio: 1 / 7,
+  restEpsilon: 0.0015,
+  restVelocity: 0.02,
+  maxDurationMs: 900,
+} as const;
 
 type GlassMenuContextValue = {
   open: boolean;
   setOpen: (next: boolean) => void;
   triggerRef: { current: HTMLElement | null };
   contentId: string;
+  /** true while a menu is shrinking back into its trigger (keeps the trigger hidden) */
+  fading: boolean;
+  setFading: (next: boolean) => void;
 };
 
 const GlassMenuContext = createContext<GlassMenuContextValue | null>(null);
@@ -225,9 +273,10 @@ export function GlassMenu({
   }, []);
   const triggerRef = useRef<HTMLElement | null>(null);
   const contentId = useId();
+  const [fading, setFading] = useState(false);
   const value = useMemo<GlassMenuContextValue>(
-    () => ({ open, setOpen, triggerRef, contentId }),
-    [open, setOpen, contentId],
+    () => ({ open, setOpen, triggerRef, contentId, fading, setFading }),
+    [open, setOpen, contentId, fading],
   );
   useEffect(() => {
     if (!open) return;
@@ -235,7 +284,6 @@ export function GlassMenu({
       if (e.key === "Escape") {
         e.stopPropagation();
         setOpen(false);
-        triggerRef.current?.focus?.();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -256,10 +304,14 @@ export function GlassMenuTrigger({
   children,
   disabled,
   onClick,
+  style,
   ...rest
 }: GlassMenuTriggerProps) {
   const ctx = useContext(GlassMenuContext);
   if (!ctx) return null;
+  // While the menu is out (or shrinking back) the trigger's own glass IS the
+  // menu — its visual button hides so it feels like the button became the menu.
+  const hidden = ctx.open || ctx.fading;
   return (
     <button
       {...rest}
@@ -270,10 +322,16 @@ export function GlassMenuTrigger({
       aria-haspopup="menu"
       aria-expanded={ctx.open}
       aria-controls={ctx.open ? ctx.contentId : undefined}
+      data-menu-open={hidden ? "true" : "false"}
       disabled={disabled}
       onClick={(e) => {
         onClick?.(e);
         if (!disabled) ctx.setOpen(!ctx.open);
+      }}
+      style={{
+        ...style,
+        opacity: hidden ? 0 : style?.opacity,
+        pointerEvents: hidden ? "none" : style?.pointerEvents,
       }}
       className={className ?? "glass"}
     >
@@ -296,17 +354,98 @@ export type GlassMenuPopupProps = {
   width?: number;
   className?: string;
   style?: CSSProperties;
+  /** v0.11.5: "quick" (default, 250/200ms) or "default" (320/260ms). */
+  tempo?: MenuTempo;
+  /** v0.11.5: explicit anchor rect (defaults to the GlassMenuTrigger's own rect). */
+  anchorRect?: { left: number; top: number; right?: number; bottom?: number; width: number; height: number } | null;
   children?: ReactNode;
   "aria-label"?: string;
 };
+
+type ActualSide = "top" | "bottom" | "left" | "right";
 
 type PopupPlacement = {
   left: number;
   top: number;
   width: number;
   maxHeight: number;
+  shownHeight: number;
+  actualSide: ActualSide;
   ready: boolean;
 };
+
+type SpringState = { x: number; v: number };
+type Springs = {
+  reach: SpringState;
+  size: SpringState;
+  reachAcross: SpringState;
+  sizeAcross: SpringState;
+  zoom: SpringState;
+  fade: SpringState;
+};
+
+function newSprings(): Springs {
+  return {
+    reach: { x: 0, v: 0 },
+    size: { x: 0, v: 0 },
+    reachAcross: { x: 0, v: 0 },
+    sizeAcross: { x: 0, v: 0 },
+    zoom: { x: MENU_MOTION.contentZoomFrom, v: 0 },
+    fade: { x: 0, v: 0 },
+  };
+}
+
+function stepSpring(
+  s: SpringState,
+  target: number,
+  stiffness: number,
+  damping: number,
+  dt: number,
+): void {
+  if (dt <= 0) return;
+  const steps = Math.max(1, Math.min(8, Math.ceil(dt / 0.008)));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i += 1) {
+    const a = -stiffness * (s.x - target) - damping * s.v;
+    s.v += a * h;
+    s.x += s.v * h;
+  }
+}
+
+function nearest(v: number, target: number): boolean {
+  return Math.abs(v - target) < MENU_MOTION.restEpsilon;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+type RectLike = { left: number; top: number; right: number; bottom: number; width: number; height: number };
+
+function normalizeRect(r: { left: number; top: number; right?: number; bottom?: number; width: number; height: number }): RectLike {
+  return {
+    left: r.left,
+    top: r.top,
+    width: r.width,
+    height: r.height,
+    right: r.right ?? r.left + r.width,
+    bottom: r.bottom ?? r.top + r.height,
+  };
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : false;
+  } catch {
+    return false;
+  }
+}
 
 export function GlassMenuPopup({
   side = "bottom",
@@ -323,79 +462,328 @@ export function GlassMenuPopup({
   className,
   style,
   children,
+  tempo = "quick",
+  anchorRect,
   ...rest
 }: GlassMenuPopupProps) {
   const ctx = useContext(GlassMenuContext);
-  const popupRef = useRef<HTMLDivElement | null>(null);
+  const open = Boolean(ctx?.open);
+
+  const [visible, setVisible] = useState(false);
+  const [phase, setPhase] = useState<"opening" | "open" | "closing">("opening");
   const [placement, setPlacement] = useState<PopupPlacement>({
     left: 0,
     top: 0,
     width: width ?? 256,
     maxHeight,
+    shownHeight: 260,
+    actualSide: side === "top" ? "top" : side === "left" ? "left" : side === "right" ? "right" : "bottom",
     ready: false,
   });
-  const open = Boolean(ctx?.open);
+
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const placementRef = useRef(placement);
+  placementRef.current = placement;
+  const sourceRectRef = useRef<RectLike | null>(null);
+  const alignRef = useRef(align);
+  alignRef.current = align;
+  const tempoRef = useRef(tempo);
+  tempoRef.current = tempo;
+  const anchorRef = useRef(anchorRect);
+  anchorRef.current = anchorRect;
+  const springsRef = useRef<Springs | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const modeRef = useRef<"opening" | "closing" | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  /* ---- placement (viewport + edge flipping) ---- */
+  useLayoutEffect(() => {
+    if (open) setVisible(true);
+  }, [open]);
 
   useLayoutEffect(() => {
-    if (!open || !ctx) return;
+    if (!visible) return;
     const place = () => {
-      const trigger = ctx.triggerRef.current;
       const panel = popupRef.current;
-      if (!trigger || !panel) return;
-      const r = trigger.getBoundingClientRect();
+      if (!panel) return;
+      const triggerEl = ctx?.triggerRef.current ?? null;
+      const rect = anchorRef.current
+        ? normalizeRect(anchorRef.current)
+        : triggerEl
+          ? normalizeRect(triggerEl.getBoundingClientRect())
+          : normalizeRect({ left: 8, top: 8, width: 44, height: 44 });
+      sourceRectRef.current = rect;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const gap = 8;
       const cssWidth = parseFloat(getComputedStyle(panel).getPropertyValue("--lg-menu-width"));
       const desired = width ?? (Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 256);
       const w = Math.min(Math.max(desired, 200), Math.max(200, vw - gap * 2));
-      const naturalH = Math.min(maxHeight, panel.scrollHeight || 260);
-      let actualSide = side;
+      const naturalH = Math.min(maxHeight, Math.max(1, panel.scrollHeight || 260));
+      let actualSide: ActualSide = side;
       let left: number;
       let top: number;
       if (side === "left" || side === "right") {
-        const spaceRight = vw - r.right - offset - gap;
-        const spaceLeft = r.left - offset - gap;
+        const spaceRight = vw - rect.right - offset - gap;
+        const spaceLeft = rect.left - offset - gap;
         if (side === "right" && w > spaceRight && spaceLeft > spaceRight) actualSide = "left";
         else if (side === "left" && w > spaceLeft && spaceRight > spaceLeft) actualSide = "right";
-        left = actualSide === "right" ? r.right + offset : r.left - offset - w;
+        left = actualSide === "right" ? rect.right + offset : rect.left - offset - w;
         left = Math.min(Math.max(left, gap), Math.max(gap, vw - w - gap));
         const rawTop =
           align === "start"
-            ? r.top + alignOffset
+            ? rect.top + alignOffset
             : align === "end"
-              ? r.bottom - naturalH - alignOffset
-              : r.top + r.height / 2 - naturalH / 2;
+              ? rect.bottom - naturalH - alignOffset
+              : rect.top + rect.height / 2 - naturalH / 2;
         top = Math.min(Math.max(rawTop, gap), Math.max(gap, vh - naturalH - gap));
-        setPlacement({ left, top, width: w, maxHeight, ready: true });
+        setPlacement({
+          left,
+          top,
+          width: w,
+          maxHeight,
+          shownHeight: naturalH,
+          actualSide,
+          ready: true,
+        });
         return;
       }
-      const below = vh - r.bottom - offset - gap;
-      const above = r.top - offset - gap;
+      const below = vh - rect.bottom - offset - gap;
+      const above = rect.top - offset - gap;
       if (side === "bottom" && naturalH > below && above > below) actualSide = "top";
       else if (side === "top" && naturalH > above && below > above) actualSide = "bottom";
       const avail = Math.max(120, actualSide === "bottom" ? below : above);
       const h = Math.min(maxHeight, avail);
       const shownH = Math.min(h, naturalH);
-      if (align === "start") left = r.left + alignOffset;
-      else if (align === "end") left = r.right - w - alignOffset;
-      else left = r.left + r.width / 2 - w / 2;
+      if (align === "start") left = rect.left + alignOffset;
+      else if (align === "end") left = rect.right - w - alignOffset;
+      else left = rect.left + rect.width / 2 - w / 2;
       left = Math.min(Math.max(left, gap), Math.max(gap, vw - w - gap));
-      top = actualSide === "bottom" ? r.bottom + offset : r.top - offset - shownH;
+      top = actualSide === "bottom" ? rect.bottom + offset : rect.top - offset - shownH;
       top = Math.min(Math.max(top, gap), Math.max(gap, vh - shownH - gap));
-      setPlacement({ left, top, width: w, maxHeight: h, ready: true });
+      setPlacement({
+        left,
+        top,
+        width: w,
+        maxHeight: h,
+        shownHeight: shownH,
+        actualSide,
+        ready: true,
+      });
     };
     place();
-    const timer = window.setTimeout(place, 40);
-    window.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("resize", place);
-      window.removeEventListener("scroll", place, true);
+    const onResize = () => {
+      if (!modeRef.current) place();
     };
-  }, [open, ctx, side, align, offset, alignOffset, maxHeight, width]);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onResize, true);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onResize, true);
+    };
+  }, [visible, ctx, side, align, offset, alignOffset, maxHeight, width]);
 
+  /* ---- frame application (DOM-only, no React re-render per frame) ---- */
+  const applyFrame = useCallback(() => {
+    const sp = springsRef.current;
+    const P = placementRef.current;
+    const T = sourceRectRef.current;
+    const surface = surfaceRef.current;
+    const content = popupRef.current;
+    if (!sp || !surface || !content || !T || !P.ready) return;
+    const fLeft = P.left;
+    const fTop = P.top;
+    const fW = P.width;
+    const fH = P.shownHeight;
+    const alignNow = alignRef.current;
+    let boxLeft: number;
+    let boxTop: number;
+    let boxW: number;
+    let boxH: number;
+    if (P.actualSide === "bottom" || P.actualSide === "top") {
+      const near =
+        P.actualSide === "bottom"
+          ? lerp(T.bottom, fTop, sp.reach.x)
+          : lerp(T.top, fTop + fH, sp.reach.x);
+      const h = Math.max(2, lerp(T.height, fH, sp.size.x));
+      boxTop = P.actualSide === "bottom" ? near : near - h;
+      boxH = h;
+      const w = Math.max(2, lerp(T.width, fW, sp.sizeAcross.x));
+      if (alignNow === "start") boxLeft = lerp(T.left, fLeft, sp.reachAcross.x);
+      else if (alignNow === "end") boxLeft = lerp(T.right, fLeft + fW, sp.reachAcross.x) - w;
+      else boxLeft = lerp(T.left + T.width / 2, fLeft + fW / 2, sp.reachAcross.x) - w / 2;
+      boxW = w;
+    } else {
+      const near =
+        P.actualSide === "right"
+          ? lerp(T.right, fLeft, sp.reach.x)
+          : lerp(T.left, fLeft + fW, sp.reach.x);
+      const w = Math.max(2, lerp(T.width, fW, sp.size.x));
+      boxLeft = P.actualSide === "right" ? near : near - w;
+      boxW = w;
+      const h = Math.max(2, lerp(T.height, fH, sp.sizeAcross.x));
+      if (alignNow === "start") boxTop = lerp(T.top, fTop, sp.reachAcross.x);
+      else if (alignNow === "end") boxTop = lerp(T.bottom, fTop + fH, sp.reachAcross.x) - h;
+      else boxTop = lerp(T.top + T.height / 2, fTop + fH / 2, sp.reachAcross.x) - h / 2;
+      boxH = h;
+    }
+    const triggerRadius = Math.max(0, Math.min(T.width, T.height) / 2);
+    const corner = lerp(triggerRadius, radius, clamp01(sp.size.x));
+    surface.style.transform = `translate3d(${boxLeft - fLeft}px, ${boxTop - fTop}px, 0) scale(${boxW / fW}, ${boxH / fH})`;
+    surface.style.borderRadius = `${Math.max(0, corner)}px`;
+    surface.style.opacity = "1";
+    content.style.opacity = String(clamp01(sp.fade.x));
+    content.style.transform = `scale(${sp.zoom.x})`;
+    content.style.transformOrigin =
+      P.actualSide === "bottom"
+        ? `${alignNow === "start" ? "0% 0%" : alignNow === "end" ? "100% 0%" : "50% 0%"}`
+        : P.actualSide === "top"
+          ? `${alignNow === "start" ? "0% 100%" : alignNow === "end" ? "100% 100%" : "50% 100%"}`
+          : P.actualSide === "right"
+            ? `0% ${alignNow === "start" ? "0%" : alignNow === "end" ? "100%" : "50%"}`
+            : `100% ${alignNow === "start" ? "0%" : alignNow === "end" ? "100%" : "50%"}`;
+    const inTop = Math.max(0, boxTop - fTop);
+    const inLeft = Math.max(0, boxLeft - fLeft);
+    const inRight = Math.max(0, fLeft + fW - (boxLeft + boxW));
+    const inBottom = Math.max(0, fTop + fH - (boxTop + boxH));
+    content.style.clipPath = `inset(${inTop}px ${inRight}px ${inBottom}px ${inLeft}px round ${Math.max(0, corner)}px)`;
+  }, [radius]);
+
+  const applyFinal = useCallback(() => {
+    const surface = surfaceRef.current;
+    const content = popupRef.current;
+    if (surface) {
+      surface.style.transform = "translate3d(0, 0, 0) scale(1, 1)";
+      surface.style.borderRadius = `${radius}px`;
+      surface.style.opacity = "1";
+    }
+    if (content) {
+      content.style.opacity = "1";
+      content.style.transform = "scale(1)";
+      content.style.clipPath = "inset(0px 0px 0px 0px round " + radius + "px)";
+    }
+  }, [radius]);
+
+  /* ---- animation driver (starts only on open/close; stops completely on settle) ---- */
+  const stopRaf = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const tick = useCallback(
+    (now: number) => {
+      const sp = springsRef.current;
+      const mode = modeRef.current;
+      if (!sp || !mode) return;
+      const anim = (tick as unknown as { last?: number });
+      const last = anim.last ?? now;
+      anim.last = now;
+      const rawDt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      const scale = MENU_MOTION.tempo[tempoRef.current]?.timeScale ?? 1;
+      const dt = rawDt * scale;
+      const st = MENU_MOTION.springs;
+      const opening = mode === "opening";
+      stepSpring(sp.reach, opening ? 1 : 0, st.reach.stiffness, st.reach.damping, dt);
+      stepSpring(sp.size, opening ? 1 : 0, st.size.stiffness, st.size.damping, dt);
+      stepSpring(sp.reachAcross, opening ? 1 : 0, st.reachAcross.stiffness, st.reachAcross.damping, dt);
+      stepSpring(sp.sizeAcross, opening ? 1 : 0, st.sizeAcross.stiffness, st.sizeAcross.damping, dt);
+      stepSpring(sp.zoom, opening ? 1 : 1.1, st.contentZoom.stiffness, st.contentZoom.damping, dt);
+      stepSpring(sp.fade, opening ? 1 : 0, st.fade.stiffness, st.fade.damping, dt);
+      applyFrame();
+      const settled =
+        (opening
+          ? nearest(sp.reach.x, 1) && nearest(sp.size.x, 1) && nearest(sp.reachAcross.x, 1) && nearest(sp.sizeAcross.x, 1) && nearest(sp.zoom.x, 1) && nearest(sp.fade.x, 1)
+          : nearest(sp.reach.x, 0) && nearest(sp.size.x, 0) && nearest(sp.reachAcross.x, 0) && nearest(sp.sizeAcross.x, 0) && nearest(sp.fade.x, 0)) &&
+        Math.abs(sp.reach.v) < MENU_MOTION.restVelocity &&
+        Math.abs(sp.size.v) < MENU_MOTION.restVelocity &&
+        Math.abs(sp.fade.v) < MENU_MOTION.restVelocity;
+      const timedOut = now - (tick as unknown as { start?: number }).start! > MENU_MOTION.maxDurationMs;
+      if (!settled && !timedOut) {
+        rafRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      // ---- settled: clean up timers / rAF immediately (zero idle frame loop) ----
+      stopRaf();
+      (tick as unknown as { last?: number }).last = undefined;
+      (tick as unknown as { start?: number }).start = undefined;
+      if (mode === "opening") {
+        modeRef.current = null;
+        applyFinal();
+        setPhase("open");
+        ctx?.setFading(false);
+      } else {
+        modeRef.current = null;
+        springsRef.current = null;
+        setVisible(false);
+        setPhase("opening");
+        ctx?.setFading(false);
+        try {
+          ctx?.triggerRef.current?.focus?.({ preventScroll: true });
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+    [applyFinal, applyFrame, ctx, stopRaf],
+  );
+
+  const runAnim = useCallback(
+    (mode: "opening" | "closing") => {
+      stopRaf();
+      modeRef.current = mode;
+      const t = tick as unknown as { last?: number; start?: number };
+      t.last = undefined;
+      t.start = performance.now();
+      applyFrame();
+      rafRef.current = requestAnimationFrame(tick);
+    },
+    [applyFrame, stopRaf, tick],
+  );
+
+  // Start opening once placement is ready; start closing when open flips false.
+  useLayoutEffect(() => {
+    if (!visible || !placement.ready) return;
+    if (open) {
+      if (modeRef.current === "opening") return;
+      setPhase("opening");
+      if (!springsRef.current) springsRef.current = newSprings();
+      if (prefersReducedMotion()) {
+        stopRaf();
+        modeRef.current = null;
+        applyFinal();
+        setPhase("open");
+        return;
+      }
+      runAnim("opening");
+    } else if (modeRef.current !== "closing") {
+      if (!springsRef.current || prefersReducedMotion()) {
+        stopRaf();
+        springsRef.current = null;
+        setVisible(false);
+        ctx?.setFading(false);
+        return;
+      }
+      ctx?.setFading(true);
+      setPhase("closing");
+      runAnim("closing");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, visible, placement.ready]);
+
+  // Unmount / visibility cleanup — never leave a rAF loop behind.
+  useEffect(() => {
+    return () => {
+      stopRaf();
+      springsRef.current = null;
+      modeRef.current = null;
+    };
+  }, [stopRaf]);
+
+  // Outside pointerdown closes; focus lands in the menu shortly after open.
   useEffect(() => {
     if (!open || !ctx) return;
     const onPointerDown = (e: PointerEvent) => {
@@ -408,14 +796,24 @@ export function GlassMenuPopup({
       ctx.setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    const focusTimer = window.setTimeout(() => popupRef.current?.focus({ preventScroll: true }), 20);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.clearTimeout(focusTimer);
     };
   }, [open, ctx]);
 
-  if (!open || !ctx) return null;
+  useEffect(() => {
+    if (!open) return;
+    const focusTimer = window.setTimeout(() => {
+      try {
+        popupRef.current?.focus({ preventScroll: true });
+      } catch {
+        /* ignore */
+      }
+    }, 40);
+    return () => window.clearTimeout(focusTimer);
+  }, [open]);
+
+  if (!visible || !ctx) return null;
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -437,30 +835,62 @@ export function GlassMenuPopup({
     }
   };
 
+  const P = placement;
+  const radiusNow = radius;
   return createPortal(
     <div
-      {...rest}
-      ref={popupRef}
-      id={ctx.contentId}
-      role="menu"
-      tabIndex={-1}
-      data-material={material}
+      className="lg-menu-layer"
+      data-menu-layer="true"
+      data-phase={phase}
       data-appearance={appearance ?? "dark"}
-      onKeyDown={onKeyDown}
-      className={`lg-menu-popup${material === "clear" ? " lg-menu-clear" : ""}${className ? ` ${className}` : ""}`}
-      style={{
-        position: "fixed",
-        left: `${placement.left}px`,
-        top: `${placement.top}px`,
-        width: `${placement.width}px`,
-        maxHeight: `${placement.maxHeight}px`,
-        borderRadius: `${radius}px`,
-        backgroundColor: tint ?? undefined,
-        opacity: placement.ready ? 1 : 0,
-        ...style,
-      }}
+      data-side={P.actualSide}
+      data-tempo={tempo}
     >
-      {children}
+      <div
+        ref={surfaceRef}
+        className="lg-menu-surface"
+        data-menu-surface="true"
+        aria-hidden="true"
+        style={{
+          position: "fixed",
+          left: `${P.left}px`,
+          top: `${P.top}px`,
+          width: `${P.width}px`,
+          height: `${P.shownHeight}px`,
+          backgroundColor: tint ?? undefined,
+          borderRadius: `${radiusNow}px`,
+          opacity: P.ready ? undefined : 0,
+          transform: P.ready ? undefined : "none",
+        }}
+      />
+      <div
+        {...rest}
+        ref={popupRef}
+        id={ctx.contentId}
+        role="menu"
+        tabIndex={-1}
+        data-material={material}
+        data-appearance={appearance ?? "dark"}
+        onKeyDown={onKeyDown}
+        className={`lg-menu-popup${material === "clear" ? " lg-menu-clear" : ""}${className ? ` ${className}` : ""}`}
+        style={{
+          position: "fixed",
+          left: `${P.left}px`,
+          top: `${P.top}px`,
+          width: `${P.width}px`,
+          maxHeight: `${P.maxHeight}px`,
+          borderRadius: `${radiusNow}px`,
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          ...(P.ready
+            ? {}
+            : { visibility: "hidden", opacity: 0, pointerEvents: "none" }),
+          ...(phase === "closing" ? { pointerEvents: "none" } : {}),
+          ...style,
+        }}
+      >
+        {children}
+      </div>
     </div>,
     container ?? document.body,
   );
@@ -474,6 +904,7 @@ export type GlassMenuItemProps = {
   subtitle?: ReactNode;
   destructive?: boolean;
   detail?: ReactNode;
+  shortcut?: ReactNode;
   role?: "menuitem" | "menuitemradio" | "menuitemcheckbox";
   checked?: boolean;
   current?: boolean;
@@ -499,6 +930,7 @@ export function GlassMenuItem({
   subtitle,
   destructive = false,
   detail,
+  shortcut,
   role = "menuitem",
   checked,
   current = false,
@@ -514,7 +946,8 @@ export function GlassMenuItem({
     onSelect?.({ preventDefault: () => { prevented = true; } });
     if (closeOnSelect && !prevented) ctx?.setOpen(false);
   };
-  const showCheck = (role === "menuitemradio" || role === "menuitemcheckbox") && checked;
+  const isCheckRole = role === "menuitemradio" || role === "menuitemcheckbox";
+  const showTrailingCheck = isCheckRole && checked;
   return (
     <div
       role={role}
@@ -532,15 +965,194 @@ export function GlassMenuItem({
       }}
       className={`lg-menu-item${destructive ? " lg-menu-destructive" : ""}${current ? " lg-menu-current" : ""}${checked ? " lg-menu-checked" : ""}${disabled ? " lg-menu-disabled" : ""}${className ? ` ${className}` : ""}`}
     >
-      <span className="lg-menu-item-icon" aria-hidden="true">
-        {showCheck ? <MenuCheckGlyph /> : icon}
-      </span>
+      {icon ? (
+        <span className="lg-menu-item-icon" aria-hidden="true">
+          {icon}
+        </span>
+      ) : null}
       <span className="lg-menu-item-body">
         <span className="lg-menu-item-label">{children}</span>
         {subtitle ? <span className="lg-menu-item-subtitle">{subtitle}</span> : null}
       </span>
       {detail ? <span className="lg-menu-item-detail">{detail}</span> : null}
+      {shortcut ? <GlassMenuShortcut>{shortcut}</GlassMenuShortcut> : null}
+      {showTrailingCheck ? (
+        <span className="lg-menu-check" aria-hidden="true" data-menu-check="true">
+          <MenuCheckGlyph />
+        </span>
+      ) : null}
     </div>
+  );
+}
+
+/** Quiet option that stays on/off; keeps the menu open by default. */
+export function GlassMenuCheckboxItem({
+  checked = false,
+  onCheckedChange,
+  closeOnSelect = false,
+  onSelect,
+  ...rest
+}: Omit<GlassMenuItemProps, "role" | "checked"> & {
+  checked?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}) {
+  const ctx = useContext(GlassMenuContext);
+  return (
+    <div
+      role="menuitemcheckbox"
+      aria-checked={Boolean(checked)}
+      tabIndex={rest.disabled ? -1 : 0}
+      data-label={rest.label}
+      onClick={() => {
+        if (rest.disabled) return;
+        let prevented = false;
+        onSelect?.({ preventDefault: () => { prevented = true; } });
+        onCheckedChange?.(!checked);
+        if (closeOnSelect && !prevented) ctx?.setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).click();
+        }
+      }}
+      className={`lg-menu-item lg-menu-check-item${checked ? " lg-menu-checked" : ""}${rest.destructive ? " lg-menu-destructive" : ""}${rest.disabled ? " lg-menu-disabled" : ""}${rest.className ? ` ${rest.className}` : ""}`}
+    >
+      {rest.icon ? (
+        <span className="lg-menu-item-icon" aria-hidden="true">
+          {rest.icon}
+        </span>
+      ) : null}
+      <span className="lg-menu-item-body">
+        <span className="lg-menu-item-label">{rest.children}</span>
+        {rest.subtitle ? <span className="lg-menu-item-subtitle">{rest.subtitle}</span> : null}
+      </span>
+      {rest.shortcut ? <GlassMenuShortcut>{rest.shortcut}</GlassMenuShortcut> : null}
+      <span className="lg-menu-check" aria-hidden="true" data-menu-check="true">
+        {checked ? <MenuCheckGlyph /> : null}
+      </span>
+    </div>
+  );
+}
+
+type RadioGroupValue = {
+  value: string | undefined;
+  onValueChange?: (value: string) => void;
+};
+const GlassMenuRadioContext = createContext<RadioGroupValue | null>(null);
+
+/** One choice among a few (shared value); radio items keep the menu open. */
+export function GlassMenuRadioGroup({
+  value,
+  onValueChange,
+  children,
+  className,
+  ...rest
+}: {
+  value?: string;
+  onValueChange?: (value: string) => void;
+  children?: ReactNode;
+  className?: string;
+} & Omit<HTMLAttributes<HTMLDivElement>, "onChange">) {
+  return (
+    <GlassMenuRadioContext.Provider value={{ value, onValueChange }}>
+      <div role="group" className={`lg-menu-group lg-menu-radio-group${className ? ` ${className}` : ""}`} {...rest}>
+        {children}
+      </div>
+    </GlassMenuRadioContext.Provider>
+  );
+}
+
+export function GlassMenuRadioItem({
+  value,
+  checked,
+  closeOnSelect = false,
+  onSelect,
+  ...rest
+}: Omit<GlassMenuItemProps, "role"> & { value: string }) {
+  const ctx = useContext(GlassMenuContext);
+  const group = useContext(GlassMenuRadioContext);
+  const isChecked = checked ?? (group ? group.value === value : false);
+  return (
+    <div
+      role="menuitemradio"
+      aria-checked={isChecked}
+      tabIndex={rest.disabled ? -1 : 0}
+      data-value={value}
+      data-label={rest.label}
+      onClick={() => {
+        if (rest.disabled) return;
+        let prevented = false;
+        onSelect?.({ preventDefault: () => { prevented = true; } });
+        group?.onValueChange?.(value);
+        if (closeOnSelect && !prevented) ctx?.setOpen(false);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).click();
+        }
+      }}
+      className={`lg-menu-item lg-menu-radio-item${isChecked ? " lg-menu-checked" : ""}${rest.destructive ? " lg-menu-destructive" : ""}${rest.disabled ? " lg-menu-disabled" : ""}${rest.className ? ` ${rest.className}` : ""}`}
+    >
+      {rest.icon ? (
+        <span className="lg-menu-item-icon" aria-hidden="true">
+          {rest.icon}
+        </span>
+      ) : null}
+      <span className="lg-menu-item-body">
+        <span className="lg-menu-item-label">{rest.children}</span>
+        {rest.subtitle ? <span className="lg-menu-item-subtitle">{rest.subtitle}</span> : null}
+      </span>
+      {rest.shortcut ? <GlassMenuShortcut>{rest.shortcut}</GlassMenuShortcut> : null}
+      <span className="lg-menu-check" aria-hidden="true" data-menu-check="true">
+        {isChecked ? <MenuCheckGlyph /> : null}
+      </span>
+    </div>
+  );
+}
+
+/** Group of related items with an optional quiet label. */
+export function GlassMenuGroup({
+  label,
+  children,
+  className,
+  ...rest
+}: HTMLAttributes<HTMLDivElement> & { label?: ReactNode }) {
+  const ariaLabel = rest["aria-label"] ?? (typeof label === "string" ? label : undefined);
+  return (
+    <div role="group" aria-label={ariaLabel} className={`lg-menu-group${className ? ` ${className}` : ""}`} {...rest}>
+      {label ? <GlassMenuLabel>{label}</GlassMenuLabel> : null}
+      {children}
+    </div>
+  );
+}
+
+/** Quiet group label (11px, muted). */
+export function GlassMenuLabel({
+  className,
+  children,
+  ...rest
+}: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div className={`lg-menu-label${className ? ` ${className}` : ""}`} {...rest}>
+      {children}
+    </div>
+  );
+}
+
+/** Keyboard shortcut hint shown at the trailing edge of a menu item. */
+export function GlassMenuShortcut({
+  className,
+  children,
+}: {
+  className?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <span className={`lg-menu-shortcut${className ? ` ${className}` : ""}`} aria-hidden="true">
+      {children}
+    </span>
   );
 }
 

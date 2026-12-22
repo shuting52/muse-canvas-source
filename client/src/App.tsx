@@ -35,11 +35,20 @@ import {
   type MergeJobLike,
 } from "./standalone/jobMerge";
 import {
+  blobToDataUrl,
   externalizeLargeMediaInNodes,
   externalizeMediaUrl,
   isIdbMediaRef,
   resolveMediaUrl,
+  storeBlobMedia,
 } from "./standalone/mediaStore";
+import {
+  WatermarkImportModal,
+  WM_SETTINGS_JUMP_KEY,
+  WM_PENDING_KEY,
+  type WatermarkInsertPayload,
+} from "./WatermarkImportModal";
+import type { MediaKind } from "./standalone/mediaDownloader";
 import { MediaAudio, MediaImg, MediaLink, MediaVideo, useMediaSrc } from "./standalone/mediaView";
 import {
   ackDirectCanvasOps,
@@ -5533,6 +5542,8 @@ export function CanvasWorkspace({
   // undo/redo/··· capsule whose ··· sheet holds zoom/fit/desks/tools.
   const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  // v0.11.5: 无水印下载弹窗（顶部工具栏「去水印」打开）
+  const [watermarkOpen, setWatermarkOpen] = useState(false);
   // Downstream/upstream add menu (node right-side + / port drag).
   const [downstreamMenu, setDownstreamMenu] = useState<{
     nodeId: string;
@@ -5548,6 +5559,8 @@ export function CanvasWorkspace({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const wmLocalInputRef = useRef<HTMLInputElement | null>(null);
+  const wmPendingConsumedRef = useRef(false);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetRef = useRef<string | null>(null);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
@@ -6808,6 +6821,138 @@ export function CanvasWorkspace({
     },
     [addNodes, showToast, viewCenterWorld],
   );
+
+  // v0.11.5: insert a watermark-free downloaded media payload into the active
+  // canvas as a real video / image node (idb-media:// refs keep large MP4s out
+  // of localStorage).
+  const insertWatermarkMedia = useCallback(
+    async (payload: WatermarkInsertPayload): Promise<string | null> => {
+      try {
+        const s = stateRef.current;
+        const center = viewCenterWorld();
+        const cascade = (s.nodes.length % 5) * 28;
+        const type: NodeType = payload.kind === "video" ? "video" : "image";
+        const node = blankNode(type, center.x - 160 + cascade, center.y - 130 + cascade, {
+          title: payload.title || TYPE_META[type].defaultTitle,
+          mediaUrl: payload.mediaRef,
+          posterUrl: payload.posterRef ?? "",
+          thumbUrl: payload.posterRef ?? "",
+          status: "done",
+          localOnly: false,
+          content: payload.sourceUrl ? `来源：${payload.sourceUrl}` : "",
+        });
+        addNodes([node], []);
+        setStartCardsOpen(false);
+        setRailPanel(null);
+        showToast(
+          payload.storedOffline
+            ? "已放入画布（已存本机 IndexedDB，离线也能看）"
+            : "已放入画布（引用原链接）",
+        );
+        return node.id;
+      } catch {
+        return null;
+      }
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  // v0.11.5: 本地视频 / 图片上画布（视频号等加密链接的兜底）：文件直接存进
+  // IndexedDB，不依赖后端上传；视频顺手抽一张封面。
+  const insertLocalMediaFile = useCallback(
+    async (file: File) => {
+      if (!file || !/^(image|video)\//.test(file.type)) {
+        showToast("只支持图片或视频文件（jpg / png / webp / mp4 / mov / webm）");
+        return;
+      }
+      const kind: MediaKind = file.type.startsWith("video/") ? "video" : "image";
+      const type: NodeType = kind === "video" ? "video" : "image";
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        let posterRef = "";
+        if (kind === "video") {
+          const pb = await extractPosterJpeg(objectUrl, 15000).catch(() => null);
+          if (pb) posterRef = (await storeBlobMedia(pb)) ?? "";
+        } else {
+          const tb = await extractThumbJpeg(objectUrl, 15000).catch(() => null);
+          if (tb) posterRef = (await storeBlobMedia(tb)) ?? "";
+        }
+        let ref = (await storeBlobMedia(file)) ?? "";
+        if (!ref) {
+          const dataUrl = await blobToDataUrl(file);
+          ref = dataUrl ? await externalizeMediaUrl(dataUrl, { force: true }) : objectUrl;
+        }
+        const s = stateRef.current;
+        const center = viewCenterWorld();
+        const cascade = (s.nodes.length % 5) * 28;
+        const node = blankNode(type, center.x - 160 + cascade, center.y - 130 + cascade, {
+          title: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || TYPE_META[type].defaultTitle,
+          mediaUrl: ref,
+          posterUrl: posterRef,
+          thumbUrl: posterRef,
+          status: "done",
+          localOnly: !ref.startsWith("idb-media://"),
+        });
+        addNodes([node], []);
+        setStartCardsOpen(false);
+        showToast(
+          kind === "video"
+            ? "本地视频已加入画布，选中它点「用它二创」就能开工"
+            : "本地图片已加入画布，选中它点「用它二创」就能开工",
+        );
+      } catch {
+        showToast("本地文件导入失败，请换一张图片或换一个视频再试");
+      } finally {
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            /* ignore */
+          }
+        }, 15000);
+      }
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  // v0.11.5: 一键二创 — open the Agent panel with this node as @reference and a
+  // prefilled one-line remix instruction.
+  const startRemixNode = useCallback(
+    (nodeId: string, nodeTitle: string) => {
+      setContextMenu(null);
+      setWatermarkOpen(false);
+      openAgent({
+        referenceNodeIds: [nodeId],
+        draft: `帮我二创这个素材「${nodeTitle}」：保留主体和人物一致性，改成 80 年代港风胶片质感（也可以直接说要别的风格、换场景或配文）。`,
+        focus: true,
+      });
+      showToast("已把素材带进 Agent，改一句风格就能开拍");
+    },
+    [openAgent, showToast],
+  );
+
+  // v0.11.5: 主页「去水印」→ 新建画布时留下的待放入媒体：画布加载好后自动建节点。
+  useEffect(() => {
+    if (!loaded || wmPendingConsumedRef.current) return;
+    wmPendingConsumedRef.current = true;
+    let raw = "";
+    try {
+      raw = localStorage.getItem(WM_PENDING_KEY) ?? "";
+      if (raw) localStorage.removeItem(WM_PENDING_KEY);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    try {
+      const payload = JSON.parse(raw) as WatermarkInsertPayload;
+      if (!payload || !payload.mediaRef) return;
+      void insertWatermarkMedia(payload).then((id) => {
+        if (id) showToast("已把去水印素材放进新画布，选中它点「用它二创」");
+      });
+    } catch {
+      /* malformed pending payload — ignore */
+    }
+  }, [loaded, insertWatermarkMedia, showToast]);
 
   // v0.9.3: direct-mode Muse canvas builder — merge the ops the Noise listener
   // produced (new nodes/edges from a blueprint, media backfills onto waiting
@@ -13041,6 +13186,17 @@ export function CanvasWorkspace({
         >
           <IconChat size={14} /> 加入对话
         </button>
+        {!multi && (node.type === "video" || node.type === "image") && node.mediaUrl && (
+          <button
+            type="button"
+            aria-label={`用它二创：${node.title}`}
+            title="把它带进 Agent 并预填二创指令：说一句风格就能直接开拍"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-300 px-2.5 text-xs font-bold text-[#3a2703] transition hover:brightness-110"
+            onClick={() => startRemixNode(node.id, node.title)}
+          >
+            <IconSparkles size={14} /> 用它二创
+          </button>
+        )}
         {!multi && (
           <>
             <button
@@ -14662,6 +14818,20 @@ export function CanvasWorkspace({
                 <span className="mx-0.5 h-5 w-px bg-white/12" />
                 <button
                   type="button"
+                  aria-label="去水印下载"
+                  title="无水印下载：粘贴分享链接 → 相册 / 画布 / 二创"
+                  onClick={() => {
+                    setMobilePlusOpen(false);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    setWatermarkOpen(true);
+                  }}
+                  className="grid h-9 w-9 place-items-center rounded-full text-amber-200 active:bg-white/10"
+                >
+                  <IconDownload size={18} />
+                </button>
+                <button
+                  type="button"
                   aria-label="打开 Agent 创作面板"
                   title="和 Agent 一起创作"
                   onClick={() => {
@@ -14845,6 +15015,7 @@ export function CanvasWorkspace({
                       { label: "计划表建节点", desc: "按计划批量建节点", icon: <IconScript size={17} />, color: "#34d399", action: () => setPlanOpen(true) },
                       { label: "Skill 中心", desc: "218 技能一键跑", icon: <IconWand size={17} />, color: "#c4b5fd", action: () => setSkillCenterOpen(true) },
                       { label: "上传文件", desc: "图片/视频/音频", icon: <IconUpload size={17} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
+                      { label: "去水印", desc: "下载上画布·二创", icon: <IconDownload size={17} />, color: "#fcd34d", action: () => setWatermarkOpen(true) },
                     ] as Array<{ label: string; desc: string; icon: ReactNode; color: string; action: () => void }>).map((card) => (
                       <GlassMenuItem
                         key={card.label}
@@ -15538,6 +15709,12 @@ export function CanvasWorkspace({
                 className="pointer-events-auto fixed inset-0 z-20 cursor-default bg-transparent" />
             )}
             <div className="pointer-events-none flex min-w-max flex-1 items-center justify-end gap-0.5 sm:gap-1.5 xl:gap-2">
+              <button type="button" aria-label="打开无水印下载" title="无水印下载：粘贴抖音/快手/YouTube/TikTok/X/小红书/B站分享链接 → 保存相册 + 自动放入画布 + 一键二创"
+                onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setWatermarkOpen(true); }}
+                className="glass pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-0.5 pr-0.5 text-xs font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-1.5 sm:pr-1.5 xl:gap-2 xl:pl-3 xl:pr-3.5 xl:text-sm">
+                <span className={`text-amber-300 ${compactTop ? "" : "max-xl:hidden"}`}><IconDownload size={17} /></span>
+                {!compactTop && <>去水印</>}
+              </button>
               <button type="button" aria-label="打开艺术字助手" title="艺术字助手：姓氏头像壁纸/艺术字海报/产品详情/直播展台/婚庆请柬/节日贺卡/店铺招牌/表情包改字，一键建节点直接生成"
                 onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setArtTextOpen(true); }}
                 className="glass pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-0.5 pr-0.5 text-xs font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-1.5 sm:pr-1.5 xl:gap-2 xl:pl-3 xl:pr-3.5 xl:text-sm">
@@ -15905,6 +16082,13 @@ export function CanvasWorkspace({
           onChange={(e) => {
             const file = e.target.files?.[0];
             if (file) void importJson(file);
+            e.target.value = "";
+          }} />
+        <input ref={wmLocalInputRef} type="file" accept="image/*,video/*" aria-label="选择本地视频或图片上画布二创"
+          className="pointer-events-none absolute h-px w-px opacity-0"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) void insertLocalMediaFile(file);
             e.target.value = "";
           }} />
         <input ref={mediaInputRef} type="file" accept="image/*,video/*,audio/*" multiple aria-label="选择要上传的媒体文件"
@@ -17070,6 +17254,29 @@ export function CanvasWorkspace({
       {imageModalNode && imageModalNode.mediaUrl && (
         <BigImageViewer node={imageModalNode} onClose={() => setImageModalId(null)} />
       )}
+
+      {/* ---------- v0.11.5 无水印下载弹窗（相册 / 画布 / 一键二创） ---------- */}
+      <WatermarkImportModal
+        open={watermarkOpen}
+        onClose={() => setWatermarkOpen(false)}
+        onInsertToCanvas={insertWatermarkMedia}
+        onPickLocal={() => {
+          setWatermarkOpen(false);
+          window.setTimeout(() => wmLocalInputRef.current?.click(), 60);
+        }}
+        onOpenParserSettings={() => {
+          try {
+            localStorage.setItem(WM_SETTINGS_JUMP_KEY, "1");
+          } catch {
+            /* ignore */
+          }
+          setWatermarkOpen(false);
+          showToast("正在返回主页 → 设置 → 无水印下载服务…");
+          void onBackHome();
+        }}
+        onStartRemix={(nodeId, nodeTitle) => startRemixNode(nodeId, nodeTitle)}
+        showToast={showToast}
+      />
 
       {/* ---------- clear confirm ---------- */}
       {confirmClear && (

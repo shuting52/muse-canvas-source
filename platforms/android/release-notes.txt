@@ -1,13 +1,13 @@
-v0.11.4：我的画布排版修复 + 创作精选只收视频/图片提示词 + 视频并发生成提速
+v0.11.5：NOAHVISUALSX 创作精选 24 张 + 无水印下载全链路（相册 / 上画布 / 一键二创）+ 全菜单 iOS 26 弹簧动效
 
-- 🖼️ 我的画布（#2479 图一）：卡片底部「打开画布」改为独占一行的全宽单行药丸按钮（永不折成竖排），预览/重命名/导出/删除 4 个圆形图标按钮在下一行等宽排开；空画布缩略图去掉与统计文字重叠的「空白画布」标签，把「+」徽章居中放在上方、标题与「节点 · 连线 · 时间」清晰排布零重叠；工具栏改为「搜索我的画布」独占一行全宽，下方「导出备份 / 导入备份」两列等宽并排；创作精选横向分类条右侧补足边距，圆角描边与硬投影不再被横向滚动容器裁掉。
-- 💡 创作精选（#2479 图二）：「创作精选」现在只出现视频提示词与图片提示词（2 张 Muse Video 视频提示词 + 7 张精选图片提示词），分类胶囊为「全部 / 视频 / 图片」，计数与「查看全部 N 张」只统计提示词；原有的技能/工作流模板一件没删，整齐分到「技能」页的「技能模板」分区（带自己的 全部/短剧/口播/动画/电商/科普/影视 分类），不再与视频提示词混在一起。
-- ⚡ 视频生成提速（#2479 图三）：
-  · 自动调度把「视频 → 视频」顺序连线视为非阻塞的排序边（只有脚本/图片/资产/文本这些真实上游才阻塞），段1→段2→…→段8 不再一个接一个排队等待；并发上限从 2 提升到 4（独立图片/视频节点同时跑）；同时更新蓝图提示词，建议独立镜头并列排布而不是串成依赖链。
-  · 直连异步等待的 /chat/history 轮询改为自适应节奏：前 30 秒 2 秒一次、30–90 秒 3 秒一次、之后 4.5 秒一次；/chat/subscribe 实时推送依旧即时唤醒。图片/视频/音频的同步 settle 等待从 45s/30s 缩短到 3s，收到受理文字后立即释放对话轮转锁，让下一个节点马上开始，同时异步等待仍以实时监听 + 历史轮询接力。
-  · 并行等待的媒体归属按 reply_to_message_id 精确匹配本轮的 messageId / 助手消息 id，并加全局已认领 rawPath 去重与「最旧等待优先」兜底，避免多个任务互相拿到对方的视频。
-  · 直连连接已复用同一条 Noise 通道（ensureDirectGateway 复用 activeConnection，connectInFlight 防止并发重复握手），不会为每个节点重新 session → wake → hatch token → Noise XX 握手。
-- 🎬 视频节点封面（#2479 图三）：修复直连视频（内存/IndexedDB 的 idb-media:// 引用）无法提取封面导致 段1–段4 一直是黑灰空框 + ▶ 的原因——封面提取前先把 idb-media:// 解析成可播放的 blob URL，成功抽帧后把海报以 idb-media:// 引用存入 IndexedDB 并写回节点 posterUrl；没有封面时的占位层改为顶部图标 + 底部一行提示 + 重生成封面小按钮，不再与居中播放键重叠。
-- 🔐 保留 v0.11.3 全部特性与加固：手绘可爱风主题（#FFFDF7 / #2D2A26 / #7CC4FA / #FFE58F）、LICENSE_ED25519_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic="（LICENSE_REQUIRE_ED25519_TOKEN = false）、**** 脱敏、手绘 LicenseGateModal、升级版 ErrorBoundary、APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆与资源压缩、音画同步、KeepAliveService 后台保活。
-- 版本号 0.11.4（versionCode 43），继续使用同一永久发布签名证书（v1+v2+v3）。
-- Windows 安装包同步升级到 v0.11.4。
+- 🎨 创作精选 · NOAHVISUALSX（#2535）：从 https://noahvisualsx.com/zh/prompts/ 精选 24 张可直接复制的视频 / 图片提示词（11 张视频 + 13 张图片），跳过纯文字教程类文章；每张都保留原始提示词全文、来源标注 NOAHVISUALSX 与原帖链接。24 张预览图均为站点真实预览图，统一压成 ≤480px 的离线 WebP（约 10–43 KB/张，共约 620 KB）打进安装包，秒开离线可见；分类胶囊仍是「全部 / 视频 / 图片」，计数自动更新（视频 13 张 + 图片 20 张 = 全部 33 张）。
+- 📥 无水印下载全链路（#2535）：
+  · 粘贴分享文案 / 链接自动提取干净 URL 并识别平台：抖音、快手、YouTube、TikTok、X、小红书、B站；.mp4 / .mov / .webm / .jpg / .png / .webp 直链无需任何服务端。
+  · 微信视频号：如实提示「微信端加密，纯链接暂不支持去水印」，一键改用「选本地视频上画布二创」。
+  · 解析服务走你自己配置的地址（设置 → 无水印下载服务，默认折叠的手绘卡片）：内置 2 套标准协议 —— cobalt JSON API（POST { url, videoQuality:"1080", downloadMode:"auto" }，处理 tunnel / redirect / picker）与自定义 yt-dlp JSON API（POST { url }，返回 { ok, title, kind, mediaUrl, coverUrl?, items? }）；默认只允许 https 且禁止本机/私有地址（本地开发可显式勾选放行）。未配置时如实提示去设置，不伪造成功。
+  · 安卓原生相册保存（MediaGalleryBridge.kt）：后台线程池执行（绝不阻塞 WebView JS 线程），API 29+ 用 MediaStore 写入 Pictures/MuseCanvas 或 Movies/MuseCanvas（零旧版权限弹窗），API 26–28 优雅回退；搬运失败只回报真实错误。
+  · 流程：识别链接 → 服务端解析 → 下载媒体 → 保存相册 → 放入画布，真实阶段进度；媒体字节直接写入 IndexedDB（idb-media://），大视频不再撑爆 localStorage；画布节点工具栏新增「用它二创」：一键把素材带进 Agent 并预填二创指令（如改成 80 年代港风）。首页也有「去水印下载」快捷入口，下载后自动新建画布并放入节点。
+- 🍔 全菜单按 liquidglass.onemorethink.dev/docs/menu（iOS 26 Menu v3.4.6）重做动效与结构：按钮自身的玻璃被抛出成胶囊并膨胀成菜单（面向菜单的边缘 reach 与尺寸 size 各自一条弹簧，先冲过菜单约 1/7 的距离再回落、最后收成菜单圆角；菜单项在裁剪玻璃下从 1.18 缩到 1.0 淡入）；打开期间原按钮隐藏（像按钮本身变成了菜单）；关闭时整块玻璃缩回按钮方框；支持 top/bottom/left/right × start/center/end 与空间不足自动翻转；纯 GPU transform / clip-path / opacity 弹簧，零 backdrop-filter、零 WebGL、停稳后立即取消 rAF（无空转循环）；新增 GlassMenuGroup / GlassMenuLabel / GlassMenuShortcut / GlassMenuCheckboxItem / GlassMenuRadioGroup / GlassMenuRadioItem（尾部勾选、默认不关闭）；浅色手绘卡片（#FFFDF7 + 2px #2D2A26 + 硬投影 + #D9F0FF 悬停 + 珊瑚红删除）与深色画布卡片（#141923）双主题；首页最近项目 ···、顶栏 ···、画布 + 菜单与 ··· 菜单全部自动继承，从各自触发按钮里长出并缩回。
+- 🔐 保留 v0.11.4 全部特性与加固：手绘可爱风主题、LICENSE_ED25519_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic="（LICENSE_REQUIRE_ED25519_TOKEN = false）、**** 脱敏、手绘 LicenseGateModal、升级版 ErrorBoundary、APK 签名固定（证书 SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆与资源压缩、音画同步、KeepAliveService 后台保活、directAutopilot 并发 4、runPosterExtractor idb 修复。
+- 版本号 0.11.5（versionCode 44），继续使用同一永久发布签名证书（v1+v2+v3）。
+- Windows 安装包同步升级到 v0.11.5。

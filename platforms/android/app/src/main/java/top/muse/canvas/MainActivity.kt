@@ -437,6 +437,44 @@ class MainActivity : Activity() {
                 runOnUiThread { toast(msg) }
             }
 
+            // ---- v0.11.5 watermark-free downloader: gallery save + clipboard peek ----
+            /**
+             * Fire-and-forget gallery save: enqueued on a background executor
+             * (never blocks the WebView JS thread). Answers
+             * `window.__museGalleryCallback(reqId, resultJson)`.
+             */
+            @android.webkit.JavascriptInterface
+            fun saveMediaToGalleryAsync(reqId: String, urlOrBase64: String, mimeType: String, fileName: String) {
+                runCatching {
+                    MediaGalleryBridge.saveMediaToGalleryAsync(
+                        this@MainActivity,
+                        webView,
+                        reqId,
+                        urlOrBase64,
+                        mimeType,
+                        fileName,
+                    )
+                }.onFailure { e ->
+                    runCatching {
+                        val js = "window.__museGalleryCallback && window.__museGalleryCallback(" +
+                            org.json.JSONObject.quote(reqId) + "," +
+                            org.json.JSONObject.quote(
+                                org.json.JSONObject()
+                                    .put("ok", false)
+                                    .put("error", e.message ?: "保存相册失败")
+                                    .toString(),
+                            ) + ")"
+                        webView.post { runCatching { webView.evaluateJavascript(js, null) } }
+                    }
+                }
+            }
+
+            /** Reads clipboard text once (explicit user tap only) → { ok, text, url }. */
+            @android.webkit.JavascriptInterface
+            fun peekClipboardUrl(): String =
+                runCatching { MediaGalleryBridge.peekClipboardUrl(this@MainActivity) }
+                    .getOrDefault("{\"ok\":false}")
+
             // ---- v0.11.0 true Android background keep-alive ----
             /**
              * updateKeepAlive(true, title, text) starts/updates the

@@ -116,6 +116,14 @@ import {
   GlassTab,
   GlassTabBar,
 } from "./liquidGlass";
+import {
+  WatermarkImportModal,
+  WatermarkSettingsCard,
+  WM_SETTINGS_JUMP_KEY,
+  WM_PENDING_KEY,
+  type WatermarkInsertPayload,
+} from "./WatermarkImportModal";
+import { storeBlobMedia } from "./standalone/mediaStore";
 const ApiKeysPanel = lazy(() => import("./apiKeys").then((m) => ({ default: m.ApiKeysPanel })));
 import coverAncientGarden from "./assets/plaza/ancient-garden.jpg";
 import coverAnimeCity from "./assets/plaza/anime-city.jpg";
@@ -884,6 +892,9 @@ export function HomePage({
   const [tab, setTab] = useState<HomeTab>("home");
   // v0.10.1: 设置页「直连模式」默认折叠收纳（与账号池卡片一致，打开设置页清爽可扫）。
   const [directOpen, setDirectOpen] = useState(false);
+  // v0.11.5: 首页「去水印」弹窗 + 设置页无水印下载服务卡片展开信号
+  const [wmOpen, setWmOpen] = useState(false);
+  const [wmSettingsSignal, setWmSettingsSignal] = useState(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
@@ -941,6 +952,7 @@ export function HomePage({
   const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
   const [hotModelHint, setHotModelHint] = useState<string | null>(null);
   const hotModelHintTimer = useRef<number | null>(null);
+  const scanRef = useRef<HTMLInputElement | null>(null);
   useEffect(
     () => () => {
       if (hotModelHintTimer.current) window.clearTimeout(hotModelHintTimer.current);
@@ -951,7 +963,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.11.4");
+  const [versionName, setVersionName] = useState("0.11.5");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1092,7 +1104,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.11.4");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.11.5");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1184,6 +1196,24 @@ export function HomePage({
     }, 0);
   }, []);
 
+  // v0.11.5: 画布去水印弹窗点「去配置」→ 回主页自动切到设置并展开「无水印下载服务」
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(WM_SETTINGS_JUMP_KEY)) {
+        localStorage.removeItem(WM_SETTINGS_JUMP_KEY);
+        switchTab("me");
+        setWmSettingsSignal((n) => n + 1);
+        window.setTimeout(() => {
+          document
+            .getElementById("wm-settings-card")
+            ?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 160);
+      }
+    } catch {
+      /* localStorage unavailable */
+    }
+  }, [switchTab]);
+
   const startMuseLogin = useCallback(() => {
     if (museBusy) return;
     setMuseBusy(true);
@@ -1210,6 +1240,30 @@ export function HomePage({
       setCreating(false);
     }
   }, [creating, onOpenCanvas]);
+
+  // v0.11.5: 首页「去水印」下载完成 → 新建一张画布并留下待放入媒体，画布加载后自动建节点。
+  const handleWmInsertFromHome = useCallback(
+    async (payload: WatermarkInsertPayload): Promise<string | null> => {
+      try {
+        localStorage.setItem(WM_PENDING_KEY, JSON.stringify(payload));
+      } catch {
+        /* storage full — canvas will just open empty */
+      }
+      try {
+        const res = await api.createCanvas({});
+        onOpenCanvas(res.canvas);
+        return "pending-wm-insert";
+      } catch {
+        try {
+          localStorage.removeItem(WM_PENDING_KEY);
+        } catch {
+          /* ignore */
+        }
+        return null;
+      }
+    },
+    [onOpenCanvas],
+  );
 
   const startRename = useCallback((canvas: CanvasSummary) => {
     setRenamingId(canvas.id);
@@ -1628,6 +1682,7 @@ export function HomePage({
         !pick.subtitle.toLowerCase().includes(q) &&
         !pick.tags.some((t) => t.toLowerCase().includes(q)) &&
         !(pick.authorHandle ?? "").toLowerCase().includes(q) &&
+        !(pick.sourceLabel ?? "").toLowerCase().includes(q) &&
         !pick.prompt.toLowerCase().includes(q)
       ) {
         return false;
@@ -2281,6 +2336,21 @@ export function HomePage({
             从空白画布开始 · 或在下面说一句话，让 Agent 全自动建成片
           </span>
         </button>
+
+        {/* v0.11.5: 首页快捷入口「去水印」 */}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            aria-label="打开无水印下载"
+            onClick={() => setWmOpen(true)}
+            className="wm-btn wm-btn-butter min-h-10 flex-1 justify-center text-[13px]"
+          >
+            <IconDownload size={15} /> 去水印下载
+          </button>
+          <span className="text-[11px] text-white/45">
+            抖音 / 快手 / YouTube / TikTok / X / 小红书 / B站
+          </span>
+        </div>
 
         {actionError && (
           <p role="alert" className="mt-2.5 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-[13px] leading-relaxed text-rose-100">
@@ -3295,6 +3365,11 @@ export function HomePage({
       {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
       <MuseAccountPoolCard className="mt-4" />
 
+      {/* v0.11.5: 无水印下载服务（默认折叠，手绘涂鸦卡片） */}
+      <div id="wm-settings-card" className="scroll-mt-24">
+        <WatermarkSettingsCard className="mt-4" openSignal={wmSettingsSignal} />
+      </div>
+
       {/* v0.11.0: card-key license status + Android background keep-alive whitelist */}
       <LicenseStatusCard />
       <KeepAliveStatusCard />
@@ -3547,6 +3622,78 @@ export function HomePage({
         </div>
       </div>
 
+      {/* v0.11.5: 首页无水印下载弹窗（下载后可自动新建画布并放入节点） */}
+      <WatermarkImportModal
+        open={wmOpen}
+        onClose={() => setWmOpen(false)}
+        onInsertToCanvas={handleWmInsertFromHome}
+        onPickLocal={() => {
+          setWmOpen(false);
+          setTab("home");
+          window.setTimeout(() => scanRef.current?.click(), 120);
+        }}
+        onOpenParserSettings={() => {
+          setWmOpen(false);
+          switchTab("me");
+          setWmSettingsSignal((n) => n + 1);
+          window.setTimeout(() => {
+            document
+              .getElementById("wm-settings-card")
+              ?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 120);
+        }}
+        showToast={(msg) => {
+          setHotModelHint(msg);
+          if (hotModelHintTimer.current) window.clearTimeout(hotModelHintTimer.current);
+          hotModelHintTimer.current = window.setTimeout(() => setHotModelHint(null), 4200);
+        }}
+      />
+
+      {/* Hidden picker for 本地视频/图片二创 from the home 去水印 modal */}
+      <input
+        ref={scanRef}
+        type="file"
+        accept="image/*,video/*"
+        aria-label="首页选择本地视频或图片上画布二创"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (!file) return;
+          if (!/^(image|video)\//.test(file.type)) {
+            setHotModelHint("只支持图片或视频文件（jpg / png / webp / mp4 / mov / webm）");
+            return;
+          }
+          void (async () => {
+            try {
+              // v0.11.5: 直接写进 IndexedDB（和画布同一个库），新建画布后自动建节点。
+              const ref = await storeBlobMedia(file);
+              if (!ref) {
+                setHotModelHint("这个文件没能存进本机 IndexedDB，请进画布后用「+ → 上传文件」添加");
+                return;
+              }
+              const payload: WatermarkInsertPayload = {
+                kind: file.type.startsWith("video/") ? "video" : "image",
+                title: file.name.replace(/\.[^.]+$/, "").slice(0, 60) || "本地素材",
+                mediaRef: ref,
+                sourceUrl: "",
+                platform: "unknown",
+                fileName: file.name,
+                storedOffline: true,
+              };
+              try {
+                localStorage.setItem(WM_PENDING_KEY, JSON.stringify(payload));
+              } catch {
+                /* ignore */
+              }
+              await createBlank();
+            } catch {
+              setHotModelHint("本地文件导入失败，请进画布后用「+ → 上传文件」添加");
+            }
+          })();
+        }}
+      />
+
       {/* Hand-drawn cute sketchbook bottom tab bar (v0.11.3): warm-cream
           (#FFFDF7) floating pill bar, 2.5px #2D2A26 ink border, 3px 4px 0 hard
           shadow, butter #FFE58F active sticker tab, zero backdrop-filter.
@@ -3599,7 +3746,7 @@ export function HomePage({
           >
             <div
               className={`home-media relative w-full shrink-0 overflow-hidden bg-black ${
-                xPrompt.video ? "aspect-[3/4] max-h-[46dvh]" : "aspect-[16/10]"
+                xPrompt.video ? "aspect-[3/4] max-h-[46dvh]" : "aspect-[4/5] max-h-[46dvh]"
               }`}
             >
               {xPrompt.video ? (
@@ -3669,7 +3816,33 @@ export function HomePage({
                   {xPrompt.prompt}
                 </p>
               </div>
-              {xPrompt.authorHandle && xPrompt.sourceUrl ? (
+              {xPrompt.sourceLabel && xPrompt.sourceUrl ? (
+                <p className="mt-2 text-[11px] leading-relaxed text-white/35">
+                  提示词与预览画面来自 {xPrompt.sourceLabel}（
+                  <a
+                    href={xPrompt.sourceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-cyan-200/80 underline underline-offset-2"
+                  >
+                    查看原帖
+                  </a>
+                  {xPrompt.sourcePageUrl ? (
+                    <>
+                      {" · "}
+                      <a
+                        href={xPrompt.sourcePageUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-cyan-200/80 underline underline-offset-2"
+                      >
+                        提示词库
+                      </a>
+                    </>
+                  ) : null}
+                  ）。
+                </p>
+              ) : xPrompt.authorHandle && xPrompt.sourceUrl ? (
                 <p className="mt-2 text-[11px] leading-relaxed text-white/35">
                   提示词与预览画面来自 {xPrompt.authorHandle} 的 X 帖子（
                   <a
@@ -4119,7 +4292,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.11.4</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.11.5</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
