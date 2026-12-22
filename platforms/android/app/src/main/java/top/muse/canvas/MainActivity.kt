@@ -91,15 +91,33 @@ class MainActivity : Activity() {
     // Home Page has no dark flash and the clock/battery/navigation glyphs stay
     // legible against #EBF7FF. API 30+ uses WindowInsetsController, API 26–29
     // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
+    //
+    // v0.9.2 hotfix: NEVER call this before setContentView()! On v0.9.1 this
+    // ran right after super.onCreate(), before the DecorView existed, and
+    // window.insetsController.setSystemBarsAppearance() crashed the app
+    // immediately on launch on Vivo/OriginOS. Everything here is now wrapped
+    // in runCatching and invoked from root.post { } after setContentView().
     @Suppress("DEPRECATION")
     private fun applyLightSystemBars() {
-        window.statusBarColor = cBg
-        window.navigationBarColor = cBg
+        runCatching { window.statusBarColor = cBg }
+        runCatching { window.navigationBarColor = cBg }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
                 WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(lightBars, lightBars)
-        } else {
+            val appliedViaController = runCatching {
+                val controller = window.insetsController
+                if (controller != null) {
+                    controller.setSystemBarsAppearance(lightBars, lightBars)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (appliedViaController) return
+        }
+        // Legacy path (API 26–29) or fallback when an OEM insetsController
+        // is null / throws: use the DecorView systemUiVisibility flags.
+        runCatching {
             var flags = window.decorView.systemUiVisibility
             flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
             flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
@@ -110,7 +128,6 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyLightSystemBars()
 
         // Optional override: `adb shell am start ... --es standalone_url https://...`
         intent?.getStringExtra("standalone_url")?.trim()?.let { urlOverride ->
@@ -454,6 +471,12 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         setContentView(root)
+        // v0.9.2 hotfix: only touch the system bars once the DecorView is
+        // attached and laid out (root.post runs after setContentView), and
+        // never let an OEM system-bar quirk crash launch.
+        root.post {
+            runCatching { applyLightSystemBars() }
+        }
         webView.loadUrl(entryUrl())
         checkUpdate(manual = false)
     }
