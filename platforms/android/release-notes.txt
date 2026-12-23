@@ -1,3 +1,13 @@
+v0.14.6：🛡️ 修复 Android 13 前台服务超时崩溃（KeepAliveService ForegroundServiceDidNotStartInTimeException）
+
+- 🛡️ 修复切后台/生成中偶发闪退：`Context.startForegroundService() did not then call Service.startForeground()`（vivo V2219A / Android 13 实测崩溃）。根因是后台刷新保活通知时再次走 `startForegroundService()`（后台启动前台服务被系统拦截后异常被吞 → 5 秒定时器到期杀进程）、`ACTION_STOP` 分支未先 `startForeground()`、通知构建/晋升失败被静默忽略、通知小图标复用自适应启动图标。
+- ✅ 前台服务契约全面加固：`KeepAliveService.onStartCommand` 任何路径（空 intent、`ACTION_STOP`、缺少 extra、内部异常）都先无条件 `promoteToForeground()`（`FOREGROUND_SERVICE_TYPE_DATA_SYNC` + 清单 `dataSync` 一致），失败立刻 `stopSelf()` 让系统取消超时；`onCreate` 立即建低优先级 `muse_keep_alive` 通道并尽早晋升；专用通知小图标 `ic_stat_muse`（矢量白色小图标）+ 极简 `Notification.Builder` 兜底，通知必不为空、构建不抛异常。
+- 🔁 已运行保活时 JS 更新文案改为 `NotificationManager.notify` 原地刷新通知，不再重复 `startForegroundService()`；仅当 Activity 可见（应用在前台）才允许新启动前台服务，后台启动直接安全跳过；`startForegroundService` 全链路捕获 `ForegroundServiceStartNotAllowedException / IllegalStateException / SecurityException / Throwable`（Android 12+/13 后台限制与 vivo OEM 行为）。
+- 🛑 停止保活一律 `Context.stopService(Intent)`，绝不用 `startForegroundService()` 发 `ACTION_STOP`；主页启动保活时先拉起前台服务再延迟请求通知权限，避免权限弹窗与前台服务晋升竞态；`onDestroy` 释放 WakeLock / WifiLock。
+- 🧩 完整保留 v0.14.5 全部界面、主题与功能：glassapp.dev 沙丘壁纸 + 清透亮色 CSS 液态玻璃（零 WebGL2）、官网级底栏悬浮胶囊（无放大镜）、首页 2×2 快捷创作瓦片与单行「↑ 发送生成」、视频复刻弹窗两行「上传换脸参考图（可选）」、131 技能库、账号池真实邮箱 / 清空全部 / 严格邮箱锁重登、短剧工作室全自动。
+- 🧪 新增静态回归测试 `.research/v0146-keepalive-fgs-test.ts`：校验所有 `startForegroundService` 调用点都有异常保护且不用于停止、`onStartCommand` 所有路径先 `startForeground` 再 `stopSelf`、通道与专用小图标存在、清单 `foregroundServiceType` 与代码一致。
+- 版本号 0.14.6（versionCode 65）；Windows 安装包同步升级到 v0.14.6。
+
 v0.14.5：🐛 修首页按钮溢出 + 视频复刻换脸参考图上传改两行（不再是怪椭圆）
 
 - 🏠 首页输入卡按钮溢出修复：「↑ 发送生成」不再冲出玻璃卡片右边缘。操作行改为 `home-hero-actions`（`flex w-full min-w-0 items-center gap-1.5`）；上传 / 更多 两个图标按钮收紧为 `h-8 w-8 shrink-0`；次级按钮保留「空白画布」文案、去掉多余「+」，`h-9 px-2.5 text-[12px] whitespace-nowrap shrink-0`；主按钮「↑ 发送生成」`h-9 px-3 text-[12.5px] whitespace-nowrap shrink-0 ml-auto` 靠右单行；Hero 卡加 `box-border w-full overflow-hidden`，输入内壳 `box-border w-full p-[8px]`。360px 宽 + 系统放大字体（`html{font-size:18px}`）实测：按钮右边缘在卡片内 ≥ 8px，文字不换行不截断（390×844 同样通过）。

@@ -534,15 +534,25 @@ class MainActivity : Activity() {
                     try {
                         keepAliveActive = active
                         if (active) {
-                            requestPostNotificationsOnce()
+                            // v0.14.6: start/refresh the FGS FIRST while the
+                            // Activity is still the visible foreground app, then
+                            // ask for notification permission a moment later so
+                            // the permission dialog can never race the FGS
+                            // promotion (Android 12+ blocks background FGS start).
                             KeepAliveService.start(
                                 this@MainActivity,
                                 title.ifBlank { "Muse 正在创作" },
                                 text.ifBlank { "后台生成中，切到别的应用也会继续" },
                             )
+                            runCatching {
+                                webView.postDelayed({ requestPostNotificationsOnce() }, 800L)
+                            }
                             // Keep JS timers ticking while the app is in background.
                             runCatching { webView.resumeTimers() }
                         } else {
+                            // v0.14.6: stopping always uses Context.stopService
+                            // inside KeepAliveService.stop() — never a
+                            // startForegroundService()/ACTION_STOP intent.
                             KeepAliveService.stop(this@MainActivity)
                         }
                     } catch (_: Throwable) {

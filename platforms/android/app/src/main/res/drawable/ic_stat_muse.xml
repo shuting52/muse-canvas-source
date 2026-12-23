@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v0.14.6: dedicated monochrome status-bar / notification small icon for
+     KeepAliveService (a valid non-adaptive VectorDrawable; the adaptive
+     launcher icon must not be used as a Notification small icon). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2L3,7v10l9,5 9,-5V7L12,2zM12,4.3l6.3,3.5L12,11.3 5.7,7.8 12,4.3zM5,9.5l6,3.4v6.5l-6,-3.3V9.5zM13,19.4v-6.5l6,-3.4v6.6L13,19.4z"/>
+</vector>
