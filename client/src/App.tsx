@@ -140,6 +140,11 @@ type DeskMode,
 type TimelineClip,
 } from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
+import { VideoReplicaModal } from "./VideoReplicaModal";
+import {
+  buildReplicaNodeSpecs,
+  type ReplicaBuildPayload,
+} from "./standalone/videoReplica";
 import { MusicMvPanel } from "./musicMv";
 import {
 DramaMasterPanel,
@@ -5290,6 +5295,8 @@ export type CanvasWorkspaceProps = {
   // 首页创作台发送后直达： land with the Agent panel open on the
   // session the home composer just started (full-auto building).
   initialAgentSessionId?: string;
+  /** v0.14.3: 首页 2×2 「短剧工作室」 tile lands directly on StudioPanel. */
+  initialStudioOpen?: boolean;
   onBackHome: () => Promise<boolean>;
   onRegisterFlush: (flush: (() => Promise<boolean>) | null) => void;
 };
@@ -5300,6 +5307,7 @@ export function CanvasWorkspace({
   canvasId,
   initialPublishOpen,
   initialAgentSessionId,
+  initialStudioOpen,
   onBackHome,
   onRegisterFlush,
 }: CanvasWorkspaceProps) {
@@ -5443,7 +5451,11 @@ export function CanvasWorkspace({
       : null,
   );
   const [agentActive, setAgentActive] = useState(false);
-  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(Boolean(initialStudioOpen));
+  // v0.14.3: native 「视频复刻」 modal (from + menu / video node 复刻 button).
+  const [replicaOpen, setReplicaOpen] = useState(false);
+  const [replicaVideoUrl, setReplicaVideoUrl] = useState("");
+  const [replicaVideoTitle, setReplicaVideoTitle] = useState("");
   // 待确认/已确认 buttons only open the list modal. They must NOT
   // leave a persistent canvas filter behind: the old reviewFilter
   // stayed on after the modal closed and dimmed every non-matching
@@ -5743,6 +5755,19 @@ export function CanvasWorkspace({
     setRailPanel(null);
     setProjectMenu(false);
     if (signal) setAgentSignal({ ...signal, seq: Date.now() });
+  }, []);
+
+  const openReplica = useCallback((opts?: { videoUrl?: string; title?: string }) => {
+    setReplicaVideoUrl(opts?.videoUrl ?? "");
+    setReplicaVideoTitle(opts?.title ?? "");
+    setReplicaOpen(true);
+    setMoreMenuOpen(false);
+    setQuickToolsOpen(false);
+    setProjectMenu(false);
+    setStartCardsOpen(false);
+    setMobilePlusOpen(false);
+    setCreateMenu(null);
+    setContextMenu(null);
   }, []);
 
   const openStudio = useCallback(() => {
@@ -10482,6 +10507,47 @@ export function CanvasWorkspace({
     };
   }, [viewCenterWorld]);
 
+  // v0.14.3 — 「视频复刻」自动搭到当前画布: 原片拆解速览 + 干净首帧 Muse Image
+  // (+ 换脸参考图) → Muse Video 2 复刻节点，已连线，草稿态等你点生成。
+  const buildReplicaOnCanvas = useCallback(
+    async (payload: ReplicaBuildPayload) => {
+      const specs = buildReplicaNodeSpecs(payload);
+      const origin = toolChainOrigin();
+      const nodes = specs.nodes.map((spec, i) =>
+        blankNode(
+          spec.kind,
+          origin.x + i * 420,
+          origin.y + (spec.kind === "video" ? 220 : 0),
+          {
+            title: spec.title,
+            content: spec.content,
+            aspect: spec.aspect,
+            duration: spec.duration,
+            resolution: spec.resolution,
+            status: spec.status,
+            mediaUrl: spec.mediaUrl,
+            genKind: spec.genKind,
+            genModel: spec.genModel,
+            referenceVideo: spec.referenceVideo,
+          },
+        ),
+      );
+      const edges = specs.edges
+        .map(([from, to]) => {
+          const a = nodes[from];
+          const b = nodes[to];
+          return a && b ? { id: uid(), from: a.id, to: b.id, kind: "" as const } : null;
+        })
+        .filter((e): e is { id: string; from: string; to: string; kind: "" } => e !== null);
+      addNodes(nodes, edges, true);
+      showToast(
+        `视频复刻已建好 ${nodes.length} 个节点并连线（干净首帧 Muse Image → 复刻视频 muse-video-2.0），写好后点生成`,
+      );
+      setReplicaOpen(false);
+    },
+    [addNodes, showToast, toolChainOrigin],
+  );
+
   // One permission confirm for a whole one-click chain (style
   // replica enqueues two generations; the user confirms once).
   const withGenerateGate = useCallback(
@@ -13183,6 +13249,17 @@ export function CanvasWorkspace({
             <IconPlay size={15} />
           </button>
         )}
+        {(node.type === "video" || node.type === "compose") && node.mediaUrl && !multi && (
+          <button
+            type="button"
+            aria-label={`视频复刻：${node.title}`}
+            title="视频复刻：拆解这条视频 → 干净首帧 + Muse Video 2 同款/换脸"
+            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-100 transition hover:bg-cyan-400/25"
+            onClick={() => openReplica({ videoUrl: node.mediaUrl, title: node.title })}
+          >
+            <IconRedo size={14} /> 复刻
+          </button>
+        )}
         {(node.type === "video" || node.type === "compose") && !multi && (
           <button
             type="button"
@@ -13961,6 +14038,13 @@ export function CanvasWorkspace({
                       icon: <IconClapper size={18} />,
                       color: "#fb7185",
                       action: openStudio,
+                    },
+                    {
+                      label: "视频复刻",
+                      desc: "1段视频一键同款/换脸",
+                      icon: <IconRedo size={18} />,
+                      color: "#22d3ee",
+                      action: () => openReplica(),
                     },
                   ].map((card) => (
                     <button key={card.label} type="button" aria-label={card.label} title={`${card.label}：${card.desc}`} onClick={card.action}
@@ -14907,6 +14991,7 @@ export function CanvasWorkspace({
                       { label: "电商大师", desc: "套图9张·主图视频", icon: <IconCart size={17} />, color: "#fcd34d", action: () => setEcommerceMasterOpen(true) },
                       { label: "短剧大师", desc: "剧本/出海·28风格", icon: <IconClapper size={17} />, color: "#fda4af", action: () => setDramaMasterOpen(true) },
                       { label: "从短剧开始", desc: "大纲→三视图→成片", icon: <IconFilm size={17} />, color: "#fb7185", action: openStudio },
+                      { label: "视频复刻", desc: "1段视频一键同款/换脸", icon: <IconRedo size={17} />, color: "#22d3ee", action: () => openReplica() },
                       { label: "计划表建节点", desc: "按计划批量建节点", icon: <IconScript size={17} />, color: "#34d399", action: () => setPlanOpen(true) },
                       { label: "Skill 中心", desc: "218 技能一键跑", icon: <IconWand size={17} />, color: "#c4b5fd", action: () => setSkillCenterOpen(true) },
                       { label: "上传文件", desc: "图片/视频/音频", icon: <IconUpload size={17} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
@@ -15151,6 +15236,8 @@ export function CanvasWorkspace({
               </button>
             ))}
             <div className="my-1.5 h-px bg-white/5" />
+            <MenuItem icon={<IconRedo size={15} />} label="视频复刻" hint="1段视频一键同款/换脸"
+              onClick={() => openReplica()} />
             <MenuItem icon={<IconUpload size={15} />} label="上传文件" hint="图片/视频/音频"
               onClick={() => {
                 uploadTargetRef.current = null;
@@ -15255,6 +15342,10 @@ export function CanvasWorkspace({
                 {(contextNode.type === "video" || contextNode.type === "compose") && contextNode.mediaUrl && (
                   <MenuItem icon={<IconPlay size={15} />} label="放大播放" hint="双击画面"
                     onClick={() => { setContextMenu(null); openVideoModal(contextNode); }} />
+                )}
+                {(contextNode.type === "video" || contextNode.type === "compose") && contextNode.mediaUrl && (
+                  <MenuItem icon={<IconRedo size={15} />} label="视频复刻" hint="1段视频同款/换脸"
+                    onClick={() => { setContextMenu(null); openReplica({ videoUrl: contextNode.mediaUrl, title: contextNode.title }); }} />
                 )}
                 {(contextNode.type === "video" || contextNode.type === "compose") && (
                   <MenuItem icon={<IconFilm size={15} />} label="加入待发布" hint="选平台全自动发布"
@@ -16935,6 +17026,16 @@ export function CanvasWorkspace({
         onOpenStudio={openStudio}
         onOpenMusicMv={openMusicMv}
         showToast={showToast}
+      />
+
+      {/* ---------- v0.14.3 视频复刻 modal ---------- */}
+      <VideoReplicaModal
+        open={replicaOpen}
+        onClose={() => setReplicaOpen(false)}
+        initialVideoUrl={replicaVideoUrl || undefined}
+        initialVideoTitle={replicaVideoTitle || undefined}
+        context="canvas"
+        onBuild={buildReplicaOnCanvas}
       />
 
       {/* ---------- 短剧工作室 settings panel ---------- */}

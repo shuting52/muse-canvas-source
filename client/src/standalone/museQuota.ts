@@ -741,13 +741,49 @@ function identityFromObject(raw: Record<string, unknown>): MuseIdentity {
   if (name) out.name = name;
   const username = str(pickString(raw, ["username", "handle", "preferred_username"]));
   if (username && username.length <= 80) out.username = username;
-  const emailRaw = pickString(raw, ["email", "email_address", "emailAddress", "user_email", "userEmail", "contact_email"]);
+  const emailRaw = pickString(raw, ["email", "email_address", "emailAddress", "user_email", "userEmail", "contact_email", "login_email", "mail"]);
   if (emailRaw && EMAIL_RE.test(emailRaw)) out.email = emailRaw.toLowerCase();
   const id = str(pickString(raw, ["id", "user_id", "userId", "uid"]));
   if (id && id !== "0" && id !== "null" && id.length <= 80) out.id = id;
   const avatar = pickString(raw, ["avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"]);
   if (avatar && /^https?:\/\//i.test(avatar)) out.avatarUrl = avatar;
   return out;
+}
+
+/** v0.14.3: read the email claim out of a JWT Bearer token (best effort). */
+export function emailFromJwtToken(token?: string): string | undefined {
+  const raw = String(token ?? "").replace(/^Bearer\s+/i, "").trim();
+  const parts = raw.split(".");
+  if (parts.length < 2) return undefined;
+  try {
+    const payload = parts[1] ?? "";
+    const b64 = payload.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(payload.length / 4) * 4, "=");
+    const json = typeof atob === "function" ? atob(b64) : "";
+    if (!json) return undefined;
+    const obj = JSON.parse(json) as Record<string, unknown>;
+    for (const key of ["email", "email_address", "user_email", "upn", "preferred_username"]) {
+      const v = obj[key];
+      if (typeof v === "string" && EMAIL_RE.test(v.trim())) return v.trim().toLowerCase();
+    }
+  } catch {
+    /* malformed JWT: ignore */
+  }
+  return undefined;
+}
+
+/** v0.14.3: pull the first `"email":"..."` / escaped `\"email\":\"...\"` from HTML/JSON text. */
+export function extractEmailFromRawText(text: string): string | undefined {
+  const src = String(text ?? "");
+  const patterns = [
+    /\\"email\\"\s*:\s*\\"([^"\\]+@[^"\\]+\.[A-Za-z]{2,})\\"/i,
+    /"email"\s*:\s*"([^"]+@[^"]+\.[A-Za-z]{2,})"/i,
+  ];
+  for (const re of patterns) {
+    const m = src.match(re);
+    const v = m?.[1]?.trim().toLowerCase();
+    if (v && EMAIL_RE.test(v)) return v;
+  }
+  return undefined;
 }
 
 /**
@@ -767,14 +803,23 @@ export function parseMuseMeResponse(text: string): { loggedIn: boolean; identity
   const o = root as Record<string, unknown>;
   const merged: MuseIdentity = {};
   let foundUserObj = false;
-  for (const key of ["user", "profile", "account", "data", "me", "viewer", "currentUser"]) {
-    const nested = o[key];
-    if (nested && typeof nested === "object" && !Array.isArray(nested)) {
-      foundUserObj = true;
-      const idn = identityFromObject(nested as Record<string, unknown>);
-      Object.assign(merged, { ...idn, ...merged, name: merged.name ?? idn.name, email: merged.email ?? idn.email });
+  const mergeNested = (obj: Record<string, unknown>, depth: number) => {
+    if (depth > 4) return;
+    for (const key of ["user", "profile", "account", "data", "me", "viewer", "currentUser"]) {
+      const nested = obj[key];
+      if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+        foundUserObj = true;
+        const idn = identityFromObject(nested as Record<string, unknown>);
+        if (idn.name && !merged.name) merged.name = idn.name;
+        if (idn.email && !merged.email) merged.email = idn.email;
+        if (idn.username && !merged.username) merged.username = idn.username;
+        if (idn.id && !merged.id) merged.id = idn.id;
+        if (idn.avatarUrl && !merged.avatarUrl) merged.avatarUrl = idn.avatarUrl;
+        mergeNested(nested as Record<string, unknown>, depth + 1);
+      }
     }
-  }
+  };
+  mergeNested(o, 0);
   const rootIdn = identityFromObject(o);
   if (rootIdn.name && !merged.name) merged.name = rootIdn.name;
   if (rootIdn.email && !merged.email) merged.email = rootIdn.email;
@@ -827,7 +872,11 @@ export function parseMuseHtmlIdentity(html: string): { loggedOut: boolean; ident
   let idx = text.indexOf(needle);
   if (idx < 0) {
     // Still detect an explicit logged-out prelude marker anywhere.
-    return { loggedOut: loggedOutRe.test(text), identity: {} };
+    const fallbackEmail = extractEmailFromRawText(text);
+    return {
+      loggedOut: loggedOutRe.test(text),
+      identity: fallbackEmail ? { email: fallbackEmail } : {},
+    };
   }
   while (idx >= 0) {
     const slice = text.slice(idx, Math.min(text.length, idx + 6000));
@@ -850,6 +899,10 @@ export function parseMuseHtmlIdentity(html: string): { loggedOut: boolean; ident
               const kind = str(user.kind);
               if (kind === "loggedOut") return { loggedOut: true, identity: {} };
               const identity = identityFromObject(user);
+              if (!identity.email) {
+                const fe = extractEmailFromRawText(text);
+                if (fe) identity.email = fe;
+              }
               if (Object.keys(identity).length > 0) return { loggedOut: false, identity };
             } catch {
               /* malformed prelude: fall through */
@@ -866,6 +919,10 @@ export function parseMuseHtmlIdentity(html: string): { loggedOut: boolean; ident
               const kind = str(user.kind);
               if (kind === "loggedOut") return { loggedOut: true, identity: {} };
               const identity = identityFromObject(user);
+              if (!identity.email) {
+                const fe = extractEmailFromRawText(text);
+                if (fe) identity.email = fe;
+              }
               if (Object.keys(identity).length > 0) return { loggedOut: false, identity };
             } catch {
               /* malformed prelude */
@@ -876,7 +933,11 @@ export function parseMuseHtmlIdentity(html: string): { loggedOut: boolean; ident
     }
     idx = text.indexOf(needle, idx + needle.length);
   }
-  return { loggedOut: loggedOutRe.test(text), identity: {} };
+  const fallbackEmail = extractEmailFromRawText(text);
+  return {
+    loggedOut: loggedOutRe.test(text),
+    identity: fallbackEmail ? { email: fallbackEmail } : {},
+  };
 }
 
 function mergeIdentity(base: MuseIdentity, add?: MuseIdentity | null): MuseIdentity {
@@ -1340,7 +1401,7 @@ async function postMuseSubscription(
 async function fetchMuseIdentityFromPath(
   transport: MuseHttpTransport,
   auth: MuseHttpAuth,
-  path: "/api/me" | "/api/profile",
+  path: "/api/me" | "/api/profile" | "/api/user",
 ): Promise<{ status: number; identity?: MuseIdentity; loggedIn?: boolean; error?: string }> {
   const res = await transport(
     `${MUSE_ORIGIN}${path}`,
@@ -1540,6 +1601,9 @@ export async function readMuseQuotaAndIdentity(
     token: String(input.token ?? ""),
   };
   let identity: MuseIdentity = {};
+  // v0.14.3: a JWT Bearer token often carries the login email claim.
+  const jwtEmail = emailFromJwtToken(auth.token);
+  if (jwtEmail) identity = { email: jwtEmail };
   let sessionExpired = false;
   let lastError = "";
   let lastErrorDetail = "";
@@ -1657,13 +1721,14 @@ export async function readMuseQuotaAndIdentity(
 
   // 3) Identity: only after a successful quota read (from the signed-in HTML
   // prelude or the JSON endpoints) — never invent a name or email.
-  // v0.13.7: try /api/me, then /api/profile (same hatch backend).
-  if (quota && !sessionExpired && opts?.fetchIdentity !== false && (!identity.name && !identity.email)) {
-    for (const path of ["/api/me", "/api/profile"] as const) {
+  // v0.14.3: try /api/me, /api/profile, /api/user (same hatch backend) — and
+  // remember the email is the critical identity key for the pool title.
+  if (quota && !sessionExpired && opts?.fetchIdentity !== false && !identity.email) {
+    for (const path of ["/api/me", "/api/profile", "/api/user"] as const) {
       const me = await fetchMuseIdentityFromPath(transport, auth, path);
       if (me.status === 200 && me.identity) {
         identity = mergeIdentity(identity, me.identity);
-        if (identity.name || identity.email) break;
+        if (identity.email) break;
       }
     }
   }

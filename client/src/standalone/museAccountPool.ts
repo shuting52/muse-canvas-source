@@ -111,6 +111,14 @@ type NativePoolBridge = {
   openMuseLoginForPool?: () => void;
   /** v0.13.6: open the Muse login sheet tagged with the pool account to update in place. */
   openMuseReloginForPool?: (accountId: string) => void;
+  /** v0.14.3: pass the expected email hint to the native login sheet (prefill + capture). */
+  setMuseReloginHint?: (accountId: string, expectedEmail: string) => void;
+  /** v0.14.3: restore the pre-relogin native session backup (on email mismatch). */
+  restoreMusePoolBackup?: () => string | Promise<string>;
+  /** v0.14.3: drop the relogin backup after a verified matching login. */
+  consumeMusePoolBackup?: () => string | Promise<string>;
+  /** v0.14.3: clear all native muse.ai cookies / saved profile / token. */
+  clearAllMuseAccounts?: () => string | Promise<string>;
   showToast?: (msg: string) => void;
 };
 
@@ -118,6 +126,8 @@ export type MuseReloginTarget = {
   accountId: string;
   wasActive: boolean;
   startedAt: number;
+  /** v0.14.3: strict email lock — a different email must never overwrite this account. */
+  expectedEmail?: string;
 };
 
 export type ActiveAccountChangeInfo = {
@@ -198,14 +208,17 @@ function normalizePool(raw: unknown): MuseAccountPool {
         ? statusRaw
         : "standby";
     const profile = normalizeProfile(a.profile);
-    const labelRaw = optionalString(a.label)?.slice(0, 60) ?? `账号 ${accounts.length + 1}`;
     const email = optionalString(a.email)?.slice(0, 120) ?? profile?.email;
     const userId = optionalString(a.userId)?.slice(0, 80) ?? profile?.id;
     const displayName = optionalString(a.displayName)?.slice(0, 80) ?? profile?.name;
+    const rawLabel = optionalString(a.label)?.slice(0, 60) ?? "";
+    // Legacy auto labels (账号 1/2/3, ID ..., Muse账号) are ignored → show email.
+    const generic = /^账号\s*\d+$/.test(rawLabel) || /^Muse\s*账号$/.test(rawLabel) || rawLabel === "Muse账号" || /^ID\s+\S+$/.test(rawLabel);
+    const labelRaw = generic ? (email ?? "") : rawLabel;
     const customLabel =
-      typeof a.customLabel === "boolean"
+      (typeof a.customLabel === "boolean"
         ? a.customLabel
-        : inferCustomLabel(labelRaw, displayName, email, profile?.name);
+        : inferCustomLabel(labelRaw, displayName, email, profile?.name)) && !generic;
     const quota = normalizeMuseQuotaSnapshot(a.quota);
     const disabled = a.disabled === true ? true : undefined;
     const disabledReason: MusePoolDisabledReason | undefined = disabled
@@ -416,6 +429,30 @@ const poolListeners = new Set<(pool: MuseAccountPool) => void>();
 const noticeListeners = new Set<(message: string) => void>();
 const activeChangeListeners = new Set<(info: ActiveAccountChangeInfo) => void>();
 
+// v0.14.3: relogin email mismatch notifications (UI shows a 1-tap retry).
+export type ReloginMismatchInfo = {
+  accountId: string;
+  expectedEmail: string;
+  actualEmail: string;
+  notice: string;
+};
+const reloginMismatchListeners = new Set<(info: ReloginMismatchInfo) => void>();
+
+export function subscribeReloginMismatch(fn: (info: ReloginMismatchInfo) => void): () => void {
+  reloginMismatchListeners.add(fn);
+  return () => reloginMismatchListeners.delete(fn);
+}
+
+function emitReloginMismatch(info: ReloginMismatchInfo): void {
+  for (const fn of reloginMismatchListeners) {
+    try {
+      fn(info);
+    } catch {
+      /* ignore listener error */
+    }
+  }
+}
+
 export function subscribeAccountPool(fn: (pool: MuseAccountPool) => void): () => void {
   poolListeners.add(fn);
   return () => poolListeners.delete(fn);
@@ -488,18 +525,42 @@ export function emitPoolNotice(message: string): void {
 
 // ---------------------------------------------------------- account helpers
 
-function makeAutoLabel(pool: MuseAccountPool, profile: MusePoolProfile | undefined, email: string | undefined, userId: string | undefined): string {
-  const emailVal = optionalString(email) || optionalString(profile?.email);
-  const candidate =
-    optionalString(profile?.name) ||
-    (emailVal ? emailVal.split("@")[0] : "") ||
-    emailVal ||
-    (userId ? `ID ${userId}` : "");
-  if (candidate) return candidate.slice(0, 40);
-  const used = new Set(pool.accounts.map((a) => a.label));
-  let i = 1;
-  while (used.has(`账号 ${i}`)) i += 1;
-  return `账号 ${i}`;
+// v0.14.3: the account title is ALWAYS the real login email. Legacy generic
+// "账号 1/2/3" labels are ignored everywhere and replaced by the email (or a
+// clean 「待读取邮箱」 placeholder while the email is genuinely unknown).
+export function isGenericAccountLabel(label?: string | null): boolean {
+  const s = String(label ?? "").trim();
+  if (!s) return true;
+  if (/^账号\s*\d+$/.test(s)) return true;
+  if (/^ID\s+\S+$/.test(s)) return true;
+  if (/^Muse\s*账号$/.test(s) || s === "Muse账号") return true;
+  return false;
+}
+
+export function accountEmail(acc: Pick<MusePoolAccount, "email" | "profile">): string {
+  return optionalString(acc.email) ?? optionalString(acc.profile?.email) ?? "";
+}
+
+export const ACCOUNT_EMAIL_PLACEHOLDER = "待读取邮箱";
+
+/** Primary UI title for an account: real email (with optional custom rename prefix), never 账号 N. */
+export function accountDisplayLabel(acc: MusePoolAccount): string {
+  const email = accountEmail(acc);
+  const custom = Boolean(acc.customLabel) && !isGenericAccountLabel(acc.label);
+  if (email) {
+    if (custom && acc.label.trim().toLowerCase() !== email.toLowerCase()) {
+      return `${acc.label.trim()} · ${email}`;
+    }
+    return email;
+  }
+  if (custom) return acc.label.trim();
+  return ACCOUNT_EMAIL_PLACEHOLDER;
+}
+
+function makeAutoLabel(_pool: MuseAccountPool, profile: MusePoolProfile | undefined, email: string | undefined, _userId: string | undefined): string {
+  const emailVal = optionalString(email) || optionalString(profile?.email) || "";
+  // No email yet → leave the label empty (UI shows 待读取邮箱); never 账号 N.
+  return emailVal.slice(0, 120);
 }
 
 function accountFromSnapshot(
@@ -677,13 +738,10 @@ export function applyIdentityToAccount(acc: MusePoolAccount, identity?: MuseIden
   }
   if (Object.keys(profile).length > 0) acc.profile = profile;
   if (!acc.customLabel) {
-    const emailVal = identity.email ?? acc.email ?? acc.profile?.email;
-    const auto =
-      (identity.name ?? acc.displayName) ||
-      (emailVal ? emailVal.split("@")[0] : "") ||
-      acc.label;
-    const clean = String(auto ?? "").trim().slice(0, 40);
-    if (clean && clean !== acc.label) {
+    // v0.14.3: auto label = the real email only (never display name / 账号 N).
+    const emailVal = identity.email ?? accountEmail(acc);
+    const clean = String(emailVal ?? "").trim().slice(0, 120);
+    if (clean !== acc.label) {
       acc.label = clean;
       changed = true;
     }
@@ -745,18 +803,29 @@ function upsertAccountFromSnapshot(
     });
     if (snap.spaceAccess !== undefined) target.spaceAccess = snap.spaceAccess === true ? true : undefined;
     if (opts?.label && opts.label.trim()) {
-      target.label = opts.label.trim().slice(0, 60);
-      target.customLabel = true;
-    } else if (/^账号\s*\d+$/.test(target.label)) {
-      const better = makeAutoLabel(pool, target.profile, target.email, target.userId);
-      if (!/^账号\s*\d+$/.test(better)) target.label = better;
+      const rawLabel = opts.label.trim().slice(0, 60);
+      if (isGenericAccountLabel(rawLabel)) {
+        target.label = accountEmail(target);
+        target.customLabel = false;
+      } else {
+        target.label = rawLabel;
+        target.customLabel = true;
+      }
+    } else if (!target.customLabel) {
+      target.label = accountEmail(target);
     }
     if (activate && target.id !== pool.activeId) target.authSource = authSource;
   } else {
     target = accountFromSnapshot(pool, snap, authSource);
     if (opts?.label && opts.label.trim()) {
-      target.label = opts.label.trim().slice(0, 60);
-      target.customLabel = true;
+      const rawLabel = opts.label.trim().slice(0, 60);
+      if (isGenericAccountLabel(rawLabel)) {
+        target.label = accountEmail(target);
+        target.customLabel = false;
+      } else {
+        target.label = rawLabel;
+        target.customLabel = true;
+      }
     }
     if (opts?.markNew) {
       for (const a of pool.accounts) delete a.isNew;
@@ -793,16 +862,16 @@ export function syncActiveAccountToNative(pool?: MuseAccountPool): boolean {
       if (typeof bridge.applyMuseAccount !== "function") return false;
       const payload = {
         id: active.id,
-        label: active.label,
-        email: active.email ?? active.profile?.email,
+        label: accountDisplayLabel(active),
+        email: accountEmail(active) || undefined,
         userId: active.userId ?? active.profile?.id,
         cookieHeader: active.cookieHeader,
         token: active.token ?? "",
         loggedIn: Boolean(active.cookieHeader || active.token),
         spaceAccess: active.spaceAccess === true,
         profile: {
-          name: active.profile?.name ?? active.label,
-          email: active.email ?? active.profile?.email,
+          name: active.profile?.name ?? accountDisplayLabel(active),
+          email: accountEmail(active) || undefined,
           avatarUrl: active.profile?.avatarUrl,
           id: active.userId ?? active.profile?.id,
         },
@@ -884,12 +953,58 @@ export function getPoolSummary(pool?: MuseAccountPool): {
     total: p.accounts.length,
     available,
     activeId: active?.id ?? null,
-    activeLabel: active?.label ?? "",
+    activeLabel: active ? accountDisplayLabel(active) : "",
     exhausted: p.accounts.filter((a) => a.status === "exhausted").length,
     invalid: p.accounts.filter((a) => a.status === "invalid").length,
     disabled: p.accounts.filter((a) => a.disabled === true).length,
     autoSwitchOnQuota: p.autoSwitchOnQuota,
   };
+}
+
+/**
+ * v0.14.3: one-tap clear ALL accounts. Wipes every saved account, clears the
+ * active native muse.ai session/cookies/token, removes pending relogin state
+ * and cached auth entries. Caller MUST confirm with the user first.
+ */
+export function clearAllAccounts(): { ok: boolean; removed: number } {
+  const pool = ensureAccountPoolMigrated();
+  const removed = pool.accounts.length;
+  const next: MuseAccountPool = {
+    version: pool.version,
+    accounts: [],
+    activeId: null,
+    autoSwitchOnQuota: pool.autoSwitchOnQuota,
+  };
+  writePool(next);
+  clearPendingReloginTarget();
+  const storage = safeStorage();
+  if (storage) {
+    try {
+      storage.removeItem(AUTH_CACHE_KEY);
+      storage.removeItem(WEB_TOKEN_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+  const bridge = nativeBridge();
+  try {
+    if (bridge && typeof bridge.clearAllMuseAccounts === "function") {
+      const r = bridge.clearAllMuseAccounts();
+      if (r && typeof (r as unknown as Promise<unknown>).then === "function") {
+        (r as unknown as Promise<unknown>).catch(() => undefined);
+      }
+    } else if (bridge && typeof bridge.clearMuseAccount === "function") {
+      const r = bridge.clearMuseAccount();
+      if (r && typeof (r as unknown as Promise<unknown>).then === "function") {
+        (r as unknown as Promise<unknown>).catch(() => undefined);
+      }
+    }
+  } catch {
+    /* native cleanup is best-effort */
+  }
+  emitPoolChanged(next);
+  emitPoolNotice(removed > 0 ? `已清空全部 ${removed} 个账号，需要重新登录` : "账号池已经是空的");
+  return { ok: true, removed };
 }
 
 export function addAccountToPool(
@@ -1084,10 +1199,10 @@ export function disableAccount(
   }
   emitPoolNotice(
     reason === "quota_full"
-      ? `「${acc.label}」额度已满，已禁用 · 额度恢复后自动唤醒`
-      : `已禁用「${acc.label}」`,
+      ? `「${accountDisplayLabel(acc)}」额度已满，已禁用 · 额度恢复后自动唤醒`
+      : `已禁用「${accountDisplayLabel(acc)}」`,
   );
-  return { ok: true, label: acc.label, switchedTo };
+  return { ok: true, label: accountDisplayLabel(acc), switchedTo };
 }
 
 /** v0.13.7: manual enable — always clears the disabled flag immediately. */
@@ -1112,7 +1227,7 @@ export function enableAccount(id: string): boolean {
     writePool(pool);
     emitPoolChanged(pool);
   }
-  if (wasDisabled) emitPoolNotice(`已启用「${acc.label}」`);
+  if (wasDisabled) emitPoolNotice(`已启用「${accountDisplayLabel(acc)}」`);
   return true;
 }
 
@@ -1226,7 +1341,7 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
   syncActiveAccountToNative(pool);
   emitPoolChanged(pool);
   if (dup) {
-    emitPoolNotice(`检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`);
+    emitPoolNotice(`检测到「${accountDisplayLabel(acc)}」之前已登录，已自动更新凭证，未重复添加`);
   }
   if (!prev || prev.id !== acc.id) {
     notifyActiveChanged({
@@ -1300,8 +1415,8 @@ export async function completePoolFreshLogin(snapIn?: MusePoolNativeSnapshot | n
   emitPoolChanged(pool);
   emitPoolNotice(
     dup
-      ? `检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`
-      : `已添加新账号「${acc.label}」`,
+      ? `检测到「${accountDisplayLabel(acc)}」之前已登录，已自动更新凭证，未重复添加`
+      : `已添加新账号「${accountDisplayLabel(acc)}」`,
   );
   if (!prev || prev.id !== acc.id) {
     notifyActiveChanged({
@@ -1349,6 +1464,7 @@ export function readPendingReloginTarget(): MuseReloginTarget | null {
       accountId,
       wasActive: o.wasActive === true,
       startedAt: typeof o.startedAt === "number" ? o.startedAt : 0,
+      expectedEmail: optionalString(o.expectedEmail),
     };
   } catch {
     return null;
@@ -1385,10 +1501,20 @@ export function openReloginForPool(id: string): { ok: boolean; error?: string } 
   // overwrite the account being re-logged with a stale session).
   const target = acc;
   const wasActive = pool.activeId === id || target.status === "active";
-  writePendingReloginTarget({ accountId: id, wasActive, startedAt: Date.now() });
+  const expectedEmail = accountEmail(acc);
+  writePendingReloginTarget({ accountId: id, wasActive, startedAt: Date.now(), expectedEmail: expectedEmail || undefined });
   const bridge = nativeBridge();
   if (bridge && typeof bridge.openMuseReloginForPool === "function") {
     try {
+      // v0.14.3 strict email lock: hand the expected email to the login sheet
+      // (prefill + capture) so logging into Account B can never overwrite A.
+      if (expectedEmail && typeof bridge.setMuseReloginHint === "function") {
+        try {
+          bridge.setMuseReloginHint(id, expectedEmail);
+        } catch {
+          /* hint is optional */
+        }
+      }
       bridge.openMuseReloginForPool(id);
       return { ok: true };
     } catch (e) {
@@ -1418,6 +1544,9 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   refreshed?: boolean;
   error?: string;
   errorDetail?: string;
+  mismatch?: boolean;
+  expectedEmail?: string;
+  actualEmail?: string;
 }> {
   const pending = readPendingReloginTarget();
   const pool = ensureAccountPoolMigrated();
@@ -1436,12 +1565,54 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   if (!snap || !(snap.cookieHeader || snap.token)) {
     writePool(pool);
     emitPoolChanged(pool);
-    return { ok: false, accountId: target.id, label: target.label, error: "登录结果没有可用的凭证" };
+    return { ok: false, accountId: target.id, label: accountDisplayLabel(target), error: "登录结果没有可用的凭证" };
   }
-  const label = target.label; // preserve label / order / customLabel / note
-  // Keep this exact label (e.g. 「账号 2」) across the identity refresh below —
-  // a relogin must never rename or renumber the account.
-  target.customLabel = true;
+  // v0.14.3: strict email-locked one-tap relogin. If the new session belongs
+  // to a DIFFERENT email than the account being re-logged, never overwrite it:
+  // restore the backed-up native session, keep account A untouched, and tell
+  // the user exactly which email logged in.
+  const expectedEmail = (pending.expectedEmail || accountEmail(target)).trim();
+  const actualEmail = (optionalString(snap.profile?.email) || "").trim();
+  if (
+    expectedEmail &&
+    actualEmail &&
+    actualEmail.toLowerCase() !== expectedEmail.toLowerCase()
+  ) {
+    const bridge = nativeBridge();
+    try {
+      if (bridge && typeof bridge.restoreMusePoolBackup === "function") {
+        await Promise.resolve(bridge.restoreMusePoolBackup());
+      } else {
+        syncActiveAccountToNative(pool);
+      }
+    } catch {
+      syncActiveAccountToNative(pool);
+    }
+    const notice = `本次登录的是 ${actualEmail}，与需要重登的 ${expectedEmail} 不一致，已取消覆盖`;
+    emitReloginMismatch({ accountId: target.id, expectedEmail, actualEmail, notice });
+    emitPoolNotice(notice);
+    emitPoolChanged(pool);
+    return {
+      ok: false,
+      accountId: target.id,
+      label: accountDisplayLabel(target),
+      mismatch: true,
+      expectedEmail,
+      actualEmail,
+      error: notice,
+    };
+  }
+  const wasCustom = Boolean(target.customLabel) && !isGenericAccountLabel(target.label);
+  const label = accountDisplayLabel(target); // display label preserved / email locked
+  // Update THAT exact account in place — never append a duplicate account.
+  const bridgeOk = nativeBridge();
+  try {
+    if (bridgeOk && typeof bridgeOk.consumeMusePoolBackup === "function") {
+      await Promise.resolve(bridgeOk.consumeMusePoolBackup());
+    }
+  } catch {
+    /* backup cleanup is best-effort */
+  }
   // Update THAT exact account in place — never append a duplicate 账号 3.
   target.cookieHeader = snap.cookieHeader || target.cookieHeader;
   target.token = optionalString(snap.token);
@@ -1453,6 +1624,10 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   if (userId) target.userId = userId;
   if (name) target.displayName = name;
   if (snap.profile) target.profile = { ...(target.profile ?? {}), ...snap.profile };
+  if (!wasCustom) {
+    // Keep the account title locked to its real email (never 账号 N).
+    target.label = (email || accountEmail(target) || "").slice(0, 120);
+  }
   if (snap.spaceAccess !== undefined) {
     target.spaceAccess = snap.spaceAccess === true ? true : undefined;
   }
@@ -1485,7 +1660,7 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   if (shouldActivate) {
     notifyActiveChanged({ id: target.id, label, reason: "relogin" });
   }
-  emitPoolNotice(`已重新登录「${label}」，正在刷新额度…`);
+  emitPoolNotice(`已重新登录「${accountDisplayLabel(target)}」，正在刷新额度…`);
   let refreshed = false;
   let refreshError: string | undefined;
   let refreshErrorDetail: string | undefined;
@@ -1579,12 +1754,12 @@ export async function addPoolAccountFromPaste(raw: string): Promise<{
     emitPoolChanged(pool);
     emitPoolNotice(
       dup
-        ? `检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`
-        : `已添加新账号「${acc.label}」`,
+        ? `检测到「${accountDisplayLabel(acc)}」之前已登录，已自动更新凭证，未重复添加`
+        : `已添加新账号「${accountDisplayLabel(acc)}」`,
     );
     notifyActiveChanged({
       id: acc.id,
-      label: acc.label,
+      label: accountDisplayLabel(acc),
       previousId: prev?.id,
       previousLabel: prev?.label,
       reason: "paste",

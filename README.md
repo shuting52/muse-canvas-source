@@ -6,6 +6,10 @@
 
 > 本仓库只包含代码与界面预览图，不包含任何用户数据：没有数据库（`app.db`）、没有生成的图片/视频/音频媒体原文件（blobs）、没有账号信息、没有密钥/token/密码/卡密。预览图里出现的画布内容是机主自己的项目画面，仅作界面展示。
 
+
+
+> **v0.14.3（versionCode 62）更新**：① 首页精排（顶部头像+淑婷画布、精简合并输入卡「说一句话直接生成，或传图/视频…」+ 空白画布/发送生成、2×2 快捷创作瓦片：🎬 短剧工作室 · 🔁 视频复刻 · 💃 热舞·锁脸 · ✨ 空白画布、紧凑最近项目、热门模型突出「智能调度」与「Muse Video 2 · 30s」）；② 原生 Canvas「视频复刻」节点/工作流（纯浏览器测量分辨率/画幅/时长/切点/音频 + 10% 构图网格关键帧 + 4×3 抽帧拼图 + 微生理档/强动词档/拉片逐镜复刻 + 换脸参考图 + 定向返工 + 自动搭 Muse Image 干净首帧 → muse-video-2.0 复刻节点；入口：首页瓦片 / 画布 `+` 菜单 / 视频节点「复刻」）；③ 「技能」页新增「我的技能库 131」（shuting52/shuting-muse-skills 索引、分类筛选、即时搜索、按需拉取真实 SKILL.md、一键套用到画布）；④ Muse 账号池标题显示真实登录邮箱（不再用账号 1/2/3，未读取显示「待读取邮箱」）+ 清空全部账号（二次确认）+ 严格邮箱锁定的再次登录（不一致阻止覆盖并一键重试）；⑤ 设置页标题去掉重复大 logo、光斑径向渐变柔化无硬边；保留 v0.14.2 暗夜极光液态玻璃全部特性。
+
 ---
 
 ## 三端入口（安卓 / Windows / 网页 · 原项目独立架构）
@@ -14,8 +18,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.2 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🌌 暗夜极光光斑液态玻璃全局换肤（深紫渐变 #171437→#2B1B55→#151131 + 4 团发光光斑 粉/蓝/橙/青 + 白色 10–14% 玻璃面 + backdrop-filter blur(28px) saturate(180%) + 上亮下暗镜面描边；纯 CSS，零 WebGL2）+ 设置分组独立弹窗（直连模式 / Muse 账号池 / 授权状态 / 后台保活 四行合一 + 各自独立暗色极光玻璃弹窗）+ 底栏滑动镜头与手指拖动交互 + 分段选项卡滑动指示条 + Q 弹开关 + 精简胶囊底栏（无放大镜搜索按钮）+ 启动零白屏 #171437 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.2 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.3 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🌌 暗夜极光光斑液态玻璃全局换肤（深紫渐变 #171437→#2B1B55→#151131 + 4 团发光光斑 粉/蓝/橙/青 + 白色 10–14% 玻璃面 + backdrop-filter blur(28px) saturate(180%) + 上亮下暗镜面描边；纯 CSS，零 WebGL2）+ 设置分组独立弹窗（直连模式 / Muse 账号池 / 授权状态 / 后台保活 四行合一 + 各自独立暗色极光玻璃弹窗）+ 底栏滑动镜头与手指拖动交互 + 分段选项卡滑动指示条 + Q 弹开关 + 精简胶囊底栏（无放大镜搜索按钮）+ 启动零白屏 #171437 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.3 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 

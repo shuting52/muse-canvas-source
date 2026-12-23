@@ -386,7 +386,7 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.2-dark-aurora-liquid-glass";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.3-home-replica-131skills";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   // v0.14.0: pure CSS Liquid Glass everywhere — the WebGL2 live engine is

@@ -89,6 +89,14 @@ class MuseAuthActivity : Activity() {
     private var popup: WebView? = null
     private val finished = AtomicBoolean(false)
     private val checking = AtomicBoolean(false)
+    // v0.14.3: the email the user typed into Muse's login form (email inputs
+    // ONLY — never passwords / OTP codes). Used as an identity hint so the
+    // pool shows the exact login email even before quota refresh finishes.
+    private var typedLoginEmail: String = ""
+    // v0.14.3: strict email-locked relogin — expected email prefilled into the
+    // email field on the auth page (never passwords/OTPs).
+    private var expectedEmail: String = ""
+    private val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +121,16 @@ class MuseAuthActivity : Activity() {
                 runOnUiThread { handleProbe(json) }
             }
         }, "__museProbe")
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onEmail(value: String) {
+                val v = value.trim()
+                if (v.length in 5..120 && emailRegex.matches(v)) {
+                    runOnUiThread { typedLoginEmail = v }
+                }
+            }
+        }, "__museEmail")
+        expectedEmail = intent?.getStringExtra("expectedEmail")?.trim().orEmpty()
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView, request: WebResourceRequest,
@@ -140,6 +158,11 @@ class MuseAuthActivity : Activity() {
                     captureSpaceSlug(url)
                     injectProbe(view)
                     checkCookiesAndSpace(manual = false)
+                } else {
+                    // v0.14.3: watch ONLY email inputs while on the login page
+                    // (gently capture the typed email as an identity hint).
+                    injectEmailCapture(view)
+                    if (expectedEmail.isNotBlank()) prefillExpectedEmail(view, expectedEmail)
                 }
             }
         }
@@ -160,6 +183,9 @@ class MuseAuthActivity : Activity() {
                             captureSpaceSlug(url)
                             injectProbe(webView)
                             checkCookiesAndSpace(manual = false)
+                        } else {
+                            injectEmailCapture(v)
+                            if (expectedEmail.isNotBlank()) prefillExpectedEmail(v, expectedEmail)
                         }
                     }
                 }
@@ -471,6 +497,50 @@ class MuseAuthActivity : Activity() {
         checkCookiesAndSpace(manual = true)
     }
 
+    /** v0.14.3: attach ONLY to email inputs; reports the typed email string. */
+    private fun injectEmailCapture(view: WebView) {
+        val js = """
+            (function(){
+              try {
+                var sel = 'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"], input[placeholder*="email" i], input[placeholder*="邮箱"]';
+                var fields = document.querySelectorAll(sel);
+                for (var i = 0; i < fields.length; i++) {
+                  var el = fields[i];
+                  if (el.dataset.museEmailBound === '1') continue;
+                  el.dataset.museEmailBound = '1';
+                  var report = function(){ try { window.__museEmail && window.__museEmail.onEmail(el.value || ''); } catch (e) {} };
+                  el.addEventListener('input', report);
+                  el.addEventListener('change', report);
+                  el.addEventListener('blur', report);
+                  report();
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    /** v0.14.3: gently prefill the expected email on the login form (never password/OTP). */
+    private fun prefillExpectedEmail(view: WebView, email: String) {
+        val jsEmail = JSONObject.quote(email)
+        val js = """
+            (function(){
+              try {
+                var sel = 'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"], input[placeholder*="email" i], input[placeholder*="邮箱"]';
+                var el = document.querySelector(sel);
+                if (!el) return;
+                var v = $jsEmail;
+                if (el.value === v) return;
+                var desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
     // JS probe runs inside the muse.ai page origin: cookies are attached
     // automatically, so the space actions POST is a real end-to-end check.
     // Candidate slugs (captured /s/<slug> hint first, then configured slug)
@@ -513,7 +583,13 @@ class MuseAuthActivity : Activity() {
                 tasks.push(chain);
                 try {
                   tasks.push(fetch("/api/me", { credentials: "include", headers: { "accept": "application/json" } })
-                    .then(function(r){ out.meStatus = r.status; return r.text().then(function(t){ out.meBody = t.slice(0, 1500); }); }).catch(function(e){}));
+                    .then(function(r){ out.meStatus = r.status; return r.text().then(function(t){ out.meBody = t.slice(0, 2000); }); }).catch(function(e){}));
+                } catch (e) {}
+                try {
+                  tasks.push(fetch("/api/profile", { credentials: "include", headers: { "accept": "application/json" } })
+                    .then(function(r){ return r.text().then(function(t){ out.profileBody = t.slice(0, 2000); }); }).catch(function(e){}));
+                  tasks.push(fetch("/api/user", { credentials: "include", headers: { "accept": "application/json" } })
+                    .then(function(r){ return r.text().then(function(t){ out.userBody = t.slice(0, 2000); }); }).catch(function(e){}));
                 } catch (e) {}
                 Promise.all(tasks).then(done, done);
               } catch (e) {}
@@ -528,6 +604,23 @@ class MuseAuthActivity : Activity() {
             val o = JSONObject(json)
             val meStatus = o.optInt("meStatus", 0)
             val meBody = o.optString("meBody", "")
+            // v0.14.3: merge identity from /api/me + /api/profile + /api/user,
+            // and fall back to the email typed into the login form.
+            val mergedProfile = JSONObject()
+            fun mergeProfile(src: JSONObject) {
+                val ks = src.keys()
+                while (ks.hasNext()) {
+                    val k = ks.next()
+                    val v = src.optString(k, "")
+                    if (v.isNotBlank() && mergedProfile.optString(k, "").isBlank()) mergedProfile.put(k, v)
+                }
+            }
+            mergeProfile(extractProfile(meBody))
+            mergeProfile(extractProfile(o.optString("profileBody", "")))
+            mergeProfile(extractProfile(o.optString("userBody", "")))
+            if (mergedProfile.optString("email", "").isBlank() && typedLoginEmail.isNotBlank()) {
+                mergedProfile.put("email", typedLoginEmail)
+            }
             val results = o.optJSONArray("spaceResults")
             var winningSlug: String? = null
             if (results != null) {
@@ -547,13 +640,13 @@ class MuseAuthActivity : Activity() {
             // actions endpoint with the page cookies.
             if (winningSlug != null) {
                 if (winningSlug != MuseSpace.getSlug(this)) MuseSpace.setSlug(this, winningSlug)
-                finishSuccess(extractProfile(meBody), spaceAccess = true, spaceSlug = winningSlug)
+                finishSuccess(mergedProfile, spaceAccess = true, spaceSlug = winningSlug)
                 return
             }
             // Otherwise require a verified user identity from /api/me. A 200
             // with `{user:null}` (anonymous visitor) is NOT a login.
             if (meStatus == 200 && hasVerifiedMuseUser(meBody)) {
-                finishSuccess(extractProfile(meBody), spaceAccess = false)
+                finishSuccess(mergedProfile, spaceAccess = false)
                 return
             }
         } catch (_: Exception) {
@@ -716,8 +809,9 @@ class MuseAuthActivity : Activity() {
             findString(o, listOf("name", "display_name", "displayName", "full_name", "username"))?.let {
                 if (it.length in 1..80) out.put("name", it)
             }
-            findString(o, listOf("email", "email_address"))?.let {
-                if (it.contains("@") && it.length < 120) out.put("email", it)
+            findString(o, listOf("email", "email_address", "emailAddress", "user_email", "userEmail", "contact_email", "mail"))?.let {
+                val clean = it.trim().lowercase()
+                if (clean.contains("@") && clean.length < 120 && emailRegex.matches(clean)) out.put("email", clean)
             }
             findString(o, listOf("avatar_url", "avatarUrl", "picture", "profile_picture", "profilePicUrl"))?.let {
                 if (it.startsWith("http")) out.put("avatarUrl", it)
@@ -777,6 +871,11 @@ class MuseAuthActivity : Activity() {
         for (k in listOf("name", "email", "avatarUrl", "id", "username")) {
             val v = profile.optString(k, "").ifBlank { oldProfile.optString(k, "") }
             if (v.isNotBlank()) merged.put(k, v)
+        }
+        // v0.14.3: if neither /api/me nor the profile said an email, keep the
+        // exact email the user typed into Muse's login form as the identity hint.
+        if (merged.optString("email", "").isBlank() && typedLoginEmail.isNotBlank() && emailRegex.matches(typedLoginEmail)) {
+            merged.put("email", typedLoginEmail)
         }
         prefs.edit()
             .putBoolean(PREF_LOGGED_IN, true)

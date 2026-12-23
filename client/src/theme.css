@@ -278,28 +278,28 @@ button {
   top: 10.9%;
   width: 71.8vw;
   height: 71.8vw;
-  background: radial-gradient(circle farthest-corner, rgba(255, 94, 156, 0.85) 0%, rgba(255, 94, 156, 0) 100%);
+  background: radial-gradient(circle closest-side, rgba(255, 94, 156, 0.72) 0%, rgba(255, 94, 156, 0.30) 38%, rgba(255, 94, 156, 0.08) 58%, rgba(255, 94, 156, 0) 72%);
 }
 .lg-blob--blue {
   left: 61.5%;
   top: 3.1%;
   width: 64.1vw;
   height: 64.1vw;
-  background: radial-gradient(circle farthest-corner, rgba(90, 123, 255, 0.85) 0%, rgba(90, 123, 255, 0) 100%);
+  background: radial-gradient(circle closest-side, rgba(90, 123, 255, 0.72) 0%, rgba(90, 123, 255, 0.30) 38%, rgba(90, 123, 255, 0.08) 58%, rgba(90, 123, 255, 0) 72%);
 }
 .lg-blob--orange {
   left: -9.2%;
   top: 50.9%;
   width: 76.9vw;
   height: 76.9vw;
-  background: radial-gradient(circle farthest-corner, rgba(255, 169, 77, 0.85) 0%, rgba(255, 169, 77, 0) 100%);
+  background: radial-gradient(circle closest-side, rgba(255, 169, 77, 0.72) 0%, rgba(255, 169, 77, 0.30) 38%, rgba(255, 169, 77, 0.08) 58%, rgba(255, 169, 77, 0) 72%);
 }
 .lg-blob--cyan {
   left: 45.6%;
   top: 73.5%;
   width: 87.2vw;
   height: 87.2vw;
-  background: radial-gradient(circle farthest-corner, rgba(47, 224, 200, 0.85) 0%, rgba(47, 224, 200, 0) 100%);
+  background: radial-gradient(circle closest-side, rgba(47, 224, 200, 0.72) 0%, rgba(47, 224, 200, 0.28) 38%, rgba(47, 224, 200, 0.08) 58%, rgba(47, 224, 200, 0) 72%);
 }
 .lg-wallpaper img {
   display: none;
@@ -2679,4 +2679,182 @@ button {
   .settings-row:active:not(:disabled) {
     transform: none !important;
   }
+}
+
+/* =====================================================================
+   v0.14.3 — 首页精排 2×2 快捷创作瓦片 · 视频复刻弹窗 · 131 技能库
+   Dark Aurora Liquid Glass (pure CSS, zero WebGL2)
+   ===================================================================== */
+
+/* Home merged hero (compact) */
+.lg-app .home-hero-compact {
+  border-radius: 28px;
+  padding: 10px;
+}
+.lg-app .home-hero-input {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.05) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  border-bottom-color: rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 8px 20px rgba(0, 0, 0, 0.18);
+}
+.lg-app .home-hero-cta {
+  background: linear-gradient(180deg, #6C8CFF 0%, #B06CFF 100%);
+  color: #FFFFFF;
+  box-shadow: 0 8px 22px rgba(108, 140, 255, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+.lg-app .home-hero-cta:active {
+  transform: scale(0.97);
+}
+
+/* 2×2 quick creation tiles */
+.lg-app .home-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.lg-app .home-tile {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 62px;
+  padding: 10px 11px;
+  border-radius: 20px;
+  text-align: left;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  border-right-color: rgba(255, 255, 255, 0.12);
+  border-bottom-color: rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 10px 24px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.20);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.07) 100%);
+  transition: transform 0.14s ease, border-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .home-tile:active {
+  transform: scale(0.975);
+}
+.lg-app .home-tile--studio {
+  background: linear-gradient(155deg, rgba(255, 122, 198, 0.28) 0%, rgba(139, 132, 255, 0.16) 100%);
+}
+.lg-app .home-tile--replica {
+  background: linear-gradient(155deg, rgba(90, 123, 255, 0.30) 0%, rgba(47, 224, 200, 0.16) 100%);
+}
+.lg-app .home-tile--dance {
+  background: linear-gradient(155deg, rgba(255, 169, 77, 0.26) 0%, rgba(255, 94, 156, 0.16) 100%);
+}
+.lg-app .home-tile--blank {
+  background: linear-gradient(155deg, rgba(139, 132, 255, 0.24) 0%, rgba(23, 20, 55, 0.28) 100%);
+}
+.lg-app .home-tile-emoji {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  font-size: 18px;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 4px 12px rgba(0, 0, 0, 0.20);
+}
+.lg-app .home-tile-title {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.15;
+  color: #FFFFFF;
+  white-space: nowrap;
+}
+.lg-app .home-tile-sub {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: rgba(235, 232, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Compact recent-project rail cards */
+.lg-app .home-recent-card {
+  height: 78px;
+  width: 118px;
+}
+
+/* VideoReplicaModal */
+.replica-modal-sheet {
+  max-height: 92dvh;
+}
+.replica-modal-head {
+  padding: 11px 12px 9px 16px !important;
+}
+.replica-modal-body {
+  padding: 10px 12px 14px !important;
+}
+.replica-mode-btn {
+  -webkit-tap-highlight-color: transparent;
+}
+.replica-dropzone {
+  -webkit-tap-highlight-color: transparent;
+}
+.replica-prompt-block summary::-webkit-details-marker,
+details summary::-webkit-details-marker {
+  display: none;
+}
+.replica-prompt-text {
+  scrollbar-width: none;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+.replica-prompt-text::-webkit-scrollbar {
+  display: none;
+}
+.replica-grid-strip img {
+  image-rendering: auto;
+}
+.lg-app .replica-face-row {
+  min-height: 52px;
+}
+
+/* 131-skill library (技能 tab) */
+.lg-app .shuting-skill-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.055) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 16px rgba(0, 0, 0, 0.16);
+  text-align: left;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .shuting-skill-card:active {
+  transform: scale(0.985);
+}
+.lg-app .shuting-skill-badge {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  font-size: 15px;
+  background: linear-gradient(160deg, rgba(139, 132, 255, 0.42) 0%, rgba(255, 122, 198, 0.28) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30);
+}
+.lg-app .shuting-skill-md {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: rgba(245, 243, 255, 0.86);
 }

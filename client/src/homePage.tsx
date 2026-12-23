@@ -47,6 +47,12 @@ import {
   useLicenseStatus,
 } from "./LicenseGateModal";
 import { SettingsModal } from "./settingsModals";
+import { VideoReplicaModal } from "./VideoReplicaModal";
+import shutingSkillsData from "../public/shuting-skills-index.json";
+import {
+  buildReplicaNodeSpecs,
+  type ReplicaBuildPayload,
+} from "./standalone/videoReplica";
 import museLogo from "./assets/muse-logo.png";
 import { actionFields } from "./standalone/fields";
 import { fileToBase64 } from "./standalone/client";
@@ -90,7 +96,6 @@ import {
   IconBolt,
   IconCanvasTab,
   IconCheck,
-  IconChevronDown,
   IconChevronUp,
   IconDownload,
   IconEye,
@@ -149,6 +154,88 @@ const FIELDS = actionFields<typeof Actions>();
 
 export type CanvasSummary = ApiResponse<typeof api, "listCanvases">["canvases"][number];
 type CanvasNodeDoc = ApiResponse<typeof api, "getCanvas">["nodes"][number];
+
+// v0.14.3: compact 131-skill index bundled from shuting52/shuting-muse-skills.
+export type ShutingSkill = {
+  dir: string;
+  name: string;
+  category: string;
+  sub_skills: number;
+  desc: string;
+};
+const SHUTING_SKILLS = shutingSkillsData as ShutingSkill[];
+const SHUTING_RAW_BASE =
+  "https://raw.githubusercontent.com/shuting52/shuting-muse-skills/main/skills/";
+const SHUTING_MD_CACHE_PREFIX = "muse-canvas-shuting-skill-md-v1:";
+
+function homeUid(): string {
+  return `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function makeHomeCanvasNode(
+  type: CanvasNodeDoc["type"],
+  title: string,
+  content: string,
+  i: number,
+  extra: Partial<CanvasNodeDoc> = {},
+): CanvasNodeDoc {
+  return {
+    id: homeUid(),
+    type,
+    title,
+    content,
+    mediaUrl: "",
+    posterUrl: "",
+    thumbUrl: "",
+    status: "draft",
+    x: i * 420,
+    y: 0,
+    aspect: "9:16",
+    duration: type === "video" ? 10 : 10,
+    count: 1,
+    resolution: type === "video" ? "720p" : "2K",
+    groupId: null,
+    shots: [],
+    localOnly: false,
+    asset: false,
+    referenceVideo: false,
+    generationError: "",
+    generationJobId: null,
+    generationStartedAt: null,
+    review: "none",
+    version: "",
+    studioRole: "",
+    episode: 0,
+    genKind: type === "video" ? "video" : type === "image" ? "image" : "text",
+    genModel:
+      type === "video" ? "muse-video-2.0" : type === "image" ? "Muse Image" : "Muse 文本",
+    sequenceIds: [],
+    genStage: "none",
+    sampleNodeId: "",
+    locked: false,
+    scale: 1,
+    refSemantics: {
+      product: true,
+      person: true,
+      scene: true,
+      composition: true,
+      action: true,
+      weights: { product: 100, person: 100, scene: 80, composition: 80, action: 80 },
+    },
+    versions: [],
+    ...extra,
+  };
+}
+
+const DANCE_LOCK_STARTER = [
+  "【锁脸句】参考图是人物的脸部参考：严格保持参考图中人物的脸型、五官和长相一致，是同一个人；发型、妆容、服装、动作、场景和画质全部按下面的描述来画。",
+  "",
+  "【热舞动作复刻 · dance-video-ref2v】",
+  "以上传的舞者参考图作为唯一角色，生成 9:16 竖屏全身热舞视频；角色身份、脸、发型、服装全程严格一致。",
+  "动作风格、速度与流畅度参考舞蹈视频复刻；每个动作写清 SPEED（快/慢）与 FLOW（Fluid 连续流畅 / Sharp 顿点回弹）。",
+  "用 ref2v 参考生视频通道；音乐贴合舞步节奏，不生成打击乐拟音；手部解剖结构精准、五指自然不畸形。",
+  "禁止项：换脸、五官比例漂移、过度磨皮、多手指、肢体穿模、脚底打滑、头脚裁切、文字、字幕、水印、Logo。",
+].join("\n");
 
 // Last known canvas list, kept on-device so the home page paints
 // real cards instantly on reopen instead of skeleton cards while
@@ -731,8 +818,8 @@ type HotModel = {
 };
 
 const HOT_MODELS: HotModel[] = [
-  { id: "auto", name: "智能模型", desc: "全自动调度", badge: "一键出片" },
-  { id: "muse-video-2.0", name: "Muse Video 2", desc: "30s 音画同步", badge: "新", prefKind: "video", modelValue: "muse-video-2.0" },
+  { id: "auto", name: "智能调度", desc: "全自动出片", badge: "一键出片" },
+  { id: "muse-video-2.0", name: "Muse Video 2", desc: "30s 音画同步", badge: "30s 新", prefKind: "video", modelValue: "muse-video-2.0" },
   { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
   { id: "image", name: "Muse Image", desc: "高质量生图", badge: "2K 高清", prefKind: "image" },
   { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
@@ -891,7 +978,7 @@ export function HomePage({
 }: {
   onOpenCanvas: (
     canvas: CanvasSummary,
-    opts?: { openPublish?: boolean; agentSessionId?: string },
+    opts?: { openPublish?: boolean; agentSessionId?: string; openStudio?: boolean },
   ) => void;
 }) {
   // 自动适配： same phone/tablet/desktop tiers as the canvas.
@@ -974,7 +1061,17 @@ export function HomePage({
   const [skillCategory, setSkillCategory] = useState<string>("全部");
   // v0.11.4: 创作精选 = prompt cards only (全部 / 视频 / 图片); skills live in 技能模板.
   const [promptCategory, setPromptCategory] = useState<string>("全部");
-  const [skillsView, setSkillsView] = useState<"prompts" | "skills">("prompts");
+  const [skillsView, setSkillsView] = useState<"prompts" | "skills" | "library">("prompts");
+  // v0.14.3: 视频复刻 modal + 131-skill library index (shuting52/shuting-muse-skills).
+  const [replicaOpen, setReplicaOpen] = useState(false);
+  const [libraryCategory, setLibraryCategory] = useState("全部");
+  const [librarySkill, setLibrarySkill] = useState<ShutingSkill | null>(null);
+  const [libraryMd, setLibraryMd] = useState("");
+  const [libraryMdState, setLibraryMdState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [libraryMdError, setLibraryMdError] = useState("");
+  const [skillApplyBusy, setSkillApplyBusy] = useState(false);
+  const [copiedLibrary, setCopiedLibrary] = useState(false);
+  const [tileBusy, setTileBusy] = useState<string | null>(null);
   const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
   const [hotModelHint, setHotModelHint] = useState<string | null>(null);
   const hotModelHintTimer = useRef<number | null>(null);
@@ -988,7 +1085,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.2");
+  const [versionName, setVersionName] = useState("0.14.3");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1129,7 +1226,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.2");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.3");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1248,6 +1345,221 @@ export function HomePage({
       setCreating(false);
     }
   }, [creating, onOpenCanvas]);
+
+  // v0.14.3 — 2×2 tile: 短剧工作室 → create a canvas and land on its StudioPanel.
+  const openStudioFromHome = useCallback(async () => {
+    if (tileBusy) return;
+    setTileBusy("studio");
+    setActionError("");
+    try {
+      const res = await api.createCanvas({ title: "短剧工作室 · 新短剧" });
+      onOpenCanvas(res.canvas, { openStudio: true });
+    } catch (e) {
+      setActionError(e instanceof Error ? `打开短剧工作室失败：${e.message}` : "打开短剧工作室失败，再试一次。");
+      setTileBusy(null);
+    }
+  }, [onOpenCanvas, tileBusy]);
+
+  // v0.14.3 — 2×2 tile: 热舞 · 锁脸 → canvas pre-wired with dance-video-ref2v +
+  // local-face-lock prompt starter (image 锁脸参考 → Muse Video 2 ref2v).
+  const openDanceLockFromHome = useCallback(async () => {
+    if (tileBusy) return;
+    setTileBusy("dance");
+    setActionError("");
+    try {
+      const created = await api.createCanvas({ title: "热舞 · 锁脸" });
+      const imagePrompt = [
+        "锁脸定妆参考图（正面 / 半侧脸，淡妆，正脸或半侧脸）：严格保持参考图中人物的脸型、五官和长相一致，是同一个人；",
+        "9:16 竖屏全身 / 半身定妆照，干净背景，单侧柔和主光 5600K，真实皮肤纹理，发丝清晰，手部解剖结构精准，手指形态自然不畸形。",
+      ].join("");
+      const videoPrompt = [
+        DANCE_LOCK_STARTER,
+        "",
+        "【生成】固定机位全身全身热舞，头顶与脚底完整入画不裁脚，实时 1 倍速无慢放；曲风与实测 BPM 的节拍贴合动作；角色始终同一人。",
+      ].join("\n");
+      const brief = makeHomeCanvasNode("text", "热舞 · 锁脸 提示词", DANCE_LOCK_STARTER, 0, {
+        x: 0,
+        y: -180,
+        aspect: "9:16",
+        genKind: "text",
+        genModel: "Muse 文本",
+      });
+      const refImg = makeHomeCanvasNode("image", "舞者参考图（锁脸）", imagePrompt, 1, {
+        x: 0,
+        y: 0,
+        aspect: "9:16",
+        genKind: "image",
+        genModel: "Muse Image",
+      });
+      const video = makeHomeCanvasNode("video", "热舞视频 · 锁脸 ref2v", videoPrompt, 2, {
+        x: 460,
+        y: 0,
+        aspect: "9:16",
+        duration: 10,
+        resolution: "720p",
+        genKind: "video",
+        genModel: "muse-video-2.0",
+      });
+      const nodes: CanvasNodeDoc[] = [brief, refImg, video];
+      const edges = [{ id: homeUid(), from: refImg.id, to: video.id, kind: "" as const }];
+      await api.saveCanvas({
+        canvasId: created.canvas.id,
+        version: 2,
+        title: "热舞 · 锁脸",
+        nodes,
+        edges,
+        groups: [],
+        templates: [],
+        history: [],
+        viewport: { x: 0, y: 0, k: 0 },
+        baseNodeIds: [],
+        baseEdgeIds: [],
+        publishQueue: [],
+        basePublishIds: [],
+      });
+      onOpenCanvas({ ...created.canvas, title: "热舞 · 锁脸", nodeCount: nodes.length, edgeCount: edges.length });
+    } catch (e) {
+      setActionError(e instanceof Error ? `创建热舞·锁脸画布失败：${e.message}` : "创建热舞·锁脸画布失败，再试一次。");
+      setTileBusy(null);
+    }
+  }, [onOpenCanvas, tileBusy]);
+
+  // v0.14.3 — 视频复刻 modal「自动搭到新画布」: save the wired 首帧 → 复刻
+  // 节点链 and enter the canvas.
+  const buildReplicaFromHome = useCallback(
+    async (payload: ReplicaBuildPayload) => {
+      const specs = buildReplicaNodeSpecs(payload);
+      const created = await api.createCanvas({ title: payload.title });
+      const nodes: CanvasNodeDoc[] = specs.nodes.map((spec, i) =>
+        makeHomeCanvasNode(spec.kind, spec.title, spec.content, i, {
+          x: i * 420,
+          y: spec.kind === "video" ? 0 : -180,
+          aspect: spec.aspect,
+          duration: spec.duration,
+          resolution: spec.resolution,
+          status: spec.status,
+          mediaUrl: spec.mediaUrl,
+          referenceVideo: spec.referenceVideo,
+          genKind: spec.genKind,
+          genModel: spec.genModel,
+        }),
+      );
+      const edges = specs.edges
+        .map(([from, to]) => {
+          const a = nodes[from];
+          const b = nodes[to];
+          return a && b ? { id: homeUid(), from: a.id, to: b.id, kind: "" as const } : null;
+        })
+        .filter((e): e is { id: string; from: string; to: string; kind: "" } => e !== null);
+      await api.saveCanvas({
+        canvasId: created.canvas.id,
+        version: 2,
+        title: payload.title,
+        nodes,
+        edges,
+        groups: [],
+        templates: [],
+        history: [],
+        viewport: { x: 0, y: 0, k: 0 },
+        baseNodeIds: [],
+        baseEdgeIds: [],
+        publishQueue: [],
+        basePublishIds: [],
+      });
+      onOpenCanvas({ ...created.canvas, title: payload.title, nodeCount: nodes.length, edgeCount: edges.length });
+    },
+    [onOpenCanvas],
+  );
+
+  const openLibrarySkill = useCallback(async (item: ShutingSkill) => {
+    setLibrarySkill(item);
+    setLibraryMd("");
+    setLibraryMdError("");
+    setLibraryMdState("loading");
+    const cacheKey = `${SHUTING_MD_CACHE_PREFIX}${item.dir}`;
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached && cached.trim()) {
+        setLibraryMd(cached);
+        setLibraryMdState("ready");
+        return;
+      }
+    } catch {
+      /* storage unavailable */
+    }
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 12000);
+      const res = await fetch(`${SHUTING_RAW_BASE}${item.dir}/SKILL.md`, {
+        signal: ctrl.signal,
+        cache: "no-store",
+      });
+      window.clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const text = await res.text();
+      if (!text.trim() || /^404: Not Found/i.test(text.trim())) throw new Error("SKILL.md 不存在");
+      setLibraryMd(text);
+      setLibraryMdState("ready");
+      try {
+        localStorage.setItem(cacheKey, text.slice(0, 180000));
+      } catch {
+        /* ignore quota */
+      }
+    } catch (e) {
+      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+      setLibraryMdError(
+        offline
+          ? "当前离线：联网后重新点开会拉取真实 SKILL.md（已保留技能简介）。"
+          : `暂时没拉到 SKILL.md（${e instanceof Error ? e.message : "网络错误"}），可稍后重试或直接套用简介里的技能。`,
+      );
+      setLibraryMdState("error");
+    }
+  }, []);
+
+  const applyLibrarySkill = useCallback(async () => {
+    const item = librarySkill;
+    if (!item || skillApplyBusy) return;
+    setSkillApplyBusy(true);
+    try {
+      const created = await api.createCanvas({ title: item.name.slice(0, 30) || "技能" });
+      const content = [
+        `/${item.name}`,
+        "",
+        `【技能】${item.name} · ${item.category}`,
+        item.desc,
+        "",
+        libraryMd || "（线上 SKILL.md 未读取：联网后重新打开详情可加载全文）",
+      ].join("\n").slice(0, 19500);
+      const node = makeHomeCanvasNode("text", `技能 · ${item.name}`, content, 0, {
+        x: 0,
+        y: 0,
+        aspect: aspect,
+        genKind: "text",
+        genModel: "Muse 文本",
+      });
+      await api.saveCanvas({
+        canvasId: created.canvas.id,
+        version: 2,
+        title: item.name.slice(0, 30) || "技能",
+        nodes: [node],
+        edges: [],
+        groups: [],
+        templates: [],
+        history: [],
+        viewport: { x: 0, y: 0, k: 0 },
+        baseNodeIds: [],
+        baseEdgeIds: [],
+        publishQueue: [],
+        basePublishIds: [],
+      });
+      setLibrarySkill(null);
+      onOpenCanvas({ ...created.canvas, nodeCount: 1, edgeCount: 0 });
+    } catch (e) {
+      setLibraryMdError(e instanceof Error ? `套用到画布失败：${e.message}` : "套用到画布失败，再试一次。");
+    } finally {
+      setSkillApplyBusy(false);
+    }
+  }, [aspect, skillApplyBusy, libraryMd, librarySkill, onOpenCanvas]);
 
   const startRename = useCallback((canvas: CanvasSummary) => {
     setRenamingId(canvas.id);
@@ -1717,6 +2029,25 @@ export function HomePage({
       return true;
     });
   }, [query, skillCategory]);
+
+  const libraryCategories = useMemo(
+    () => ["全部", ...Array.from(new Set(SHUTING_SKILLS.map((item) => item.category)))],
+    [],
+  );
+
+  const filteredLibrary = useMemo<ShutingSkill[]>(() => {
+    const q = query.trim().toLowerCase();
+    return SHUTING_SKILLS.filter((item) => {
+      if (libraryCategory !== "全部" && item.category !== libraryCategory) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.dir.toLowerCase().includes(q) ||
+        item.desc.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q)
+      );
+    });
+  }, [libraryCategory, query]);
 
   const featuredSkill = FEATURED_SKILLS.find((s) => s.name === skill);
 
@@ -2272,87 +2603,125 @@ export function HomePage({
 
   const renderHomeView = () => (
     <>
+      {/* v0.14.3 compact merged hero: one sleek input card + 空白画布 / 发送生成
+          action row right inside the same glass card + quick starter chips. */}
       <section
-        className="lg-card mt-4 rounded-[30px] p-3 sm:p-5"
+        className="lg-card home-hero-compact mt-3"
         data-liquid-glass="hero"
-        aria-label="新建画布创作"
+        aria-label="一句话创作"
       >
-        <button
-          type="button"
-          aria-label="新建画布创作"
-          disabled={creating}
-          onClick={() => void createBlank()}
-          className="group flex w-full flex-col items-center justify-center gap-2.5 rounded-[24px] bg-gradient-to-b from-white/[0.07] to-white/[0.02] px-4 py-6 ring-1 ring-white/[0.07] transition active:scale-[0.99] disabled:opacity-60 sm:py-8"
-        >
-          <span className="grid h-14 w-14 place-items-center rounded-[18px] bg-white text-black shadow-[0_6px_18px_rgba(15,76,129,0.16)] transition group-active:scale-95">
-            <IconPlus size={30} />
-          </span>
-          <span className="text-[17px] font-bold tracking-tight text-white">
-            {creating ? "正在新建…" : "新建画布创作"}
-          </span>
-          <span className="text-center text-xs leading-relaxed text-white/45">
-            从空白画布开始 · 或在下面说一句话，让 Agent 全自动建成片
-          </span>
-        </button>
-
-        {actionError && (
-          <p role="alert" className="mt-2.5 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-[13px] leading-relaxed text-rose-100">
-            {actionError}
-          </p>
-        )}
-
-        <div id="home-composer" className="mt-3 scroll-mt-24">
+        <div className="home-hero-input rounded-[22px] p-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*,video/*,audio/*"
+            multiple
+            aria-label="选择参考素材文件"
+            className="hidden"
+            onChange={(e) => {
+              addFiles(e.target.files ? Array.from(e.target.files) : []);
+              e.target.value = "";
+            }}
+          />
           {!composerOpen ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void sendComposer();
               }}
-              className="flex min-h-12 items-center gap-2 rounded-full border border-white/10 bg-black/30 pl-4 pr-1.5 transition focus-within:border-cyan-300/50"
-              data-liquid-glass="capsule"
+              className="flex flex-col gap-2"
             >
-              <span className="shrink-0 text-cyan-300">
-                <IconSparkles size={16} />
-              </span>
-              <span className="relative flex min-w-0 flex-1 items-center overflow-hidden">
+              <div className="flex min-h-11 items-center gap-2 pl-2 pr-0.5">
+                <span className="shrink-0 text-[#FF7AC6]">
+                  <IconSparkles size={16} />
+                </span>
                 <input
                   ref={quickInputRef}
                   aria-label="一句话快速创作"
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
-                  placeholder="说一句话直接生成，比如：做一条30秒口播…"
-                  className="h-11 w-full min-w-0 max-w-full overflow-hidden text-ellipsis whitespace-nowrap bg-transparent pr-1.5 text-sm text-white outline-none placeholder:text-white/35"
+                  placeholder="说一句话直接生成，或传图/视频…"
+                  className="h-10 w-full min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-nowrap bg-transparent text-[13px] text-white outline-none placeholder:text-white/45"
                 />
-              </span>
-              <button
-                type="button"
-                aria-label="展开完整输入（技能 / 音色 / 画幅 / 上传）"
-                onClick={() => {
-                  setComposerOpen(true);
-                  setMenu(null);
-                  window.setTimeout(() => promptRef.current?.focus(), 80);
-                }}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/55 transition hover:bg-white/10 hover:text-white"
-              >
-                <IconSliders size={16} />
-              </button>
-              <button
-                type="submit"
-                aria-label="发送，全自动建画布生成"
-                disabled={sending}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-cyan-300 text-black transition active:scale-95 disabled:opacity-60"
-              >
-                {sending ? (
-                  <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
-                ) : (
-                  <IconArrowUp size={16} />
-                )}
-              </button>
+              </div>
+              {files.length > 0 && (
+                <ul className="flex flex-wrap gap-1 px-1" aria-label="已选参考素材">
+                  {files.map((file, i) => (
+                    <li
+                      key={`${file.name}-${i}`}
+                      className="flex max-w-[190px] items-center gap-1 rounded-full bg-[#8B84FF]/20 py-0.5 pl-2.5 pr-1 text-[10.5px] text-[#E8E5FF] ring-1 ring-[#8B84FF]/30"
+                    >
+                      <span className="truncate">{file.name}</span>
+                      <button
+                        type="button"
+                        aria-label={`移除参考素材：${file.name}`}
+                        onClick={() => setFiles((list) => list.filter((_, j) => j !== i))}
+                        className="grid h-5 w-5 shrink-0 place-items-center rounded-full"
+                      >
+                        <IconX size={10} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {composerErrorBlock}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="上传参考素材（图片/视频/音频）"
+                  onClick={() => fileRef.current?.click()}
+                  className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
+                >
+                  <IconUpload size={15} />
+                  {files.length > 0 && (
+                    <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[#FF7AC6] px-1 text-[9px] font-bold text-black">
+                      {files.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="展开完整输入（技能 / 音色 / 画幅 / 上传）"
+                  onClick={() => {
+                    setComposerOpen(true);
+                    setMenu(null);
+                    window.setTimeout(() => promptRef.current?.focus(), 80);
+                  }}
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
+                  title="更多：技能 / 音色 / 画幅 / 上传"
+                >
+                  <IconSliders size={14} />
+                </button>
+                <button
+                  type="button"
+                  aria-label="空白画布"
+                  disabled={creating}
+                  onClick={() => void createBlank()}
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
+                >
+                  <IconPlus size={14} />
+                  {creating ? "新建中…" : "空白画布"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="发送生成"
+                  disabled={sending}
+                  onClick={() => void sendComposer()}
+                  className="home-hero-cta flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition disabled:opacity-60"
+                >
+                  {sending ? (
+                    <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
+                  ) : (
+                    <IconArrowUp size={15} />
+                  )}
+                  {sending ? "正在生成…" : "发送生成"}
+                </button>
+              </div>
             </form>
           ) : (
-            <div className="rounded-[22px] border border-white/10 bg-black/35 p-3" data-liquid-glass="card">
-              <div className="flex items-center gap-2 px-1 pb-2">
-                <span className="flex-1 text-xs font-semibold text-cyan-200">一句话创作</span>
+            <div className="rounded-[20px] p-1.5">
+              <div className="flex items-center gap-2 px-1 pb-1.5">
+                <span className="flex-1 text-[11.5px] font-semibold text-[#A9A3FF]">一句话创作 · 完整输入</span>
                 <button
                   type="button"
                   aria-label="收起完整输入"
@@ -2360,28 +2729,26 @@ export function HomePage({
                     setComposerOpen(false);
                     setMenu(null);
                   }}
-                  className="flex min-h-8 items-center gap-1 rounded-full px-2.5 text-xs text-white/55 transition hover:bg-white/10 hover:text-white"
+                  className="flex min-h-8 items-center gap-1 rounded-full px-2.5 text-[11px] text-white/60 transition hover:bg-white/10 hover:text-white"
                 >
-                  <IconChevronUp size={14} /> 收起
+                  <IconChevronUp size={13} /> 收起
                 </button>
               </div>
               {skill && (
-                <div className="mb-2 flex items-center gap-2 px-1.5">
-                  <span className="flex items-center gap-1.5 rounded-full bg-cyan-300/15 px-3 py-1 text-[13px] font-semibold text-cyan-200 ring-1 ring-cyan-300/25">
-                    <IconWand size={13} /> /{skill}
+                <div className="mb-1.5 flex items-center gap-2 px-1">
+                  <span className="flex items-center gap-1.5 rounded-full bg-[#8B84FF]/20 px-2.5 py-1 text-[11.5px] font-semibold text-[#C9C5FF] ring-1 ring-[#8B84FF]/30">
+                    <IconWand size={12} /> /{skill}
                   </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-white/45">
-                    {featuredSkill
-                      ? `输入：${featuredSkill.input} · 产出：${featuredSkill.output} · ${featuredSkill.duration} · ${featuredSkill.spec}`
-                      : ""}
+                  <span className="min-w-0 flex-1 truncate text-[10.5px] text-white/45">
+                    {featuredSkill ? `${featuredSkill.output} · ${featuredSkill.duration}` : ""}
                   </span>
                   <button
                     type="button"
                     aria-label="取消已选技能"
                     onClick={() => setSkill("")}
-                    className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-white/55 transition hover:bg-white/10"
+                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-white/55 transition hover:bg-white/10"
                   >
-                    <IconX size={15} />
+                    <IconX size={13} />
                   </button>
                 </div>
               )}
@@ -2405,21 +2772,21 @@ export function HomePage({
                   featuredSkill?.placeholder ??
                   "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行"
                 }
-                className="min-h-[92px] w-full resize-none rounded-2xl bg-transparent px-1.5 py-1 text-base leading-relaxed text-white outline-none placeholder:text-white/30"
+                className="min-h-[84px] w-full resize-none rounded-[16px] bg-black/25 px-2.5 py-2 text-[14px] leading-relaxed text-white outline-none placeholder:text-white/35"
               />
               {files.length > 0 && (
                 <ul className="mt-1 flex flex-wrap gap-1.5 px-1" aria-label="已选参考素材">
                   {files.map((file, i) => (
                     <li
                       key={`${file.name}-${i}`}
-                      className="flex max-w-[220px] items-center gap-1.5 rounded-full bg-cyan-300/10 py-1 pl-3 pr-1 text-xs text-cyan-100 ring-1 ring-cyan-300/25"
+                      className="flex max-w-[200px] items-center gap-1.5 rounded-full bg-[#8B84FF]/15 py-1 pl-3 pr-1 text-[11px] text-[#E8E5FF] ring-1 ring-[#8B84FF]/30"
                     >
                       <span className="truncate">{file.name}</span>
                       <button
                         type="button"
                         aria-label={`移除参考素材：${file.name}`}
                         onClick={() => setFiles((list) => list.filter((_, j) => j !== i))}
-                        className="grid h-6 w-6 shrink-0 place-items-center rounded-full transition hover:bg-cyan-300/20"
+                        className="grid h-6 w-6 shrink-0 place-items-center rounded-full transition hover:bg-white/10"
                       >
                         <IconX size={12} />
                       </button>
@@ -2433,41 +2800,29 @@ export function HomePage({
                   type="button"
                   aria-label="上传参考素材（图片/视频/音频）"
                   onClick={() => fileRef.current?.click()}
-                  className="flex min-h-9 items-center gap-1.5 rounded-full border border-white/10 px-3 text-[13px] text-white/70 transition hover:bg-white/10 hover:text-white"
+                  className="flex min-h-9 items-center gap-1.5 rounded-full border border-white/12 px-3 text-[12px] text-white/75 transition hover:bg-white/10"
                 >
-                  <IconUpload size={15} />
+                  <IconUpload size={14} />
                   上传
                   {files.length > 0 && (
-                    <span className="rounded-full bg-cyan-300 px-1.5 text-[11px] font-bold leading-4 text-black">
+                    <span className="rounded-full bg-[#FF7AC6] px-1.5 text-[10px] font-bold leading-4 text-black">
                       {files.length}
                     </span>
                   )}
                 </button>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*,video/*,audio/*"
-                  multiple
-                  aria-label="选择参考素材文件"
-                  className="hidden"
-                  onChange={(e) => {
-                    addFiles(e.target.files ? Array.from(e.target.files) : []);
-                    e.target.value = "";
-                  }}
-                />
                 <div className="relative">
                   <button
                     type="button"
                     aria-label={skill ? `已选技能：${skill}，点击更换` : "选择技能"}
                     aria-expanded={menu === "skill"}
                     onClick={() => setMenu(menu === "skill" ? null : "skill")}
-                    className={`flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[13px] transition ${
+                    className={`flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-[12px] transition ${
                       skill
-                        ? "border-cyan-300/50 bg-cyan-300/15 font-semibold text-cyan-200"
-                        : "border-white/10 text-white/70 hover:bg-white/10 hover:text-white"
+                        ? "border-[#8B84FF]/60 bg-[#8B84FF]/20 font-semibold text-[#C9C5FF]"
+                        : "border-white/12 text-white/75 hover:bg-white/10"
                     }`}
                   >
-                    <IconWand size={15} />
+                    <IconWand size={14} />
                     {skill || "技能"}
                   </button>
                   {menu === "skill" && (
@@ -2498,7 +2853,7 @@ export function HomePage({
                           aria-label={`选择技能：${item.name}`}
                           onClick={() => pickSkill(item)}
                           className={`flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 text-left transition hover:bg-white/10 ${
-                            skill === item.name ? "bg-cyan-300/15" : ""
+                            skill === item.name ? "bg-[#8B84FF]/20" : ""
                           }`}
                         >
                           <img
@@ -2509,23 +2864,18 @@ export function HomePage({
                             className="h-9 w-12 shrink-0 rounded-lg object-cover"
                           />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm font-semibold text-white">
-                              /{item.name}
-                            </span>
+                            <span className="block truncate text-sm font-semibold text-white">/{item.name}</span>
                             <span className="block truncate text-xs text-white/45">
                               {item.output} · {item.duration}
                             </span>
                           </span>
                           {skill === item.name && (
-                            <span className="shrink-0 text-cyan-300">
+                            <span className="shrink-0 text-[#C9C5FF]">
                               <IconCheck size={16} />
                             </span>
                           )}
                         </button>
                       ))}
-                      <p className="px-3 py-2 text-xs leading-relaxed text-white/45">
-                        更多技能在画布顶栏「Skill」中心里，一百多个都能一键运行。
-                      </p>
                     </div>
                   )}
                 </div>
@@ -2535,9 +2885,9 @@ export function HomePage({
                     aria-label={`配音音色：${voice}，点击更换`}
                     aria-expanded={menu === "voice"}
                     onClick={() => setMenu(menu === "voice" ? null : "voice")}
-                    className="flex min-h-9 items-center gap-1.5 rounded-full border border-white/10 px-3 text-[13px] text-white/70 transition hover:bg-white/10 hover:text-white"
+                    className="flex min-h-9 items-center gap-1.5 rounded-full border border-white/12 px-3 text-[12px] text-white/75 transition hover:bg-white/10"
                   >
-                    <IconVolume size={15} />
+                    <IconVolume size={14} />
                     {voice}
                   </button>
                   {menu === "voice" && (
@@ -2558,9 +2908,7 @@ export function HomePage({
                             promptRef.current?.focus();
                           }}
                           className={`flex min-h-11 w-full items-center gap-2 rounded-2xl px-3 text-left text-sm transition hover:bg-white/10 ${
-                            voice === item
-                              ? "bg-cyan-300/15 font-semibold text-cyan-200"
-                              : "text-white/75"
+                            voice === item ? "bg-[#8B84FF]/20 font-semibold text-[#C9C5FF]" : "text-white/75"
                           }`}
                         >
                           <IconVolume size={14} />
@@ -2568,14 +2916,9 @@ export function HomePage({
                           {voice === item && <IconCheck size={15} />}
                         </button>
                       ))}
-                      <p className="px-3 py-2 text-xs leading-relaxed text-white/45">
-                        想用自己的声音：点「上传」传一段录音，Agent 按它贴近配音。
-                      </p>
                     </div>
                   )}
                 </div>
-              </div>
-              <div className="mt-2 flex items-center gap-2">
                 <GlassSegmented
                   kind="radio"
                   value={aspect}
@@ -2597,14 +2940,25 @@ export function HomePage({
                   label="语音输入想法"
                   tone="paper"
                 />
+              </div>
+              <div className="mt-2 flex items-center gap-1.5">
                 <button
                   type="button"
-                  aria-label={sending ? "正在发送并建画布" : "发送，全自动建画布生成"}
+                  aria-label="空白画布"
+                  disabled={creating}
+                  onClick={() => void createBlank()}
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3.5 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
+                >
+                  <IconPlus size={14} /> 空白画布
+                </button>
+                <button
+                  type="button"
+                  aria-label="发送生成"
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-4 text-[13px] font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.24)] transition active:scale-[0.97] disabled:opacity-60"
+                  className="home-hero-cta flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition disabled:opacity-60"
                 >
-                  {sending ? "正在建画布…" : "发送"}
+                  {sending ? "正在建画布…" : "发送生成"}
                   {!sending && <IconArrowUp size={15} />}
                 </button>
               </div>
@@ -2614,7 +2968,7 @@ export function HomePage({
         </div>
 
         <div
-          className="no-scrollbar mt-2.5 flex gap-1.5 overflow-x-auto px-0.5 pb-0.5"
+          className="no-scrollbar mt-2 flex gap-1.5 overflow-x-auto px-0.5 pb-0.5"
           aria-label="快捷想法"
         >
           {QUICK_PROMPTS.map((item) => (
@@ -2627,7 +2981,7 @@ export function HomePage({
                 setComposerOpen(true);
                 window.setTimeout(() => promptRef.current?.focus(), 80);
               }}
-              className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-white/[0.07] bg-white/[0.04] px-3 text-xs text-white/55 transition hover:bg-white/[0.08] hover:text-white"
+              className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-white/[0.10] bg-white/[0.05] px-3 text-[11px] text-white/65 transition hover:bg-white/[0.10] hover:text-white"
             >
               {item}
             </button>
@@ -2635,8 +2989,70 @@ export function HomePage({
         </div>
       </section>
 
+      {/* v0.14.3: 2×2 Quick Creation Tiles — prime above-the-fold position */}
+      <section className="mt-3" aria-label="快捷创作">
+        <div className="home-tiles">
+          <button
+            type="button"
+            aria-label="短剧工作室，全自动成片"
+            disabled={tileBusy !== null}
+            onClick={() => void openStudioFromHome()}
+            className="home-tile home-tile--studio"
+          >
+            <span className="home-tile-emoji" aria-hidden="true">🎬</span>
+            <span className="min-w-0 flex-1">
+              <span className="home-tile-title">{tileBusy === "studio" ? "打开中…" : "短剧工作室"}</span>
+              <span className="home-tile-sub">全自动成片</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="视频复刻，1段视频一键同款/换脸"
+            onClick={() => setReplicaOpen(true)}
+            className="home-tile home-tile--replica"
+          >
+            <span className="home-tile-emoji" aria-hidden="true">🔁</span>
+            <span className="min-w-0 flex-1">
+              <span className="home-tile-title">视频复刻</span>
+              <span className="home-tile-sub">1段视频一键同款/换脸</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="热舞 · 锁脸，参考图直出"
+            disabled={tileBusy !== null}
+            onClick={() => void openDanceLockFromHome()}
+            className="home-tile home-tile--dance"
+          >
+            <span className="home-tile-emoji" aria-hidden="true">💃</span>
+            <span className="min-w-0 flex-1">
+              <span className="home-tile-title">{tileBusy === "dance" ? "创建中…" : "热舞 · 锁脸"}</span>
+              <span className="home-tile-sub">参考图直出</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="空白画布，自由编排"
+            disabled={creating}
+            onClick={() => void createBlank()}
+            className="home-tile home-tile--blank"
+          >
+            <span className="home-tile-emoji" aria-hidden="true">✨</span>
+            <span className="min-w-0 flex-1">
+              <span className="home-tile-title">空白画布</span>
+              <span className="home-tile-sub">自由编排</span>
+            </span>
+          </button>
+        </div>
+        {actionError && (
+          <p role="alert" className="mt-2 rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100">
+            {actionError}
+          </p>
+        )}
+      </section>
+
       {/* Recent projects rail */}
-      <section className="home-defer mt-5" aria-label="最近项目">
+      <section className="home-defer mt-4" aria-label="最近项目">
         <div className="flex items-end justify-between gap-2">
           <h2 className="text-[17px] font-bold tracking-tight text-white">最近项目</h2>
           {(canvases?.length ?? 0) > 0 && (
@@ -2657,14 +3073,14 @@ export function HomePage({
             [0, 1, 2].map((i) => (
               <div
                 key={i}
-                className="h-[96px] w-[136px] shrink-0 animate-pulse rounded-[20px] border border-white/[0.06] bg-white/[0.04]"
+                className="home-recent-card shrink-0 animate-pulse rounded-[18px] border border-white/[0.06] bg-white/[0.04]"
               />
             ))}
           {canvases !== null && sortedCanvases.length === 0 && (
             <button
               type="button"
               onClick={() => void createBlank()}
-              className="flex h-[96px] w-[200px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-[20px] border border-dashed border-white/[0.12] bg-white/[0.02] text-xs text-white/45 transition hover:bg-white/[0.05] hover:text-white/75"
+              className="home-recent-card flex shrink-0 flex-col items-center justify-center gap-1.5 rounded-[18px] border border-dashed border-white/[0.12] bg-white/[0.02] text-[11px] text-white/45 transition hover:bg-white/[0.05] hover:text-white/75"
             >
               <IconPlus size={18} />
               还没有画布，点上面新建
@@ -2673,13 +3089,13 @@ export function HomePage({
           {sortedCanvases.slice(0, 10).map((c) => (
             <div
               key={c.id}
-              className="relative h-[96px] w-[136px] shrink-0"
+              className="home-recent-card relative shrink-0"
             >
               <button
                 type="button"
                 aria-label={`打开最近项目：${c.title}`}
                 onClick={() => openMine(c)}
-                className="lg-card home-media relative block h-full w-full overflow-hidden rounded-[20px] p-0 text-left transition active:scale-[0.97]"
+                className="lg-card home-media relative block h-full w-full overflow-hidden rounded-[18px] p-0 text-left transition active:scale-[0.97]"
               >
                 {c.thumbnailUrl ? (
                   <MediaImg
@@ -2774,7 +3190,7 @@ export function HomePage({
       </section>
 
       {/* 热门模型 */}
-      <section className="home-defer mt-6" aria-label="热门模型">
+      <section className="home-defer mt-4" aria-label="热门模型">
         <div className="flex items-end justify-between gap-2">
           <h2 className="text-[17px] font-bold tracking-tight text-white">热门模型</h2>
           <span className="text-[11px] text-white/35">点一下设为画布默认模型</span>
@@ -2807,7 +3223,7 @@ export function HomePage({
                     setHotModelHint(null);
                   }
                 }}
-                className={`lg-card relative w-[110px] shrink-0 rounded-[20px] px-2 pb-2.5 pt-1.5 text-center transition active:scale-[0.97] ${
+                className={`lg-card relative w-[96px] shrink-0 rounded-[18px] px-1.5 pb-2 pt-1 text-center transition active:scale-[0.97] ${
                   active ? "glass-active" : ""
                 }`}
               >
@@ -2815,16 +3231,16 @@ export function HomePage({
                   {m.badge}
                 </span>
                 <span
-                  className={`mx-auto mt-1.5 grid h-11 w-11 place-items-center rounded-[14px] bg-black/40 ${
+                  className={`mx-auto mt-1 grid h-9 w-9 place-items-center rounded-[12px] bg-black/40 ${
                     active ? "text-cyan-200" : "text-white/85"
                   }`}
                 >
                   {hotModelIcon(m.id)}
                 </span>
-                <span className="mt-1.5 block whitespace-nowrap text-[12.5px] font-bold leading-tight text-white">
+                <span className="mt-1 block whitespace-nowrap text-[11.5px] font-bold leading-tight text-white">
                   {m.name}
                 </span>
-                <span className="mt-0.5 block whitespace-nowrap text-[10px] leading-tight text-white/45">
+                <span className="mt-0.5 block whitespace-nowrap text-[9px] leading-tight text-white/50">
                   {m.desc}
                 </span>
               </button>
@@ -2844,64 +3260,6 @@ export function HomePage({
         </div>
       )}
 
-      {/* 创作精选（v0.11.4：只放视频 / 图片提示词，技能模板单独分开） */}
-      <section className="home-defer mt-6" aria-label="创作精选">
-        <div className="flex items-end justify-between gap-2">
-          <div>
-            <h2 className="text-[17px] font-bold tracking-tight text-white">创作精选</h2>
-            <p className="mt-0.5 text-[11px] text-white/40">
-              只收视频和图片提示词 · 点一张装进输入框，改一句话就能发送
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSkillsView("prompts");
-              switchTab("skills");
-            }}
-            className="min-h-8 shrink-0 rounded-full px-2 text-xs font-medium text-white/45 transition hover:text-white"
-          >
-            全部 {CREATION_PROMPTS.length} 张 →
-          </button>
-        </div>
-        <div className="mt-2.5">{promptCategoryPills}</div>
-        <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-          {filteredPicks.slice(0, 6).map((card) => renderPickCard(card))}
-        </div>
-        {filteredPicks.length > 6 && (
-          <button
-            type="button"
-            onClick={() => {
-              setSkillsView("prompts");
-              switchTab("skills");
-            }}
-            className="mt-3 flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.04] text-sm font-medium text-white/70 transition hover:bg-white/[0.08] hover:text-white"
-          >
-            查看全部 {filteredPicks.length} 张提示词 <IconChevronDown size={15} />
-          </button>
-        )}
-        {filteredPicks.length === 0 && (
-          <p className="mt-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-5 text-center text-sm text-white/50">
-            这个分类下暂时没有提示词，换个分类看看。
-          </p>
-        )}
-        <div className="mt-3 flex items-center justify-between gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5">
-          <span className="min-w-0 text-[11px] leading-snug text-white/45">
-            技能模板（工作流）与提示词分开放置，不混进创作精选
-          </span>
-          <button
-            type="button"
-            aria-label="查看技能模板"
-            onClick={() => {
-              setSkillsView("skills");
-              switchTab("skills");
-            }}
-            className="min-h-8 shrink-0 rounded-full px-2 text-xs font-semibold text-white/70 transition hover:text-white"
-          >
-            技能模板 {FEATURED_SKILLS.length} 个 →
-          </button>
-        </div>
-      </section>
     </>
   );
 
@@ -3108,24 +3466,29 @@ export function HomePage({
 
   const renderSkillsView = () => (
     <>
-      <div className="mt-5 flex flex-wrap items-end justify-between gap-2">
+      <div className="mt-4 flex items-end justify-between gap-2">
         <div className="min-w-0">
           <h2 className="text-[20px] font-bold tracking-tight text-white">
-            {skillsView === "prompts" ? "创作精选" : "技能模板"}
+            {skillsView === "prompts" ? "创作精选" : skillsView === "skills" ? "技能模板" : "我的技能库"}
           </h2>
-          <p className="mt-0.5 text-xs text-white/45">
+          <p className="mt-0.5 text-[11px] leading-snug text-white/45">
             {skillsView === "prompts"
               ? "只收录视频和图片提示词；点一张装进输入框，改一句话就能发送"
-              : "分步工作流模板（与创作精选分开放置）；点一张装进输入框或交给 Agent 自动跑"}
+              : skillsView === "skills"
+                ? "分步工作流模板（与创作精选分开放置）；点一张装进输入框或交给 Agent 自动跑"
+                : `shuting-muse-skills 技能库（131）· 分类筛选 + 即时搜索，点开按需拉取真实 SKILL.md`}
           </p>
         </div>
+      </div>
+      <div className="no-scrollbar mt-2.5 overflow-x-auto pb-0.5">
         <GlassSegmented
           kind="tabs"
           value={skillsView}
           onValueChange={(v) => {
-            if (v === "prompts" || v === "skills") {
+            if (v === "prompts" || v === "skills" || v === "library") {
               setSkillsView(v);
               setQuery("");
+              if (v === "library") setLibraryCategory("全部");
             }
           }}
           aria-label="技能页分区"
@@ -3133,19 +3496,32 @@ export function HomePage({
         >
           <GlassSegmentedItem value="prompts">创作精选</GlassSegmentedItem>
           <GlassSegmentedItem value="skills">技能模板</GlassSegmentedItem>
+          <GlassSegmentedItem value="library">我的技能库 {SHUTING_SKILLS.length}</GlassSegmentedItem>
         </GlassSegmented>
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
         <label className="relative block min-w-[180px] flex-1">
           <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-white/35">
             <IconSearch size={16} />
           </span>
           <input
-            aria-label={skillsView === "prompts" ? "搜索视频或图片提示词" : "搜索技能模板"}
+            aria-label={
+              skillsView === "prompts"
+                ? "搜索视频或图片提示词"
+                : skillsView === "skills"
+                  ? "搜索技能模板"
+                  : "搜索我的技能库"
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder={skillsView === "prompts" ? "搜索视频 / 图片提示词" : "搜索技能模板"}
-            className="min-h-11 w-full rounded-full border border-white/[0.08] bg-white/[0.045] pl-10 pr-9 text-sm text-white outline-none transition placeholder:text-white/30 focus:border-cyan-300/50"
+            placeholder={
+              skillsView === "prompts"
+                ? "搜索视频 / 图片提示词"
+                : skillsView === "skills"
+                  ? "搜索技能模板"
+                  : "搜索 131 个技能：拉片 / 舞蹈 / 复刻 / 口播…"
+            }
+            className="min-h-11 w-full rounded-full border border-white/[0.08] bg-white/[0.045] pl-10 pr-9 text-sm text-white outline-none transition placeholder:text-white/30 focus:border-[#8B84FF]/60"
           />
           {query && (
             <button
@@ -3159,7 +3535,36 @@ export function HomePage({
           )}
         </label>
       </div>
-      <div className="mt-2.5">{skillsView === "prompts" ? promptCategoryPills : skillCategoryPills}</div>
+      {skillsView === "prompts" && <div className="mt-2.5">{promptCategoryPills}</div>}
+      {skillsView === "skills" && <div className="mt-2.5">{skillCategoryPills}</div>}
+      {skillsView === "library" && (
+        <div
+          className="no-scrollbar mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5"
+          role="tablist"
+          aria-label="技能库分类"
+        >
+          {libraryCategories.map((cat) => {
+            const active = libraryCategory === cat;
+            return (
+              <button
+                key={cat}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                aria-label={`技能分类：${cat}`}
+                onClick={() => setLibraryCategory(cat)}
+                className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium transition ${
+                  active
+                    ? "border-white/40 bg-[linear-gradient(180deg,rgba(139,132,255,0.42)_0%,rgba(255,122,198,0.28)_100%)] text-white"
+                    : "border-white/[0.12] bg-white/[0.05] text-white/65"
+                }`}
+              >
+                {cat}
+              </button>
+            );
+          })}
+        </div>
+      )}
       {skillsView === "prompts" ? (
         filteredPicks.length === 0 ? (
           <p className="mt-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-10 text-center text-sm text-white/50">
@@ -3175,17 +3580,69 @@ export function HomePage({
             </div>
           </>
         )
-      ) : filteredSkillTemplates.length === 0 ? (
+      ) : skillsView === "skills" ? (
+        filteredSkillTemplates.length === 0 ? (
+          <p className="mt-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-10 text-center text-sm text-white/50">
+            没有匹配「{query}」的技能模板，换个关键词或分类试试。
+          </p>
+        ) : (
+          <>
+            <p className="mt-3 text-[11px] text-white/35">
+              共 {filteredSkillTemplates.length} 个技能模板 · {skillCategory}
+            </p>
+            <div className="mt-1 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
+              {filteredSkillTemplates.map((item) => renderSkillCard(item))}
+            </div>
+          </>
+        )
+      ) : filteredLibrary.length === 0 ? (
         <p className="mt-4 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-10 text-center text-sm text-white/50">
-          没有匹配「{query}」的技能模板，换个关键词或分类试试。
+          没有匹配「{query}」的技能，换个关键词或分类试试。
         </p>
       ) : (
         <>
-          <p className="mt-3 text-[11px] text-white/35">
-            共 {filteredSkillTemplates.length} 个技能模板 · {skillCategory}
-          </p>
-          <div className="mt-1 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
-            {filteredSkillTemplates.map((item) => renderSkillCard(item))}
+          <div className="mt-3 flex items-center gap-2">
+            <p className="glass inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium text-[#C9C5FF]">
+              共 {filteredLibrary.length} 个技能 · {libraryCategory}
+            </p>
+            <span className="text-[10px] text-white/35">点开按需拉取 SKILL.md · 可一键套用到画布</span>
+          </div>
+          <div className="mt-2 flex flex-col gap-1.5">
+            {filteredLibrary.map((item) => (
+              <button
+                key={item.dir}
+                type="button"
+                aria-label={`查看技能：${item.name}`}
+                onClick={() => void openLibrarySkill(item)}
+                className="shuting-skill-card"
+              >
+                <span className="shuting-skill-badge" aria-hidden="true">
+                  {item.category.includes("Muse") || item.category.includes("视频")
+                    ? "🎬"
+                    : item.category.includes("Loomi")
+                      ? "🎨"
+                      : item.dir.includes("dance")
+                        ? "💃"
+                        : item.dir.includes("lapian")
+                          ? "🎞️"
+                          : "🧩"}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-[13px] font-bold text-white">{item.name}</span>
+                    <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-white/65">
+                      {item.category}
+                    </span>
+                  </span>
+                  <span className="mt-0.5 line-clamp-2 block text-[10.5px] leading-snug text-white/55">
+                    {item.desc || item.dir}
+                  </span>
+                  <span className="mt-0.5 block text-[9.5px] text-white/35">
+                    {item.dir} · {item.sub_skills} 个子技能
+                  </span>
+                </span>
+              </button>
+            ))}
           </div>
         </>
       )}
@@ -3208,7 +3665,6 @@ export function HomePage({
     return (
     <>
       <section className="mt-5 flex items-center gap-3.5" aria-label="应用信息">
-        <BrandMark size={54} className="shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
         <div className="min-w-0 flex-1">
           <h2 className="text-[20px] font-bold tracking-tight text-white">设置</h2>
         </div>
@@ -3408,10 +3864,10 @@ export function HomePage({
               <BrandMark size={32} className="shrink-0" />
               <div className="min-w-0">
                 <p className="whitespace-nowrap text-[15px] font-bold leading-tight tracking-tight text-white">
-                  Muse无限画布
+                  淑婷画布
                 </p>
                 <p className="text-[10px] leading-tight text-white/35 max-sm:hidden">
-                  {dataSourceLabel} · v{versionName}
+                  Muse无限画布 · {dataSourceLabel} · v{versionName}
                 </p>
               </div>
             </div>
@@ -3422,20 +3878,20 @@ export function HomePage({
                 type="button"
                 aria-label="已连接 Muse.ai，查看账号"
                 onClick={() => switchTab("me")}
-                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
+                className="glass flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold text-emerald-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
-                <span className="whitespace-nowrap">已连接 Muse.ai</span>
+                <span className="whitespace-nowrap">已连接</span>
               </button>
             ) : muse.loggedIn ? (
               <button
                 type="button"
                 aria-label="Muse.ai 直连模式已就绪，查看账号"
                 onClick={() => switchTab("me")}
-                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-emerald-200 transition active:scale-[0.97]"
+                className="glass flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold text-emerald-200 transition active:scale-[0.97]"
               >
                 <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]" />
-                <span className="whitespace-nowrap">Muse 直连</span>
+                <span className="whitespace-nowrap">直连</span>
               </button>
             ) : (
               <button
@@ -3443,17 +3899,17 @@ export function HomePage({
                 aria-label="登录 Muse.ai"
                 disabled={museBusy}
                 onClick={startMuseLogin}
-                className="glass flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white transition active:scale-[0.97] disabled:opacity-60"
+                className="glass flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold text-white transition active:scale-[0.97] disabled:opacity-60"
               >
-                <MuseCloudIcon size={14} />
-                {museBusy ? "打开中…" : "登录 Muse.ai"}
+                <MuseCloudIcon size={13} />
+                {museBusy ? "打开中…" : "登录"}
               </button>
             )}
 
             <GlassMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <GlassMenuTrigger
                 aria-label="更多设置：后端、API Key、三端下载、检查更新"
-                className="glass grid h-11 w-11 shrink-0 place-items-center rounded-full text-white transition active:scale-[0.97]"
+                className="glass grid h-9 w-9 shrink-0 place-items-center rounded-full text-white transition active:scale-[0.97]"
               >
                 <IconMore size={18} />
               </GlassMenuTrigger>
@@ -3674,6 +4130,126 @@ export function HomePage({
           <KeepAliveDetails state={keepAliveState} compact />
         </SettingsModal>
       )}
+
+      {/* v0.14.3: 131 技能库详情面板（按需拉取真实 SKILL.md，离线也能看简介） */}
+      {librarySkill && (
+        <div
+          className="lg-modal-scrim fixed inset-0 z-[85] flex items-center justify-center p-4"
+          role="presentation"
+          data-library-skill-modal={librarySkill.dir}
+          onClick={() => setLibrarySkill(null)}
+        >
+          <div
+            className="lg-modal-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`技能详情：${librarySkill.name}`}
+            data-liquid-glass="modal"
+            style={{ width: "min(440px, 100%)", maxHeight: "86dvh" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="lg-modal-head">
+              <div className="min-w-0 flex-1">
+                <h2 className="lg-modal-title truncate">{librarySkill.name}</h2>
+                <p className="mt-0.5 text-[10.5px] text-white/50">
+                  {librarySkill.category} · {librarySkill.dir}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="关闭技能详情"
+                className="lg-modal-close"
+                onClick={() => setLibrarySkill(null)}
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+            <div className="lg-modal-body space-y-2.5">
+              <p className="rounded-[14px] bg-white/[0.06] px-3 py-2 text-[11.5px] leading-relaxed text-white/75">
+                {librarySkill.desc || "（暂无简介）"}
+              </p>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-[#8B84FF]/20 px-2.5 py-1 text-[10.5px] font-semibold text-[#C9C5FF]">
+                  {libraryMdState === "loading"
+                    ? "正在拉取 SKILL.md…"
+                    : libraryMdState === "ready"
+                      ? "SKILL.md 已加载（已缓存）"
+                      : libraryMdState === "error"
+                        ? "SKILL.md 未加载"
+                        : "等待加载"}
+                </span>
+                <button
+                  type="button"
+                  aria-label="重新拉取 SKILL.md"
+                  onClick={() => void openLibrarySkill(librarySkill)}
+                  className="min-h-8 rounded-full border border-white/15 bg-white/[0.06] px-2.5 text-[10.5px] text-white/75"
+                >
+                  重试
+                </button>
+              </div>
+              {libraryMdState === "error" && (
+                <p role="alert" className="rounded-[12px] bg-amber-400/15 px-3 py-1.5 text-[10.5px] leading-relaxed text-amber-100">
+                  {libraryMdError}
+                </p>
+              )}
+              {libraryMdState === "ready" && (
+                <pre className="shuting-skill-md max-h-[38dvh] overflow-y-auto rounded-[14px] bg-black/30 p-3">
+                  {libraryMd}
+                </pre>
+              )}
+              {libraryMdState === "loading" && (
+                <div className="flex items-center justify-center gap-2 rounded-[14px] bg-black/25 py-8 text-[11.5px] text-white/55">
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-[#8B84FF]" />
+                  正在从 GitHub 拉取真实 SKILL.md…
+                </div>
+              )}
+              {libraryMdState === "error" && libraryMdError.startsWith("套用") && (
+                <p role="alert" className="text-[11px] text-rose-200">{libraryMdError}</p>
+              )}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="复制技能全文"
+                  disabled={!libraryMd}
+                  onClick={() => {
+                    void (async () => {
+                      try {
+                        await navigator.clipboard.writeText(libraryMd || librarySkill.desc);
+                        setCopiedLibrary(true);
+                        window.setTimeout(() => setCopiedLibrary(false), 1500);
+                      } catch {
+                        /* clipboard unavailable */
+                      }
+                    })();
+                  }}
+                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3 text-[11.5px] font-semibold text-white/80"
+                >
+                  {copiedLibrary ? <IconCheck size={13} /> : <IconDownload size={13} />}
+                  {copiedLibrary ? "已复制" : "复制全文"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="一键套用到画布"
+                  disabled={skillApplyBusy}
+                  onClick={() => void applyLibrarySkill()}
+                  className="home-hero-cta flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[12.5px] font-bold transition disabled:opacity-50"
+                >
+                  <IconSparkles size={14} />
+                  {skillApplyBusy ? "正在建画布…" : "一键套用到画布"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* v0.14.3: 首页「视频复刻」弹窗（自动搭到新画布） */}
+      <VideoReplicaModal
+        open={replicaOpen}
+        onClose={() => setReplicaOpen(false)}
+        context="home"
+        onBuild={buildReplicaFromHome}
+      />
 
       {/* v0.9.6: account-pool notice banner (quota auto-switch etc.) */}
       {poolNotice && (
@@ -4282,7 +4858,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.2</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.3</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

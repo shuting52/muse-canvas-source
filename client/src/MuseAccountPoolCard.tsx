@@ -18,7 +18,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import museLogo from "./assets/muse-logo.png";
 import {
+  accountDisplayLabel,
   addPoolAccountFromPaste,
+  clearAllAccounts,
+  isGenericAccountLabel,
   disableAccount,
   enableAccount,
   ensureAccountPoolMigrated,
@@ -34,6 +37,8 @@ import {
   setAutoSwitchOnQuota,
   subscribeAccountPool,
   subscribePoolNotice,
+  subscribeReloginMismatch,
+  type ReloginMismatchInfo,
   switchActiveAccount,
   type MuseAccountPool,
   type MusePoolAccount,
@@ -115,18 +120,22 @@ function needsRelogin(acc: MusePoolAccount): boolean {
   );
 }
 
-/** Real identifier if Muse returned one; otherwise the friendly pool label. */
+/** v0.14.3: primary title is ALWAYS the real login email (never 账号 1/2/3). */
 function primaryName(acc: MusePoolAccount): string {
-  return (acc.displayName || acc.email || acc.label || "").trim() || "账号";
+  return accountDisplayLabel(acc);
 }
 
 function secondaryIdentity(acc: MusePoolAccount): string {
   const parts: string[] = [];
-  const email = (acc.email || acc.profile?.email || "").trim();
-  if (email && email !== primaryName(acc)) parts.push(email);
+  const primary = primaryName(acc);
+  const name = (acc.displayName || acc.profile?.name || "").trim();
+  if (name && name !== primary && !primary.includes(name)) parts.push(name);
   const uname = (acc.profile?.username || "").trim();
-  if (uname && uname !== primaryName(acc) && !parts.includes(uname)) parts.push(uname);
-  if (acc.label && acc.label !== primaryName(acc) && !parts.includes(acc.label)) parts.push(acc.label);
+  if (uname && uname !== primary && !parts.includes(uname)) parts.push(uname);
+  const label = (acc.label || "").trim();
+  if (label && !isGenericAccountLabel(label) && label !== primary && !primary.includes(label) && !parts.includes(label)) {
+    parts.push(label);
+  }
   return parts.join(" · ");
 }
 
@@ -241,6 +250,9 @@ export function MuseAccountPoolCard({
   const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [detailOpenIds, setDetailOpenIds] = useState<Set<string>>(() => new Set());
+  // v0.14.3: 一键清空全部账号（需二次确认） + 重登邮箱不一致提示。
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [reloginMismatch, setReloginMismatch] = useState<ReloginMismatchInfo | null>(null);
 
   // v0.13.6: mirror pool notices (e.g. 「额度已恢复，已自动唤醒」) into the card.
   useEffect(() => {
@@ -250,6 +262,8 @@ export function MuseAccountPoolCard({
       setMessageTone(/暂未读取到|失败|无法|错误/.test(msg) ? "err" : "ok");
     });
   }, []);
+
+  useEffect(() => subscribeReloginMismatch((info) => setReloginMismatch(info)), []);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -324,11 +338,11 @@ export function MuseAccountPoolCard({
   const doRefresh = async (acc: MusePoolAccount) => {
     if (refreshingIds.has(acc.id)) return;
     markRefreshing(acc.id, true);
-    show(`正在刷新「${acc.label}」额度…`, "info");
+    show(`正在刷新「${primaryName(acc)}」额度…`, "info");
     try {
       const res = await refreshAccountQuota(acc.id, { allowBrowserFetch: true, manual: true });
-      if (res.ok) show(`已刷新「${acc.label}」额度`, "ok");
-      else show(`「${acc.label}」暂未读取到额度：${res.error ?? "未知原因"}`, "err");
+      if (res.ok) show(`已刷新「${primaryName(acc)}」额度`, "ok");
+      else show(`「${primaryName(acc)}」暂未读取到额度：${res.error ?? "未知原因"}`, "err");
     } finally {
       markRefreshing(acc.id, false);
     }
@@ -379,19 +393,19 @@ export function MuseAccountPoolCard({
     if (exhausted) {
       show(
         res.switchedTo
-          ? `「${acc.label}」额度已满，已禁用并切换到下一个可用账号`
-          : `「${acc.label}」额度已满，已禁用 · 额度恢复后自动唤醒`,
+          ? `「${primaryName(acc)}」额度已满，已禁用并切换到下一个可用账号`
+          : `「${primaryName(acc)}」额度已满，已禁用 · 额度恢复后自动唤醒`,
         "ok",
       );
     } else {
-      show(`已禁用「${acc.label}」`, "ok");
+      show(`已禁用「${primaryName(acc)}」`, "ok");
     }
     if (res.switchedTo) void refreshMuseAuth().catch(() => undefined);
   };
 
   const doEnable = (acc: MusePoolAccount) => {
     if (enableAccount(acc.id)) {
-      show(`已启用「${acc.label}」`, "ok");
+      show(`已启用「${primaryName(acc)}」`, "ok");
       void refreshMuseAuth().catch(() => undefined);
       void doRefresh(acc);
     } else {
@@ -435,7 +449,7 @@ export function MuseAccountPoolCard({
     const res = openReloginForPool(acc.id);
     if (res.ok) {
       show(
-        `正在打开登录页…请登录「${acc.label}」的 Muse.ai 账号（成功后原位更新，不新增账号）`,
+        `正在打开登录页…请登录「${accountDisplayLabel(acc)}」的 Muse.ai 账号（成功后原位更新，不新增账号）`,
         "info",
       );
     } else {
@@ -540,7 +554,82 @@ export function MuseAccountPoolCard({
             >
               {refreshingAll ? "刷新中…" : "全部刷新"}
             </button>
+            <button
+              type="button"
+              aria-label="清空全部账号"
+              disabled={pool.accounts.length === 0}
+              onClick={() => setConfirmClearAll(true)}
+              className="min-h-[36px] shrink-0 rounded-full border border-rose-300/35 bg-rose-400/15 px-3 text-[11px] font-semibold text-[#FF92B0] transition active:scale-95 disabled:opacity-40"
+            >
+              清空全部
+            </button>
           </div>
+
+          {confirmClearAll && pool.accounts.length > 0 && (
+            <div
+              role="alertdialog"
+              aria-label="确认清空全部账号"
+              className="mt-2 rounded-[16px] border border-rose-300/30 bg-rose-500/15 px-3 py-2.5"
+            >
+              <p className="text-[11.5px] font-semibold leading-snug text-[#FFE3E8]">
+                确定清空全部 {pool.accounts.length} 个账号？清空后需要重新登录
+              </p>
+              <div className="mt-2 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-label="取消清空全部账号"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="min-h-8 flex-1 rounded-full border border-white/15 bg-white/[0.06] text-[11px] text-white/75"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  aria-label="确认清空全部账号"
+                  onClick={() => {
+                    const res = clearAllAccounts();
+                    setConfirmClearAll(false);
+                    setExpandedIds([]);
+                    show(`已清空全部 ${res.removed} 个账号，需要重新登录`, "ok");
+                  }}
+                  className="min-h-8 flex-1 rounded-full bg-rose-400/80 text-[11px] font-bold text-[#2A0A12]"
+                >
+                  确认清空
+                </button>
+              </div>
+            </div>
+          )}
+
+          {reloginMismatch && (
+            <div
+              role="alert"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-[16px] border border-rose-300/30 bg-rose-500/15 px-3 py-2 text-[11px] leading-snug text-[#FFE3E8]"
+            >
+              <span className="min-w-0 flex-1">
+                {reloginMismatch.notice}
+              </span>
+              <button
+                type="button"
+                aria-label={`重试重登 ${reloginMismatch.expectedEmail}`}
+                onClick={() => {
+                  const res = openReloginForPool(reloginMismatch.accountId);
+                  if (res.ok) setReloginMismatch(null);
+                  else show(res.error ?? "无法打开登录页", "err");
+                }}
+                className="min-h-8 shrink-0 rounded-full bg-rose-400/85 px-2.5 text-[10.5px] font-bold text-[#2A0A12]"
+              >
+                重试重登 {reloginMismatch.expectedEmail}
+              </button>
+              <button
+                type="button"
+                aria-label="关闭重登不一致提示"
+                onClick={() => setReloginMismatch(null)}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/10 text-white/70"
+              >
+                ×
+              </button>
+            </div>
+          )}
 
           {/* Auto-switch toggle */}
           <div className="muse-acc-toggle mt-2.5 flex items-center justify-between gap-3 rounded-[16px] px-3 py-2">
@@ -578,7 +667,6 @@ export function MuseAccountPoolCard({
                 const authExpired = needsRelogin(acc);
                 const resetText = resetShortLabel(q?.resetsAt ?? null);
                 const summaryLine = quotaSummaryText(acc, refreshing);
-                const email = (acc.email || acc.profile?.email || "").trim();
                 const avatarUrl = acc.profile?.avatarUrl;
                 const initialChar = (primaryName(acc).match(/[A-Za-z0-9\u4e00-\u9fff]/)?.[0] ?? "M").toUpperCase();
                 const detail = q?.errorDetail || q?.error || "";
@@ -590,6 +678,7 @@ export function MuseAccountPoolCard({
                       displayStatus === "active" ? "is-active" : ""
                     }`}
                     aria-label={`账号 ${primaryName(acc)}`}
+                    data-account-email={acc.email || acc.profile?.email || ""}
                   >
                     {/* Row header: tap to expand/collapse the action tray */}
                     <button
@@ -679,9 +768,9 @@ export function MuseAccountPoolCard({
 
                     {expanded && (
                       <div className="muse-acc-tray">
-                        {(secondaryIdentity(acc) || email) && !editing && (
-                          <p className="truncate text-[11px] text-white/45" title={secondaryIdentity(acc) || email}>
-                            {secondaryIdentity(acc) || email}
+                        {secondaryIdentity(acc) && !editing && (
+                          <p className="truncate text-[11px] text-white/45" title={secondaryIdentity(acc)}>
+                            {secondaryIdentity(acc)}
                           </p>
                         )}
 
@@ -725,7 +814,7 @@ export function MuseAccountPoolCard({
                             <div className="mt-1">
                               <button
                                 type="button"
-                                aria-label={`查看账号 ${acc.label} 额度读取详情`}
+                                aria-label={`查看账号 ${primaryName(acc)} 额度读取详情`}
                                 aria-expanded={detailShown}
                                 onClick={() => toggleDetail(acc.id)}
                                 className="muse-detail-toggle text-[10px] text-white/40"
@@ -751,7 +840,7 @@ export function MuseAccountPoolCard({
                           {authExpired && (
                             <button
                               type="button"
-                              aria-label={`重新登录账号 ${acc.label}`}
+                              aria-label={`重新登录账号 ${primaryName(acc)}`}
                               onClick={() => doRelogin(acc)}
                               className="muse-relogin-sticker min-h-[44px] shrink-0 whitespace-nowrap px-3 text-[12px]"
                             >
@@ -761,7 +850,7 @@ export function MuseAccountPoolCard({
                           {!acc.disabled && acc.status === "standby" && (
                             <button
                               type="button"
-                              aria-label={`切换到账号 ${acc.label}`}
+                              aria-label={`切换到账号 ${primaryName(acc)}`}
                               onClick={() => doSwitch(acc.id)}
                               className="muse-primary-btn min-h-[44px] shrink-0 whitespace-nowrap px-3.5 text-[12px]"
                             >
@@ -771,7 +860,7 @@ export function MuseAccountPoolCard({
                           {(acc.status === "exhausted" || acc.status === "invalid") && acc.disabled !== true && (
                             <button
                               type="button"
-                              aria-label={`恢复账号 ${acc.label} 可用`}
+                              aria-label={`恢复账号 ${primaryName(acc)} 可用`}
                               onClick={() => doReset(acc.id)}
                               className="muse-soft-btn min-h-[44px] shrink-0 whitespace-nowrap px-3 text-[12px]"
                             >
@@ -780,7 +869,7 @@ export function MuseAccountPoolCard({
                           )}
                           <button
                             type="button"
-                            aria-label={`刷新账号 ${acc.label} 额度`}
+                            aria-label={`刷新账号 ${primaryName(acc)} 额度`}
                             disabled={refreshing}
                             onClick={() => void doRefresh(acc)}
                             className="muse-soft-btn min-h-[44px] shrink-0 whitespace-nowrap px-3 text-[12px] disabled:opacity-50"
@@ -790,7 +879,7 @@ export function MuseAccountPoolCard({
                           {acc.disabled === true ? (
                             <button
                               type="button"
-                              aria-label={`启用账号 ${acc.label}`}
+                              aria-label={`启用账号 ${primaryName(acc)}`}
                               onClick={() => doEnable(acc)}
                               className="muse-enable-sticker min-h-[44px] shrink-0 whitespace-nowrap px-3 text-[12px]"
                             >
@@ -799,7 +888,7 @@ export function MuseAccountPoolCard({
                           ) : (
                             <button
                               type="button"
-                              aria-label={`禁用账号 ${acc.label}`}
+                              aria-label={`禁用账号 ${primaryName(acc)}`}
                               onClick={() => doDisable(acc)}
                               className={`${
                                 exhausted ? "muse-disable-sticker" : "muse-soft-btn"
@@ -811,7 +900,7 @@ export function MuseAccountPoolCard({
                           {!editing && (
                             <button
                               type="button"
-                              aria-label={`重命名账号 ${acc.label}`}
+                              aria-label={`重命名账号 ${primaryName(acc)}`}
                               onClick={() => {
                                 setEditingId(acc.id);
                                 setEditingLabel(acc.label);
@@ -823,7 +912,7 @@ export function MuseAccountPoolCard({
                           )}
                           <button
                             type="button"
-                            aria-label={`删除账号 ${acc.label}`}
+                            aria-label={`删除账号 ${primaryName(acc)}`}
                             onClick={() => doDelete(acc.id)}
                             className={`${
                               confirmDeleteId === acc.id ? "muse-danger-btn" : "muse-soft-btn"

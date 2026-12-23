@@ -131,7 +131,7 @@ function GlassWallpaper() {
 
 type Screen =
   | { kind: "home" }
-  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean; agentSessionId?: string };
+  | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean; agentSessionId?: string; openStudio?: boolean };
 
 type HistoryState = { museCanvasScreen?: Screen } | null;
 
@@ -169,7 +169,7 @@ export function App() {
   const openCanvas = useCallback(
     (
       canvas: CanvasSummary,
-      opts?: { openPublish?: boolean; agentSessionId?: string },
+      opts?: { openPublish?: boolean; agentSessionId?: string; openStudio?: boolean },
     ) => {
       const next: Screen = {
         kind: "canvas",
@@ -177,6 +177,7 @@ export function App() {
         title: canvas.title,
         openPublish: opts?.openPublish,
         agentSessionId: opts?.agentSessionId,
+        openStudio: opts?.openStudio,
       };
       pushHistory(next);
       rememberCurrentCanvas({ canvasId: canvas.id, title: canvas.title });
@@ -295,6 +296,7 @@ export function App() {
           canvasId={screen.canvasId}
           initialPublishOpen={screen.openPublish}
           initialAgentSessionId={screen.agentSessionId}
+          initialStudioOpen={screen.openStudio}
           onBackHome={backHome}
           onRegisterFlush={registerFlush}
         />

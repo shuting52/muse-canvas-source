@@ -458,18 +458,59 @@ class MainActivity : Activity() {
              * are never touched here — only the login WebView's CookieManager jar is
              * cleared (and restored from the backup if the user closes the sheet).
              */
+            /**
+             * v0.14.3: strict email-locked relogin hint — the account email we
+             * expect this login to be. Passed to MuseAuthActivity so it can
+             * gently prefill the email field (never passwords/OTPs) and capture
+             * the typed email as a hint.
+             */
+            @android.webkit.JavascriptInterface
+            fun setMuseReloginHint(accountId: String, expectedEmail: String) {
+                runOnUiThread {
+                    reloginExpectedEmail = expectedEmail.trim()
+                    reloginHintAccountId = accountId
+                }
+            }
+
+            /** v0.14.3: restore the pre-relogin native session backup (email mismatch). */
+            @android.webkit.JavascriptInterface
+            fun restoreMusePoolBackup(): String {
+                val ok = MuseAccountPool.restoreBackup(this@MainActivity)
+                return JSONObject().put("ok", ok).toString()
+            }
+
+            /** v0.14.3: drop the relogin backup after a verified matching login. */
+            @android.webkit.JavascriptInterface
+            fun consumeMusePoolBackup(): String {
+                MuseAccountPool.consumeBackup(this@MainActivity)
+                return JSONObject().put("ok", true).toString()
+            }
+
+            /** v0.14.3: 清空全部账号 — clear every muse.ai cookie / token / profile. */
+            @android.webkit.JavascriptInterface
+            fun clearAllMuseAccounts(): String {
+                MuseAccountPool.consumeBackup(this@MainActivity)
+                return MuseAccountPool.clearSession(this@MainActivity).toString()
+            }
+
             @android.webkit.JavascriptInterface
             fun openMuseReloginForPool(accountId: String) {
                 runOnUiThread {
                     try {
+                        // v0.14.3: always start from a clean session so the
+                        // login sheet can never silently resume Account B.
                         MuseAccountPool.backupAndClearForFreshLogin(this@MainActivity)
                         val intent = Intent(this@MainActivity, MuseAuthActivity::class.java)
                         intent.putExtra("addAccount", true)
                         intent.putExtra("reloginAccountId", accountId)
+                        val expected = if (reloginHintAccountId == accountId) reloginExpectedEmail else ""
+                        if (expected.isNotBlank()) intent.putExtra("expectedEmail", expected)
                         pendingReloginAccountId = accountId
+                        pendingReloginExpectedEmail = expected
                         startActivityForResult(intent, REQ_MUSE_POOL_LOGIN)
                     } catch (e: Exception) {
                         pendingReloginAccountId = ""
+                        pendingReloginExpectedEmail = ""
                         toast("打不开 Muse.ai 登录：${e.message}")
                     }
                 }
@@ -932,9 +973,13 @@ class MainActivity : Activity() {
             // returned intent or in the pending field set when the sheet opened.
             val reloginId = (data?.getStringExtra("reloginAccountId") ?: pendingReloginAccountId).orEmpty()
             pendingReloginAccountId = ""
+            pendingReloginExpectedEmail = ""
             val isRelogin = reloginId.isNotBlank()
             if (resultCode == RESULT_OK) {
-                MuseAccountPool.consumeBackup(this)
+                // v0.14.3: for relogin keep the native backup until the page
+                // verifies the returned email matches the target account
+                // (consumeMusePoolBackup / restoreMusePoolBackup).
+                if (!isRelogin) MuseAccountPool.consumeBackup(this)
                 data?.getStringExtra("spaceSlug")?.let { slug ->
                     if (MuseSpace.normalize(slug).isNotEmpty()) MuseSpace.setSlug(this, slug)
                 }
@@ -1058,6 +1103,9 @@ class MainActivity : Activity() {
     private var pendingInstall: File? = null
     // v0.13.6: pool account id waiting for the 「重新登录」 login-sheet result.
     private var pendingReloginAccountId: String = ""
+    private var pendingReloginExpectedEmail: String = ""
+    private var reloginExpectedEmail: String = ""
+    private var reloginHintAccountId: String = ""
 
     private fun currentVersionCode(): Long = BuildConfig.VERSION_CODE.toLong()
 
