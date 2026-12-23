@@ -2697,6 +2697,15 @@ button {
 .lg-app .home-hero-compact {
   border-radius: 28px;
   padding: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  overflow: hidden;
+}
+.lg-app .home-hero-actions {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
 }
 .lg-app .home-hero-input {
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.30) 100%);
@@ -2832,7 +2841,15 @@ details summary::-webkit-details-marker {
   image-rendering: auto;
 }
 .lg-app .replica-face-row {
-  min-height: 52px;
+  min-height: 0;
+}
+.lg-app .replica-face-upload {
+  border-color: rgba(10, 132, 255, 0.36);
+  background: rgba(255, 255, 255, 0.38);
+  color: #1f3b5c;
+}
+.lg-app .replica-face-upload:hover {
+  background: rgba(226, 241, 255, 0.82);
 }
 /* Primary action pill (upload icon / 自动搭到画布 / 生成补丁) — Apple blue glass */
 .lg-app .replica-cta,

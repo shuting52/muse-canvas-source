@@ -1,3 +1,12 @@
+v0.14.5：🐛 修首页按钮溢出 + 视频复刻换脸参考图上传改两行（不再是怪椭圆）
+
+- 🏠 首页输入卡按钮溢出修复：「↑ 发送生成」不再冲出玻璃卡片右边缘。操作行改为 `home-hero-actions`（`flex w-full min-w-0 items-center gap-1.5`）；上传 / 更多 两个图标按钮收紧为 `h-8 w-8 shrink-0`；次级按钮保留「空白画布」文案、去掉多余「+」，`h-9 px-2.5 text-[12px] whitespace-nowrap shrink-0`；主按钮「↑ 发送生成」`h-9 px-3 text-[12.5px] whitespace-nowrap shrink-0 ml-auto` 靠右单行；Hero 卡加 `box-border w-full overflow-hidden`，输入内壳 `box-border w-full p-[8px]`。360px 宽 + 系统放大字体（`html{font-size:18px}`）实测：按钮右边缘在卡片内 ≥ 8px，文字不换行不截断（390×844 同样通过）。
+- 🎭 「视频复刻」弹窗换脸参考图上传区改为干净的两行堆叠：第一行全宽「换脸锁脸 · 方案 B」开关（左侧 20px 圆形图标 + 文案 + 右侧「已开启 / 未开启」状态胶囊）；第二行全宽 `rounded-2xl` 虚线上传条「上传换脸参考图（可选）」（`min-h-[44px] px-3.5 py-2.5 flex items-center justify-center gap-2 whitespace-nowrap`，`w-4 h-4 shrink-0` 正常尺寸图标），删除「纯 ASCII 文件名」等生硬技术话术；已选图后为全宽预览条（36px 缩略图 + 截断文件名 + 「换图」按钮）。
+- 🧹 同弹窗其它按钮防挤审计（360px 宽零溢出零竖排）：`复制全部`、`自动搭到新画布`（`min-w-0 flex-1 whitespace-nowrap px-3 text-[12.5px]`）、提示词包标题行（可换行 + 图标/「点开复制」不缩）、返工问题胶囊横向滚动、`生成补丁` 与返工复制按钮全部 `shrink-0 whitespace-nowrap`。
+- 🏜️ 完整保留 v0.14.4：glassapp.dev「沙漠沙丘 + 深色山脊」壁纸 + 清透亮色纯 CSS 液态玻璃（`html.lg-fallback`，零 WebGL2，canvases=0）、官网级底栏悬浮胶囊与水晶滑动药丸（无放大镜）、首页 2×2 快捷创作瓦片、视频复刻 3-in-1 工作流、131 技能库、账号池真实邮箱 / 清空全部 / 严格邮箱锁重登、短剧工作室全自动。
+- 📸 发布前真实浏览器审核（Playwright）：audit-v0145-home-360（360×800 + `html{font-size:18px}` 放大字体，↑ 发送生成 稳居卡片内）、audit-v0145-replica-empty（未上传换脸图时显示「上传换脸参考图（可选）」全宽条，不再是怪椭圆）、audit-v0145-home（390×844 @ DPR 2）。
+- 版本号 0.14.5（versionCode 64）；Windows 安装包同步升级到 v0.14.5。
+
 v0.14.4：🏜️ 切回 glassapp.dev 沙丘壁纸 + 清透 CSS 液态玻璃 + 官网级底栏胶囊 + 首页按钮单行修复
 
 - 🏜️ 全站背景改回正版玻璃官网（glassapp.dev/liquid-glass）的「沙漠沙丘 + 深色山脊」实景壁纸（client/public/liquid-glass-wallpaper.jpg），深紫「暗夜极光」光斑背景退场；全部卡片 / 弹窗 / 面板 / 菜单 / 底栏 / 短剧工作室 / Agent / 卡密门禁回到 v0.14.1 清透亮色 CSS 液态玻璃：半透明白 0.34–0.52 玻璃面 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边（上/左 0.78 → 右下 0.38）+ 柔和投影；正文 #111827、次要 #3F4756 / #4B5563、主色 iOS 蓝 #007AFF。

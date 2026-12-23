@@ -90,7 +90,7 @@ function promptBlock(
             e.stopPropagation();
             onCopy(key, text);
           }}
-          className="flex min-h-7 shrink-0 items-center gap-1 rounded-full bg-white/10 px-2 text-[11px] text-white/80 transition active:scale-95"
+          className="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/10 px-2 text-[11px] text-white/80 transition active:scale-95"
         >
           {copied === key ? <IconCheck size={12} /> : <IconCopy size={12} />}
           {copied === key ? "已复制" : "复制"}
@@ -461,8 +461,9 @@ export function VideoReplicaModal({
             </p>
           </section>
 
-          {/* 3) Face swap slot */}
-          <section aria-label="换脸锁脸" className="replica-face-row flex items-center gap-2 rounded-[18px] border border-white/[0.10] bg-white/[0.045] p-2">
+          {/* 3) Face swap slot — 2-row stack (full-width toggle + full-width upload bar)
+              so nothing can be squished into an oval at 360px / enlarged font. */}
+          <section aria-label="换脸锁脸" className="replica-face-row flex flex-col gap-2 rounded-[18px] border border-white/[0.10] bg-white/[0.045] p-2">
             <input
               ref={faceInputRef}
               type="file"
@@ -481,51 +482,55 @@ export function VideoReplicaModal({
               aria-checked={faceSwap}
               aria-label="换脸锁脸 方案B"
               onClick={() => setFaceSwap((v) => !v)}
-              className={`replica-face-toggle flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold transition ${
+              className={`replica-face-toggle flex min-h-9 w-full items-center gap-2 rounded-[14px] px-3 text-left text-[12px] font-semibold transition ${
                 faceSwap
                   ? "is-on text-white"
                   : "border border-white/15 bg-white/[0.06] text-white/70"
               }`}
             >
-              <span className={`grid h-4 w-4 place-items-center rounded-full ${faceSwap ? "bg-white/25" : "bg-white/10"}`}>
-                {faceSwap ? <IconCheck size={10} /> : <IconWand size={10} />}
+              <span className={`grid h-5 w-5 shrink-0 place-items-center rounded-full ${faceSwap ? "bg-white/25" : "bg-white/10"}`}>
+                {faceSwap ? <IconCheck size={11} /> : <IconWand size={11} />}
               </span>
-              换脸锁脸 · 方案 B
+              <span className="min-w-0 flex-1 truncate">换脸锁脸 · 方案 B</span>
+              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${faceSwap ? "bg-white/20 text-white" : "bg-white/10 text-white/60"}`}>
+                {faceSwap ? "已开启" : "未开启"}
+              </span>
             </button>
-            <div className="min-w-0 flex-1">
-              {facePreview ? (
-                <div className="flex items-center gap-2">
-                  <img
-                    src={facePreview}
-                    alt="换脸参考图预览"
-                    className="h-9 w-9 shrink-0 rounded-[10px] object-cover ring-1 ring-white/25"
-                  />
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-white/70">
-                    {faceFile?.name || "换脸参考图"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="更换换脸参考图"
-                    onClick={() => faceInputRef.current?.click()}
-                    className="min-h-8 shrink-0 rounded-full border border-white/15 px-2 text-[10.5px] text-white/75"
-                  >
-                    换图
-                  </button>
-                </div>
-              ) : (
+            {facePreview ? (
+              <div className="flex w-full min-w-0 items-center gap-2 rounded-2xl border border-white/20 bg-white/[0.05] px-3 py-2">
+                <img
+                  src={facePreview}
+                  alt="换脸参考图预览"
+                  className="h-9 w-9 shrink-0 rounded-[10px] object-cover ring-1 ring-white/25"
+                />
+                <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/70">
+                  {faceFile?.name || "换脸参考图"}
+                </span>
                 <button
                   type="button"
-                  aria-label="选择换脸参考图"
+                  aria-label="更换换脸参考图"
                   onClick={() => faceInputRef.current?.click()}
-                  className="flex min-h-9 w-full items-center gap-1.5 rounded-full border border-dashed border-white/20 px-2.5 text-[11px] text-white/55 transition hover:bg-white/[0.06]"
+                  className="min-h-8 shrink-0 whitespace-nowrap rounded-full border border-white/15 px-3 text-[11px] font-semibold text-white/75"
                 >
-                  <IconImage size={14} /> 换脸参考图（可选，纯 ASCII 文件名）
+                  换图
                 </button>
-              )}
-            </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label="上传换脸参考图（可选）"
+                onClick={() => faceInputRef.current?.click()}
+                className="replica-face-upload flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl border border-dashed border-white/25 bg-white/[0.05] px-3.5 py-2.5 text-[12px] font-medium text-white/65 transition hover:bg-white/[0.06] active:scale-[0.99]"
+              >
+                <span className="grid h-4 w-4 shrink-0 place-items-center">
+                  <IconImage size={16} />
+                </span>
+                <span className="truncate">上传换脸参考图（可选）</span>
+              </button>
+            )}
           </section>
           {faceError && (
-            <p role="alert" className="rounded-full bg-rose-500/15 px-3 py-1 text-[11px] text-rose-100">
+            <p role="alert" className="rounded-[14px] bg-rose-500/15 px-3 py-1.5 text-[11px] text-rose-100">
               {faceError}
             </p>
           )}
@@ -615,13 +620,13 @@ export function VideoReplicaModal({
           </section>
 
           {/* 5) Auto-wire actions */}
-          <section className="flex items-center gap-2" aria-label="生成提示词与画布">
+          <section className="flex w-full min-w-0 items-center gap-[5px]" aria-label="生成提示词与画布">
             <button
               type="button"
               aria-label="复制全部提示词"
               disabled={!pack}
               onClick={() => pack && void doCopy("all", pack.fullText)}
-              className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-40"
+              className="flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-white/10 px-[10px] text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-40"
             >
               {copied === "all" ? <IconCheck size={14} /> : <IconCopy size={14} />}
               {copied === "all" ? "已复制" : "复制全部"}
@@ -631,13 +636,13 @@ export function VideoReplicaModal({
               aria-label="自动搭到画布"
               disabled={!pack || building || faceUploading}
               onClick={() => void handleBuild()}
-              className="replica-cta flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition active:scale-[0.98] disabled:opacity-45"
+              className="replica-cta flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-[10px] text-[12px] font-bold transition active:scale-[0.98] disabled:opacity-45"
             >
               <IconSparkles size={15} />
               {building
                 ? "正在搭画布…"
                 : context === "canvas"
-                  ? "自动搭到当前画布"
+                  ? "搭到当前画布"
                   : "自动搭到新画布"}
             </button>
           </section>
@@ -661,9 +666,11 @@ export function VideoReplicaModal({
               className="replica-prompt-group rounded-[18px] border border-white/[0.10] bg-white/[0.04] px-3 py-2"
             >
               <summary className="flex min-h-8 cursor-pointer items-center gap-2 text-[12px] font-semibold text-white/85">
-                <IconWand size={13} />
-                提示词包（拆解 / 干净首帧 / 方案 A / 方案 B{pack.lapianTable ? " / 拉片表" : ""}）
-                <span className="ml-auto text-[10px] font-normal text-white/45">点开复制</span>
+                <span className="inline-flex shrink-0 items-center"><IconWand size={13} /></span>
+                <span className="min-w-0 flex-1">
+                  提示词包（拆解 / 干净首帧 / 方案 A / 方案 B{pack.lapianTable ? " / 拉片表" : ""}）
+                </span>
+                <span className="shrink-0 whitespace-nowrap text-[10px] font-normal text-white/45">点开复制</span>
               </summary>
               <div className="mt-2 space-y-1.5">
                 {promptBlock("overview", "原片拆解速览", pack.overview, copied, doCopy)}
@@ -758,7 +765,7 @@ export function VideoReplicaModal({
                     type="button"
                     aria-label="复制返工补丁"
                     onClick={() => void doCopy("rework", reworkText)}
-                    className="flex min-h-7 items-center gap-1 rounded-full bg-white/10 px-2 text-[10px] text-white/80"
+                    className="flex min-h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/10 px-2 text-[10px] text-white/80"
                   >
                     {copied === "rework" ? <IconCheck size={11} /> : <IconCopy size={11} />}
                     {copied === "rework" ? "已复制" : "复制"}

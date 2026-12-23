@@ -1087,7 +1087,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.4");
+  const [versionName, setVersionName] = useState("0.14.5");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1228,7 +1228,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.4");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.5");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2608,11 +2608,11 @@ export function HomePage({
       {/* v0.14.3 compact merged hero: one sleek input card + 空白画布 / 发送生成
           action row right inside the same glass card + quick starter chips. */}
       <section
-        className="lg-card home-hero-compact mt-3"
+        className="lg-card home-hero-compact mt-3 box-border w-full overflow-hidden"
         data-liquid-glass="hero"
         aria-label="一句话创作"
       >
-        <div className="home-hero-input rounded-[22px] p-2">
+        <div className="home-hero-input box-border w-full rounded-[22px] p-[8px]">
           <input
             ref={fileRef}
             type="file"
@@ -2667,12 +2667,12 @@ export function HomePage({
                 </ul>
               )}
               {composerErrorBlock}
-              <div className="flex items-center gap-1.5">
+              <div className="home-hero-actions flex w-full min-w-0 items-center gap-[5px]">
                 <button
                   type="button"
                   aria-label="上传参考素材（图片/视频/音频）"
                   onClick={() => fileRef.current?.click()}
-                  className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
+                  className="relative grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
                 >
                   <IconUpload size={15} />
                   {files.length > 0 && (
@@ -2689,7 +2689,7 @@ export function HomePage({
                     setMenu(null);
                     window.setTimeout(() => promptRef.current?.focus(), 80);
                   }}
-                  className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
+                  className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-white/10 bg-white/[0.06] text-white/70 transition active:scale-95"
                   title="更多：技能 / 音色 / 画幅 / 上传"
                 >
                   <IconSliders size={14} />
@@ -2699,9 +2699,8 @@ export function HomePage({
                   aria-label="空白画布"
                   disabled={creating}
                   onClick={() => void createBlank()}
-                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
+                  className="flex h-[36px] shrink-0 items-center justify-center whitespace-nowrap rounded-full border border-white/20 bg-white/[0.08] px-[8px] text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
                 >
-                  <IconPlus size={14} />
                   {creating ? "新建中…" : "空白画布"}
                 </button>
                 <button
@@ -2709,7 +2708,7 @@ export function HomePage({
                   aria-label="发送生成"
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="home-hero-cta flex min-h-10 min-w-fit flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-bold transition disabled:opacity-60"
+                  className="home-hero-cta ml-auto flex h-[36px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-[10px] text-[12.5px] font-bold transition disabled:opacity-60"
                 >
                   {sending ? (
                     <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
@@ -2949,7 +2948,7 @@ export function HomePage({
                   aria-label="空白画布"
                   disabled={creating}
                   onClick={() => void createBlank()}
-                  className="flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/20 bg-white/[0.08] px-3.5 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
+                  className="flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-white/[0.08] px-3 text-[12px] font-semibold text-white/85 transition active:scale-[0.97] disabled:opacity-55"
                 >
                   <IconPlus size={14} /> 空白画布
                 </button>
@@ -2958,7 +2957,7 @@ export function HomePage({
                   aria-label="发送生成"
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="home-hero-cta flex min-h-10 min-w-fit flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-bold transition disabled:opacity-60"
+                  className="home-hero-cta ml-auto flex min-h-9 min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-[12.5px] font-bold transition disabled:opacity-60"
                 >
                   {sending ? "正在建画布…" : "发送生成"}
                   {!sending && <IconArrowUp size={15} />}
@@ -3859,7 +3858,7 @@ export function HomePage({
         onClick={() => applyTabbarMinimized(false)}
         className="home-scroll relative h-dvh overflow-y-auto overflow-x-hidden"
       >
-        <div className="mx-auto w-full max-w-[1080px] px-4 pb-36 pt-safe-offset-4 sm:px-6">
+        <div className="mx-auto w-full max-w-[1080px] px-[14px] pb-36 pt-safe-offset-4 sm:px-6">
           {/* Top bar: brand + Muse.ai status pill + ··· menu */}
           <header className="home-header-glass flex items-center gap-2" data-liquid-glass="24">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -4860,7 +4859,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.4</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.5</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>
