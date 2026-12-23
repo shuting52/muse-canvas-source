@@ -1,9 +1,10 @@
-v0.13.0：🎨 恢复手绘卡通贴纸主题（纯 WebView）并移除「去水印」下载
+v0.13.1：🔑 全新加固版卡密服务器 + 强制 Ed25519 验签
 
-- 🎨 恢复 v0.11.6 的暖奶油手绘卡通贴纸主题首页：纯 WebView 渲染（点阵画纸 #FFFDF7、#2D2A26 炭笔描边、硬投影、粉彩贴纸胶囊、手绘可爱卡密弹窗、手绘 ErrorBoundary、原生 GlassDialogs 更新/安装弹窗），彻底移除 v0.12.0–v0.12.2 的原生 Jetpack Compose + Backdrop 2.0.1 液态玻璃首页，不再有原生层闪退风险。
-- 🧹 彻底清理原生 Compose 代码：删除 com.kyant.backdrop / com.kyant.shapes 全部源码、NativeHomeScreen / NativeHomeController / NativeHomeBridge、nativeHomeBridge.ts 与相关桥接方法；移除 Compose Gradle 插件、Compose BOM、activity-compose 与对应 ProGuard keep 规则；移除 ic_launcher_native.png；APK 不再包含 libandroidx.graphics.path.so，体积更小更干净。
-- 🧹 彻底移除「去水印 / 无水印下载」功能：删除 BuiltinMediaParser.kt、MediaGalleryBridge.kt 与 parseShareUrlAsync / saveMediaToGalleryAsync / peekClipboardUrl / hasBuiltinParser 桥接；删除 mediaDownloader.ts、WatermarkImportModal.tsx 以及首页 / 画布 / 菜单 / 工具栏里的所有去水印入口、弹窗、按钮与 CSS。
-- 🧯 保留 CrashGuard 崩溃捕手 + MuseCanvasApp + 浅色 CrashDialogTheme：任何异常都会记录脱敏报告并在下次启动弹出可复制的「复制报错」弹窗（纯 WebView 阶段归因）。
-- 📦 保留全部手绘主题与核心功能：Muse Video 2（muse-video-2.0，30s 音画同步，6 种画幅含 21:9，10 分钟超时）、NOAHVISUALSX 24 张创作精选（33 张纯视频/图片卡片）、画布「+」菜单点击修复、Ed25519 卡密验签、**** 脱敏、APK 签名固定、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆、音画同步、后台保活、直连自动搭画布 4 并发、多账号池、Muse 额度与直连 Noise XX。
+- 🔑 卡密验证切换到全新加固版服务器（license-v2），旧的未加固服务器不再连接、也不在允许名单里；只请求这一个域名，不会悄悄回退到旧服务器。
+- 🔐 更新内置 Ed25519 公钥为新公钥（MCowBQYDK2VwAyEAwR2NekkuzRHsBLqG/9VOCl+pCjaOwrcY+94MqORlclM=）。
+- 🛡️ 开启强制 Ed25519 验签（LICENSE_REQUIRE_ED25519_TOKEN = true）：每次激活 / 校验都必须带回有效签名令牌（Ed25519 签名 + 未过期 + 本机设备哈希一致），缺少令牌或被篡改一律拒绝，不再接受无签名响应。
+- 🧹 清理旧服务器地址：客户端、安卓原生桥（LicenseBridge）、Windows 端只允许新卡密服务器域名；保留 **** 脱敏、界面不显示服务器地址、AndroidKeyStore 加密存储、APK 签名固定、R8 混淆、退避冷却。
+- 📦 保留 v0.13.0 全部功能与界面：暖奶油手绘卡通贴纸主题（#FFFDF7 / #2D2A26）、Muse Video 2（muse-video-2.0，30s 音画同步）、NOAHVISUALSX 24 张创作精选、画布「+」菜单点击修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布、多账号池。
+- 🎨 美化「登录新账号」页顶栏：暖奶油手绘贴纸风（#FFFDF7 底 + #2D2A26 细分割线），标题精简为「登录新账号」+「加入账号池」小标签，右侧「× 返回」圆角胶囊；「我已登录」升级为天蓝主按钮，「粘贴凭证 / 清除缓存 / 刷新 / 浏览器打开」改为两行等宽圆角贴纸按钮，窄屏不再裁切，所有按钮功能与账号池行为保持不变。
 - 🔐 永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
-- 版本号 0.13.0（versionCode 49）；Windows 安装包同步升级到 v0.13.0。
+- 版本号 0.13.1（versionCode 50）；Windows 安装包同步升级到 v0.13.1。

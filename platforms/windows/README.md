@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.13.0（原项目独立版）
+# Muse无限画布 Windows 版 v0.13.1（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,6 +37,7 @@
 
 ## 版本记录
 
+- **v0.13.1（2026-12-23）**：同步安卓 v0.13.1：卡密验证切换到全新加固版服务器 license-v2（Windows 端允许名单只保留新域名），内置 Ed25519 公钥更新并开启强制验签（LICENSE_REQUIRE_ED25519_TOKEN = true，缺少有效签名令牌一律拒绝）；Windows UA 更新为 MuseCanvasWindows/0.13.1；保留 v0.13.0 手绘贴纸主题与全部功能。
 - **v0.13.0（2026-12-23）**：同步安卓 v0.13.0 版本号与网页端构建：恢复手绘卡通贴纸主题（纯 WebView）、彻底移除原生 Compose/Backdrop 液态玻璃层与「去水印」下载功能；网页端与 Windows 继续保持同一套手绘界面。
 - **v0.12.2（2026-12-23）**：同步安卓 v0.12.2 版本号与网页端构建（启动闪退修复仅在安卓 APK 生效；Windows/网页继续无操作保持原界面）。
 - **v0.12.1（2026-12-23）**：同步安卓 v0.12.1 版本号与网页端构建（安卓闪退修复与崩溃捕手仅在 APK 生效；Windows/网页继续无操作保持原界面）。

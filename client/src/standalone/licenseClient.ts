@@ -1,15 +1,13 @@
 // v0.11.3 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
-// v0.11.3: embeds the owner's real Ed25519 SPKI public key; any response that
-// carries a `token` field must pass strict Ed25519 signature + exp + mh checks.
-// Legacy responses WITHOUT `token` stay compatible while
-// LICENSE_REQUIRE_ED25519_TOKEN = false (flip to true after the hardened
-// Worker is live to lock out unsigned legacy responses).
+// v0.13.1: hardened license-v2 server is live — every successful answer MUST
+// carry a valid Ed25519 signed `token` (LICENSE_REQUIRE_ED25519_TOKEN = true);
+// unsigned legacy responses are rejected. The old unhardened server is no
+// longer contacted or allow-listed.
 // v0.11.1: card keys and device codes are always masked as **** in UI text.
 //
 // PROTOCOL (inspected read-only from shuting52/kami-admin-build admin.py and
 // shuting52/hunjian license_core.py + cloud_config.json — not guessed):
-//   Primary server : https://license.chengshuting.eu.cc
-//   Backup server  : https://1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com
+//   License server : https://license-v2.chengshuting.eu.cc (hardened, Ed25519 token)
 //   POST /activate  body {"key": "<卡密>", "machine": "<machine id>"}
 //   POST /check     body {"key": "<卡密>", "machine": "<machine id>"}
 //   POST /unbind    body {"key": "<卡密>", "machine": "<machine id>"}
@@ -38,14 +36,9 @@ import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 export const LICENSE_STORAGE_KEY = "muse-canvas-license-v1";
 export const LICENSE_MACHINE_STORAGE_KEY = "muse-canvas-machine-id-v1";
 export const LICENSE_COOLDOWN_STORAGE_KEY = "muse-canvas-license-cooldown-v1";
-export const LICENSE_PRIMARY_URL = "https://license.chengshuting.eu.cc";
-export const LICENSE_BACKUP_URL =
-  "https://1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com";
-export const LICENSE_SERVER_URLS = [LICENSE_PRIMARY_URL, LICENSE_BACKUP_URL];
-export const LICENSE_ALLOWED_HOSTS = [
-  "license.chengshuting.eu.cc",
-  "1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com",
-];
+export const LICENSE_PRIMARY_URL = "https://license-v2.chengshuting.eu.cc";
+export const LICENSE_SERVER_URLS = [LICENSE_PRIMARY_URL];
+export const LICENSE_ALLOWED_HOSTS = ["license-v2.chengshuting.eu.cc"];
 export const LICENSE_REVERIFY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const LICENSE_CHECK_TICK_MS = 5 * 60 * 1000;
 export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
@@ -62,27 +55,23 @@ export const LICENSE_MASK = "****";
 export const LICENSE_BACKOFF_SECONDS = [3, 10, 30, 60, 300] as const;
 
 /**
- * v0.11.3: the owner's REAL Ed25519 public key (SPKI DER, Base64) of the
- * hardened license Worker. Public key only — safe to bundle in the client.
- * Every server response that contains a `token` field is verified strictly
- * against this key (signature + exp + mh); any mismatch/tamper rejects.
+ * v0.13.1: the owner's REAL Ed25519 public key (SPKI DER, Base64) of the
+ * hardened license-v2 Worker. Public key only — safe to bundle in the client.
+ * Every server response must pass strict verification against this key
+ * (signature + exp + mh); any mismatch/tamper/missing token rejects.
  */
 export const LICENSE_ED25519_PUBLIC_KEY_B64 =
-  "MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic=";
+  "MCowBQYDK2VwAyEAwR2NekkuzRHsBLqG/9VOCl+pCjaOwrcY+94MqORlclM=";
 
 /**
- * v0.11.3: explicit rollout flag for the Ed25519 session token.
+ * v0.13.1: strict Ed25519 token enforcement (hardened license-v2 Worker live).
  *
- * - `false` (current): a successful server answer WITHOUT a `token` field is
- *   still accepted so paying users are NOT locked out while the legacy server
- *   is live and the hardened Cloudflare Worker has not been deployed yet.
- * - `true`: every successful answer MUST carry a valid signed `token`; legacy
- *   unsigned responses are rejected (use only once the new Worker is live).
- *
- * Responses that DO carry a `token` field are always strictly verified,
- * regardless of this flag.
+ * - `true` (current): every successful answer MUST carry a valid signed
+ *   `token`; unsigned legacy responses are rejected. The old unhardened
+ *   server is no longer in LICENSE_SERVER_URLS / LICENSE_ALLOWED_HOSTS.
+ * - `false`: test-only override that accepts unsigned responses (legacy tests).
  */
-export const LICENSE_REQUIRE_ED25519_TOKEN = false;
+export const LICENSE_REQUIRE_ED25519_TOKEN = true;
 
 export const LICENSE_TAMPERED_REASON = "检测到安装包被篡改，请从官方渠道重新安装";
 export const LICENSE_TOKEN_INVALID_REASON = "授权令牌校验失败，请重新验证";
@@ -1377,16 +1366,7 @@ export class LicenseManager {
       const server = this.servers[i]!;
       const res = await this.transport(server, path, payload);
       last = res;
-      if (res.networkError) continue; // try backup server
-      if (
-        res.json &&
-        res.json.ok === false &&
-        String(res.json.error ?? "") === "卡密无效" &&
-        i < this.servers.length - 1
-      ) {
-        // Dual-server transition: an old card may still live on the backup.
-        continue;
-      }
+      if (res.networkError && i < this.servers.length - 1) continue;
       return res;
     }
     return last;
