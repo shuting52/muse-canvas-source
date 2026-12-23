@@ -70,6 +70,11 @@ import {
   switchActiveAccount,
 } from "./museAccountPool";
 import { externalizeMediaUrl } from "./mediaStore";
+import {
+  STUDIO_BLUEPRINT_RULE,
+  STUDIO_FULLAUTO_MODEL_RULE,
+  STUDIO_LATEST_MODELS,
+} from "./studioAuto";
 import { isMuseQuotaExhausted } from "./museQuota";
 import {
   applyDirectCanvasOpToLocalDoc,
@@ -1506,7 +1511,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.13.7",
+          version: "0.13.8",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -3410,8 +3415,15 @@ async function directSendAgentMessage(
     args.settings && typeof args.settings === "object"
       ? (args.settings as Record<string, unknown>)
       : null;
-  const mode = typeof settings?.mode === "string" ? settings.mode : "fullauto";
   const skillName = typeof args.skillName === "string" ? args.skillName : "";
+  // v0.13.8: 短剧工作室 is always locked to 全自动 + latest Muse models.
+  const isShortDramaStudio =
+    skillName === "短剧工作室" || /^\/短剧工作室(?:\s|$)/.test(rawContent.trim());
+  const mode = isShortDramaStudio
+    ? "fullauto"
+    : typeof settings?.mode === "string"
+      ? settings.mode
+      : "fullauto";
   // Canvas skills are slash commands of the space agent; in direct mode Muse
   // only receives plain text, so strip the leading `/skill` token.
   const text = rawContent.replace(/^\/\S+\s*/, "").trim() || rawContent;
@@ -3565,6 +3577,7 @@ async function directSendAgentMessage(
         blueprint: bp,
         existingNodes,
         defaults: runDefaults,
+        forceLatestMuseModels: isShortDramaStudio,
       });
       if (!built.nodes.length) return false;
       applyDirectCanvasOpToLocalDoc(canvasId, built.op);
@@ -3640,6 +3653,7 @@ async function directSendAgentMessage(
         count: 1,
         mediaUrl: dataUrl,
         status: "done",
+        forceLatestMuseModel: isShortDramaStudio,
       };
       const node = materializeDirectNode(spec, existingNodes.length);
       if (/封面/.test(title) && (kind === "image" || kind === "video")) meta.coverDone = true;
@@ -3667,10 +3681,16 @@ async function directSendAgentMessage(
       const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
       // v0.11.6: when the panel picked Muse Video 2, tell Muse explicitly.
       const settingsModel = typeof settings?.model === "string" ? settings.model : "";
-      const museVideo2Note = normalizeMuseVideo2Model(settingsModel)
-        ? "\n【视频模型】本次视频请使用 Muse Video 2（muse-video-2.0）：时长 4–30 整秒（默认 10 秒）、画幅 9:16/16:9/3:4/4:3/1:1/21:9、720p 24fps H.264 + 原生音画同步 AAC 音轨（台词用引号标注说话人并口型逐字对齐，加入自然音效）。参考图 @Image1…@Image20 · 参考视频 @Video1…@Video5 · 参考音频 @Audio1…@Audio5；保留 @Video1 原声：Keep @Video1's original audio unchanged.；照搬 @Audio1 配乐：Copy the audio from @Audio1 as is.（不可与 previous_video 连用）。"
+      // v0.13.8: 短剧工作室 always demands Muse Video 2 for every video step.
+      const museVideo2Note =
+        normalizeMuseVideo2Model(settingsModel) || isShortDramaStudio
+          ? "\n【视频模型】本次视频请使用 Muse Video 2（muse-video-2.0）：时长 4–30 整秒（默认 10 秒）、画幅 9:16/16:9/3:4/4:3/1:1/21:9、720p 24fps H.264 + 原生音画同步 AAC 音轨（台词用引号标注说话人并口型逐字对齐，加入自然音效）。参考图 @Image1…@Image20 · 参考视频 @Video1…@Video5 · 参考音频 @Audio1…@Audio5；保留 @Video1 原声：Keep @Video1's original audio unchanged.；照搬 @Audio1 配乐：Copy the audio from @Audio1 as is.（不可与 previous_video 连用）。"
+          : "";
+      const studioNote = isShortDramaStudio
+        ? `\n【短剧工作室·全自动绑定】\n${STUDIO_BLUEPRINT_RULE}\n${STUDIO_FULLAUTO_MODEL_RULE}\n节点 model 示例：video/compose=${STUDIO_LATEST_MODELS.video}，image=${STUDIO_LATEST_MODELS.image}，audio=${STUDIO_LATEST_MODELS.audio}，script=${STUDIO_LATEST_MODELS.script}，text=${STUDIO_LATEST_MODELS.text}。`
         : "";
-      const fullPrompt = (wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt) + museVideo2Note;
+      const fullPrompt =
+        (wantsBlueprint ? `${prompt}\n${BLUEPRINT_INSTRUCTION}` : prompt) + museVideo2Note + studioNote;
       const res = await runWithAccountFailover(
         () =>
           driver.ask(fullPrompt, {
@@ -4046,7 +4066,33 @@ async function directStopAgentRun(args: Record<string, unknown>): Promise<Record
   if (activeConnection && !activeConnection.gateway.isClosed) {
     void activeConnection.gateway.chatCancel();
   }
-  return { ok: true, stopped: true, status: "cancelled", cancelledJobs: 0, cancelledQueued: 0 };
+  // v0.13.8: 「停止全自动」 must cancel the whole 短剧工作室 pipeline, not
+  // only the chat turn: cancel every queued/running direct generation job of
+  // the run's canvas (already-generated media is kept on its nodes).
+  let cancelledJobs = 0;
+  const userMsg = store.messages.find((m) => m.id === run.userMessageId);
+  const msgSettings =
+    userMsg?.settings && typeof userMsg.settings === "object"
+      ? (userMsg.settings as Record<string, unknown>)
+      : null;
+  const studioRun = Boolean(msgSettings && typeof msgSettings.studio === "object" && msgSettings.studio !== null);
+  if (run.mode === "fullauto" && studioRun) {
+    const jobs = readJobs();
+    const cancelledIds: string[] = [];
+    for (const j of jobs) {
+      if (j.canvasId !== run.canvasId) continue;
+      if (j.status !== "queued" && j.status !== "running") continue;
+      j.status = "cancelled";
+      j.error = "已停止全自动";
+      j.finishedAt = now;
+      j.updatedAt = now;
+      cancelledJobs += 1;
+      cancelledIds.push(j.id);
+    }
+    if (cancelledJobs > 0) writeJobs(jobs);
+    for (const id of cancelledIds) activeJobControllers.get(id)?.abort();
+  }
+  return { ok: true, stopped: true, status: "cancelled", cancelledJobs, cancelledQueued: 0 };
 }
 
 // ---------------------------------------------------------------------------
@@ -4380,7 +4426,8 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
       : "";
   if (nodeType === "image") {
     return (
-      `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n画面要求：${prompt}\n` +
+      `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n` +
+      `图片模型：${STUDIO_LATEST_MODELS.image}（请务必用 Muse Image 生成，不要换其他模型）。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；分辨率：${resolution}；数量：${count} 张。\n` +
       `生成好后请把图片作为图片卡片/附件直接发给我。${refNote}`
     );
@@ -4423,16 +4470,17 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   }
   if (nodeType === "audio") {
     return (
-      `请直接生成音频（配音/音乐），不要只给文字说明。\n内容要求：${prompt}\n` +
+      `请直接生成音频（配音/音乐），不要只给文字说明。\n` +
+      `音频模型：${STUDIO_LATEST_MODELS.audio}（请务必用 Muse Audio 生成，不要换其他模型）。\n内容要求：${prompt}\n` +
       `生成好后请把音频文件直接发给我。${refNote}`
     );
   }
   if (nodeType === "script") {
     return (
-      `请直接写出可用的脚本/分镜内容，不要客套，直接给结果：\n${prompt}`
+      `脚本模型：${STUDIO_LATEST_MODELS.script}。\n请直接写出可用的脚本/分镜内容，不要客套，直接给结果：\n${prompt}`
     );
   }
-  return `请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
+  return `文本模型：${STUDIO_LATEST_MODELS.text}。\n请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
 }
 
 function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): DirectMediaRef[] {  if (nodeType === "image") return media.filter((m) => m.kind === "image");

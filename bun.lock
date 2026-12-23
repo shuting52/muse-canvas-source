@@ -5,6 +5,7 @@
     "": {
       "name": "hatch-ts-space-libtvshi-wu-xian-hua-bu",
       "dependencies": {
+        "@glass-hq/liquid-glass": "0.1.2",
         "@moerat/liquid-glass": "0.1.0",
         "@noble/ciphers": "^1.2.1",
         "@noble/curves": "^1.8.1",
@@ -29,6 +30,8 @@
   },
   "packages": {
     "@babel/runtime": ["@babel/runtime@7.29.20", "", {}, "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ=="],
+
+    "@glass-hq/liquid-glass": ["@glass-hq/liquid-glass@0.1.2", "", { "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-KPUWLRsIlJGLcdtAGohxI1nESM2hZ6eRBYzyLlYmF+KKa2O5srTQVMY3a1ceHjheTjiH2U2ogYPVvWA6T6ddEQ=="],
 
     "@moerat/liquid-glass": ["@moerat/liquid-glass@0.1.0", "", { "peerDependencies": { "react": ">=19.0.0", "react-dom": ">=19.0.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-5VzV5LmA+1/Tx1IRSPkoRw7ip8nbbjn8Sg+jqm9Yxst3IATxvWj8+7ZEbUIXh/lShedn+XFl0YvF7N7h8YYFqg=="],
 

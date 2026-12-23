@@ -306,7 +306,8 @@ const TYPE_META: Record<
     defaultTitle: "视频合成",
     placeholder: "合成说明（可不写）：配音/BGM 怎么混…片段顺序、裁剪、转场在下方「选段合成」里排，保存后点「合成并导出」拼成片",
     media: true,
-    model: "Muse Video",
+    // v0.13.8: latest Muse Video 2 (muse-video-2.0) is the default video model.
+    model: "muse-video-2.0",
   },
   audio: {
     label: "音频",
@@ -357,9 +358,9 @@ const VIDEO_DURATION_MAX = 30;
 const VIDEO_DURATION_OPTIONS = [5, 10, 15, 20, 30];
 const VIDEO_RATIOS = ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"] as const;
 
-/** Model choices for a node/card: video offers Muse Video 2 first + classic Muse Video. */
+/** Model choices for a node/card: video & compose offer Muse Video 2 first + classic Muse Video. */
 function modelChoicesFor(kind: string, fallbackModel: string): string[] {
-  if (kind === "video") return ["智能模型", MUSE_VIDEO2_MODEL_ID, "Muse Video"];
+  if (kind === "video" || kind === "compose") return ["智能模型", MUSE_VIDEO2_MODEL_ID, "Muse Video"];
   return ["智能模型", fallbackModel];
 }
 
@@ -15889,14 +15890,46 @@ export function CanvasWorkspace({
             )}
             <button
               type="button"
-              aria-label={autopilotState.enabled ? "暂停全自动创作" : "开启全自动创作"}
+              aria-label={autopilotState.enabled ? "停止全自动" : "继续全自动"}
               onClick={() => {
-                setAutopilotState(setAutopilotEnabled(canvasId, !autopilotState.enabled));
+                if (!autopilotState.enabled) {
+                  // v0.13.8: 继续全自动 resumes the autopilot scheduler.
+                  setAutopilotState(setAutopilotEnabled(canvasId, true));
+                  setAutopilotTick((t) => t + 1);
+                  return;
+                }
+                // v0.13.8: 停止全自动 — pause the scheduler AND cancel every
+                // queued/running generation of this canvas (finished media kept).
+                setAutopilotState(setAutopilotEnabled(canvasId, false));
                 setAutopilotTick((t) => t + 1);
+                void (async () => {
+                  try {
+                    const st = await api.generationStatus({ canvasId });
+                    const active = (st.jobs ?? []).filter(
+                      (j) => j.status === "queued" || j.status === "running",
+                    );
+                    let cancelled = 0;
+                    for (const j of active) {
+                      try {
+                        const r = await api.cancelGeneration({ jobId: j.id });
+                        if (r.cancelled) cancelled += 1;
+                      } catch {
+                        /* job already settled */
+                      }
+                    }
+                    if (cancelled > 0) {
+                      showToast(`已停止全自动：取消 ${cancelled} 个未完成生成，已生成的结果保留`);
+                    } else {
+                      showToast("已停止全自动，已生成的结果保留");
+                    }
+                  } catch {
+                    showToast("已停止全自动，已生成的结果保留");
+                  }
+                })();
               }}
               className="shrink-0 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20 active:scale-[0.97]"
             >
-              {autopilotState.enabled ? "暂停全自动" : "开启全自动"}
+              {autopilotState.enabled ? "停止全自动" : "继续全自动"}
             </button>
           </div>
         )}

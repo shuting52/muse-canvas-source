@@ -18,6 +18,7 @@
 // new media node when none is waiting).
 
 import { runLocalAction } from "./localStore";
+import { forceStudioLatestModel } from "./studioAuto";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -77,6 +78,8 @@ export type DirectCanvasNodeSpec = {
   resolution?: string;
   /** v0.11.6: optional model hint (e.g. "muse-video-2.0" / "Muse Video"). */
   model?: string;
+  /** v0.13.8: 短剧工作室 runs force every node onto Muse's latest model. */
+  forceLatestMuseModel?: boolean;
   shots?: unknown[];
   asset?: boolean;
   review?: string;
@@ -389,7 +392,7 @@ function blueprintFromObject(obj: Record<string, unknown>): MuseCanvasBlueprint 
   if (!rawNodes || rawNodes.length === 0) return null;
   const nodes: MuseBlueprintNode[] = [];
   const usedIds = new Set<string>();
-  for (let i = 0; i < rawNodes.length && nodes.length < 60; i += 1) {
+  for (let i = 0; i < rawNodes.length && nodes.length < 120; i += 1) {
     const raw = rawNodes[i];
     if (!raw || typeof raw !== "object") continue;
     const n = raw as Record<string, unknown>;
@@ -643,7 +646,16 @@ export function materializeDirectNode(spec: DirectCanvasNodeSpec, fallbackIndex 
     episode: clampInt(spec.episode, 0, 100, 0),
     genKind: type === "video" || type === "compose" ? "video" : type === "audio" ? "audio" : type === "text" || type === "script" ? "text" : "image",
     // v0.11.6: new video nodes default to Muse Video 2 (muse-video-2.0, 30s 音画同步).
-    genModel: type === "video" ? (spec.model === "Muse Video" ? "Muse Video" : "muse-video-2.0") : "",
+    // v0.13.8: 短剧工作室 runs (forceLatestMuseModel) lock every node type to
+    // Muse's latest registered model: video/compose → muse-video-2.0,
+    // image → Muse Image, audio → Muse Audio, script → Muse 脚本, text → Muse 文本.
+    genModel: spec.forceLatestMuseModel
+      ? forceStudioLatestModel(type)
+      : type === "video"
+        ? spec.model === "Muse Video"
+          ? "Muse Video"
+          : "muse-video-2.0"
+        : "",
     sequenceIds: [],
     genStage: "none",
     sampleNodeId: "",
@@ -728,6 +740,8 @@ export function buildBlueprintCanvasOp(args: {
   blueprint: MuseCanvasBlueprint;
   existingNodes?: Array<Record<string, unknown>>;
   defaults?: DirectCanvasDefaults;
+  /** v0.13.8: force all nodes onto Muse's latest models (短剧工作室). */
+  forceLatestMuseModels?: boolean;
 }): BuiltBlueprintOp {
   const { canvasId, runId, blueprint } = args;
   const existingNodes = args.existingNodes ?? [];
@@ -766,6 +780,7 @@ export function buildBlueprintCanvasOp(args: {
       count: bn.count ?? defaults.count,
       resolution: bn.resolution ?? defaults.resolution,
       model: bn.model,
+      forceLatestMuseModel: Boolean(args.forceLatestMuseModels),
       shots: bn.shots,
       asset: bn.asset,
       studioRole: bn.studioRole,

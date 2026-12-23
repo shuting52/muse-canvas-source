@@ -1,5 +1,8 @@
-// Home page = Q弹可爱风 bouncy cute creation desk (v0.13.7).
-// v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
+// Home page = Liquid Glass luminous creation desk (v0.13.8).
+// v0.13.8: airy pearl-cool sky backdrop (#EEF6FF → #F7FBFF → #F1EDFF), translucent
+// Liquid Glass surfaces (real @glass-hq/liquid-glass refraction on supported
+// browsers, crisp CSS backdrop-filter fallback otherwise), iOS blue #0A84FF
+// accent, slate ink #111827 / #374151. (prev v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
 // white #FFFFFF cards with soft glossy layered shadows (zero ink borders or
 // hard offset blocks), cocoa text #35313E / muted #766F85, juicy macaron
 // pastels (sky #5AB8FF, strawberry #FF8FB1, mint #5ED6A3, butter #FFD666,
@@ -862,12 +865,12 @@ function TypewriterSlogan() {
           <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
         </span>
         <span className="absolute left-0 top-0">
-          <span className="bg-gradient-to-r from-[#2D7FB8] via-[#1F5F87] to-[#35313E] bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-[#0A84FF] via-[#0066CC] to-[#111827] bg-clip-text text-transparent">
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
           {showCursor && (
-            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#35313E] align-[-0.14em]" />
+            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#111827] align-[-0.14em]" />
           )}
         </span>
       </span>
@@ -972,7 +975,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.13.7");
+  const [versionName, setVersionName] = useState("0.13.8");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1113,7 +1116,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.13.7");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.13.8");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2257,6 +2260,7 @@ export function HomePage({
     <>
       <section
         className="lg-card mt-4 rounded-[30px] p-3 sm:p-5"
+        data-liquid-glass="hero"
         aria-label="新建画布创作"
       >
         <button
@@ -2291,6 +2295,7 @@ export function HomePage({
                 void sendComposer();
               }}
               className="flex min-h-12 items-center gap-2 rounded-full border border-white/10 bg-black/30 pl-4 pr-1.5 transition focus-within:border-cyan-300/50"
+              data-liquid-glass="capsule"
             >
               <span className="shrink-0 text-cyan-300">
                 <IconSparkles size={16} />
@@ -2331,7 +2336,7 @@ export function HomePage({
               </button>
             </form>
           ) : (
-            <div className="rounded-[22px] border border-white/10 bg-black/35 p-3">
+            <div className="rounded-[22px] border border-white/10 bg-black/35 p-3" data-liquid-glass="card">
               <div className="flex items-center gap-2 px-1 pb-2">
                 <span className="flex-1 text-xs font-semibold text-cyan-200">一句话创作</span>
                 <button
@@ -3186,6 +3191,7 @@ export function HomePage({
       <section
         id="home-direct"
         className="scroll-mt-24 mt-4 rounded-[24px] border border-cyan-300/20 bg-gradient-to-br from-cyan-400/[0.10] via-white/[0.03] to-violet-400/[0.08] p-4"
+        data-liquid-glass="card"
         aria-label="Muse.ai 账号"
       >
         <button
@@ -3407,7 +3413,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-minimal relative h-dvh overflow-hidden text-[#35313E]"
+      className="home-minimal relative h-dvh overflow-hidden text-[#111827]"
       data-device-tier={tier}
     >
       <div
@@ -3422,7 +3428,7 @@ export function HomePage({
       >
         <div className="mx-auto w-full max-w-[1080px] px-4 pb-36 pt-safe-offset-4 sm:px-6">
           {/* Top bar: brand + Muse.ai status pill + ··· menu */}
-          <header className="flex items-center gap-2">
+          <header className="home-header-glass flex items-center gap-2" data-liquid-glass="24">
             <div className="flex min-w-0 items-center gap-2.5">
               <BrandMark size={32} className="shrink-0" />
               <div className="min-w-0">
@@ -3550,15 +3556,16 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Q弹可爱风 floating marshmallow bottom tab bar (v0.13.7): pure-white
-          plump pill bar with soft glossy shadow, pastel strawberry active tab,
-          zero backdrop-filter. Docks away while scrolling down and comes back
-          on scroll-up / tap. */}
+      {/* Liquid Glass floating capsule bottom tab bar (v0.13.8): real
+          @glass-hq/liquid-glass refraction on supported browsers (CSS glass
+          fallback otherwise), white-glass active tab. Docks away while
+          scrolling down and comes back on scroll-up / tap. */}
       <div
         className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
         <div className="app-tabbar pointer-events-auto">
           <GlassTabBar
+            data-liquid-glass="capsule"
             value={tab}
             onValueChange={(v) => {
               if (v === "home" || v === "works" || v === "skills" || v === "me") {
@@ -4038,7 +4045,7 @@ export function HomePage({
 
       {manageOpen && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4" onClick={() => { if (!manageBusy) setManageOpen(false); }}>
-          <div className="glass-strong sheet-up flex max-h-[85vh] w-full max-w-md flex-col space-y-3 rounded-[28px] p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="管理项目">
+          <div className="glass-strong sheet-up flex max-h-[85vh] w-full max-w-md flex-col space-y-3 rounded-[28px] p-5" data-liquid-glass="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="管理项目">
             <h2 className="text-base font-semibold">管理项目（已选 {manageSelected.length} / {sortedCanvases.length}）</h2>
             <div className="flex gap-2">
               <button type="button" aria-label="全选项目" disabled={manageBusy} onClick={() => setManageSelected(sortedCanvases.map((c) => c.id))} className="min-h-9 rounded-full border border-white/10 px-3 text-sm disabled:opacity-60">全选</button>
@@ -4129,6 +4136,7 @@ export function HomePage({
         >
           <div
             className="sheet-up w-full max-w-md rounded-[24px] border border-white/10 bg-[#111318] p-5 text-white shadow-2xl"
+            data-liquid-glass="modal"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -4181,7 +4189,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.13.7</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.13.8</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

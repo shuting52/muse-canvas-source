@@ -1,4 +1,4 @@
-// v0.11.1 → v0.13.7 — License gate modal + settings cards (Q弹可爱风).
+// v0.11.1 → v0.13.8 — License gate modal + settings cards (Liquid Glass).
 //
 // v0.13.7:
 //   • Q弹可爱风 (bouncy cute marshmallow) styling: white plump card, soft
@@ -271,32 +271,35 @@ export function LicenseGateModal({
       data-license-gate=""
       className="fixed inset-0 z-[2147483000] grid place-items-center overflow-y-auto px-4 py-10"
       style={{
-        background: "linear-gradient(165deg, #FFF9FC 0%, #F5F9FF 55%, #FFF9FC 100%)",
-        color: "#35313E",
+        background: "linear-gradient(165deg, #EEF6FF 0%, #F7FBFF 45%, #F1EDFF 100%)",
+        color: "#111827",
         fontFamily:
           '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
       }}
     >
       <div
         className="muse-q-pop relative w-full max-w-[420px] px-6 pb-6 pt-8"
+        data-liquid-glass="modal"
         style={{
-          background: "#FFFFFF",
-          border: "1px solid rgba(255,255,255,0.9)",
+          background: "linear-gradient(150deg, rgba(255,255,255,0.82) 0%, rgba(247,251,255,0.64) 100%)",
+          border: "1px solid rgba(255,255,255,0.88)",
           borderRadius: 28,
           boxShadow:
-            "0 26px 60px rgba(90,140,200,0.24), 0 8px 20px rgba(53,49,62,0.08), inset 0 1px 0 rgba(255,255,255,0.95)",
+            "0 26px 60px rgba(31,77,130,0.22), 0 8px 20px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.96)",
+          backdropFilter: "blur(24px) saturate(180%)",
+          WebkitBackdropFilter: "blur(24px) saturate(180%)",
         }}
       >
         {/* Pastel decorative blobs */}
         <div
           aria-hidden="true"
           className="absolute left-[-10px] top-[-10px] h-[46px] w-[46px] rounded-full"
-          style={{ background: "radial-gradient(circle at 35% 35%, #FFEBF2 0%, #FFD0DF 100%)", opacity: 0.9 }}
+          style={{ background: "radial-gradient(circle at 35% 35%, #FFE9F1 0%, #BBDDFF 100%)", opacity: 0.9 }}
         />
         <div
           aria-hidden="true"
           className="absolute right-[-8px] top-[26px] h-[26px] w-[26px] rounded-full"
-          style={{ background: "radial-gradient(circle at 35% 35%, #E7F4FF 0%, #BFE3FF 100%)", opacity: 0.95 }}
+          style={{ background: "radial-gradient(circle at 35% 35%, #EAF5FF 0%, #BAE0FF 100%)", opacity: 0.95 }}
         />
 
         {/* Cute padlock mascot with pastel cheeks */}
@@ -311,18 +314,18 @@ export function LicenseGateModal({
           >
             <path
               d="M15 14.5l1.9 5 5 1.9-5 1.9-1.9 5-1.9-5-5-1.9 5-1.9 1.9-5Z"
-              fill="#FFD666"
+              fill="#FFD76A"
             />
             <path
               d="M83.5 19.5l1.3 3.4 3.4 1.3-3.4 1.3-1.3 3.4-1.3-3.4-3.4-1.3 3.4-1.3 1.3-3.4Z"
-              fill="#FF8FB1"
+              fill="#FF6B8B"
             />
-            <circle cx="82" cy="62" r="3" fill="#5AB8FF" />
-            <circle cx="17" cy="63" r="3.2" fill="#B89BFF" />
+            <circle cx="82" cy="62" r="3" fill="#0A84FF" />
+            <circle cx="17" cy="63" r="3.2" fill="#7C4DFF" />
             <g transform="rotate(-4 49 46)">
               <path
                 d="M37.5 37V29.5C37.5 22.8 42.4 17.5 49 17.5s11.5 5.3 11.5 12V37"
-                stroke="#35313E"
+                stroke="#111827"
                 strokeWidth="3"
                 strokeLinecap="round"
                 fill="none"
@@ -333,7 +336,7 @@ export function LicenseGateModal({
                 width="52"
                 height="36"
                 rx="14"
-                fill="#5AB8FF"
+                fill="#0A84FF"
               />
               <rect
                 x="26"
@@ -359,10 +362,10 @@ export function LicenseGateModal({
           </svg>
         </div>
 
-        <h1 className="mt-0.5 text-center text-[21px] font-bold tracking-tight" style={{ color: "#35313E" }}>
+        <h1 className="mt-0.5 text-center text-[21px] font-bold tracking-tight" style={{ color: "#111827" }}>
           卡密授权
         </h1>
-        <p className="mt-1 text-center text-[12px]" style={{ color: "#766F85" }}>
+        <p className="mt-1 text-center text-[12px]" style={{ color: "#5B6475" }}>
           Muse无限画布 · 一卡一机绑定
         </p>
 
@@ -372,7 +375,7 @@ export function LicenseGateModal({
 
         <label
           className="mt-4 block text-[12px] font-bold"
-          style={{ color: "#35313E" }}
+          style={{ color: "#111827" }}
           htmlFor="license-key-input"
         >
           卡密
@@ -398,10 +401,10 @@ export function LicenseGateModal({
             placeholder="请输入卡密"
             className="w-full rounded-[18px] px-4 py-3 pr-12 text-[15px] outline-none"
             style={{
-              border: "1.5px solid rgba(53,49,62,0.12)",
-              background: "#F8F9FF",
-              color: "#35313E",
-              boxShadow: "inset 0 2px 6px rgba(53,49,62,0.05)",
+              border: "1.5px solid rgba(17,24,39,0.1)",
+              background: "#F2F7FF",
+              color: "#111827",
+              boxShadow: "inset 0 2px 6px rgba(15,23,42,0.06)",
             }}
           />
           <button
@@ -411,9 +414,9 @@ export function LicenseGateModal({
             onClick={() => setShowKey((v) => !v)}
             className="absolute right-2 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full transition active:scale-90"
             style={{
-              color: "#35313E",
-              background: showKey ? "#FFEBF2" : "transparent",
-              border: showKey ? "1px solid #FFC7D9" : "1px solid transparent",
+              color: "#111827",
+              background: showKey ? "#E6F3FF" : "transparent",
+              border: showKey ? "1px solid #BBDDFF" : "1px solid transparent",
             }}
           >
             {showKey ? (
@@ -446,8 +449,8 @@ export function LicenseGateModal({
           <div
             className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-bold"
             style={{
-              background: "#FFF7DC",
-              color: "#8A5C00",
+              background: "#FFF3D6",
+              color: "#8a5300",
               boxShadow: "inset 0 1px 0 rgba(255,255,255,0.7)",
             }}
           >
@@ -533,11 +536,15 @@ export function LicenseStatusCard() {
   return (
     <section
       className="mt-4 rounded-[24px] p-4"
+      data-liquid-glass="card"
       style={{
-        background: "#FFFFFF",
-        border: "1px solid rgba(255,255,255,0.9)",
-        boxShadow: "0 14px 34px rgba(90,140,200,0.14), 0 4px 12px rgba(53,49,62,0.06)",
-        color: "#35313E",
+        background: "linear-gradient(150deg, rgba(255,255,255,0.78) 0%, rgba(247,251,255,0.58) 100%)",
+        border: "1px solid rgba(255,255,255,0.86)",
+        boxShadow:
+          "0 14px 34px rgba(31,77,130,0.14), 0 4px 12px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.94)",
+        backdropFilter: "blur(22px) saturate(180%)",
+        WebkitBackdropFilter: "blur(22px) saturate(180%)",
+        color: "#111827",
       }}
       aria-label="授权状态"
     >
@@ -546,25 +553,25 @@ export function LicenseStatusCard() {
           className="grid h-9 w-9 shrink-0 place-items-center text-[13px] font-bold"
           style={{
             background: licensed
-              ? "linear-gradient(180deg, #7CE8BB 0%, #5ED6A3 100%)"
-              : "linear-gradient(180deg, #FFE89C 0%, #FFD666 100%)",
-            color: licensed ? "#FFFFFF" : "#8A5C00",
+              ? "linear-gradient(180deg, #4FD39A 0%, #1FB37A 100%)"
+              : "linear-gradient(180deg, #FFD76A 0%, #F5A524 100%)",
+            color: licensed ? "#FFFFFF" : "#8a5300",
             borderRadius: 14,
             boxShadow: licensed
-              ? "0 5px 12px rgba(94,214,163,0.35)"
-              : "0 5px 12px rgba(255,214,102,0.35)",
+              ? "0 5px 12px rgba(31,179,122,0.32)"
+              : "0 5px 12px rgba(245,165,36,0.32)",
           }}
           aria-hidden="true"
         >
           钥
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#35313E" }}>
+          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
             授权状态
           </span>
           <span
             className="block truncate text-xs"
-            style={{ color: licensed ? "#766F85" : "#B27A00" }}
+            style={{ color: licensed ? "#5B6475" : "#a16207" }}
             aria-label={`授权状态：${licensed ? "已授权" : "未授权"}，${label}`}
           >
             {licensed ? "已授权" : "未授权"} · {label}
@@ -573,23 +580,23 @@ export function LicenseStatusCard() {
         <span
           className="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold"
           style={{
-            background: licensed ? "#E6FBF1" : "#FFF7DC",
-            color: licensed ? "#0F9D6B" : "#B27A00",
+            background: licensed ? "#E1F8EF" : "#FFF3D6",
+            color: licensed ? "#0b7a58" : "#a16207",
           }}
         >
           {licensed ? "已授权" : "需激活"}
         </span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "#766F85" }}>
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "#5B6475" }}>
         <span>
           卡密：
-          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#35313E" }}>
+          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#111827" }}>
             {maskSecret(lic?.key ?? "")}
           </span>
         </span>
         <span>
           绑定设备码：
-          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#35313E" }}>
+          <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#111827" }}>
             {maskSecret(deviceCode)}
           </span>
         </span>
@@ -648,11 +655,15 @@ export function KeepAliveStatusCard() {
   return (
     <section
       className="mt-4 rounded-[24px] p-4"
+      data-liquid-glass="card"
       style={{
-        background: "#FFFFFF",
-        border: "1px solid rgba(255,255,255,0.9)",
-        boxShadow: "0 14px 34px rgba(90,140,200,0.14), 0 4px 12px rgba(53,49,62,0.06)",
-        color: "#35313E",
+        background: "linear-gradient(150deg, rgba(255,255,255,0.78) 0%, rgba(247,251,255,0.58) 100%)",
+        border: "1px solid rgba(255,255,255,0.86)",
+        boxShadow:
+          "0 14px 34px rgba(31,77,130,0.14), 0 4px 12px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.94)",
+        backdropFilter: "blur(22px) saturate(180%)",
+        WebkitBackdropFilter: "blur(22px) saturate(180%)",
+        color: "#111827",
       }}
       aria-label="后台保活"
     >
@@ -661,23 +672,23 @@ export function KeepAliveStatusCard() {
           className="grid h-9 w-9 shrink-0 place-items-center text-[13px] font-bold"
           style={{
             background: ignoring
-              ? "linear-gradient(180deg, #7CE8BB 0%, #5ED6A3 100%)"
-              : "linear-gradient(180deg, #FFE89C 0%, #FFD666 100%)",
-            color: ignoring ? "#FFFFFF" : "#8A5C00",
+              ? "linear-gradient(180deg, #4FD39A 0%, #1FB37A 100%)"
+              : "linear-gradient(180deg, #FFD76A 0%, #F5A524 100%)",
+            color: ignoring ? "#FFFFFF" : "#8a5300",
             borderRadius: 14,
             boxShadow: ignoring
-              ? "0 5px 12px rgba(94,214,163,0.35)"
-              : "0 5px 12px rgba(255,214,102,0.35)",
+              ? "0 5px 12px rgba(31,179,122,0.32)"
+              : "0 5px 12px rgba(245,165,36,0.32)",
           }}
           aria-hidden="true"
         >
           活
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#35313E" }}>
+          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
             后台保活
           </span>
-          <span className="block text-xs leading-relaxed" style={{ color: "#766F85" }}>
+          <span className="block text-xs leading-relaxed" style={{ color: "#5B6475" }}>
             {!supported
               ? "全自动 / 生成时自动启用前台保活；后台白名单在安卓 App 内设置"
               : ignoring
@@ -703,7 +714,7 @@ export function KeepAliveStatusCard() {
           </button>
         )}
       </div>
-      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#766F85" }}>
+      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#5B6475" }}>
         创作进行中会自动显示一条低优先级常驻通知并保持唤醒；部分厂商（vivo / OPPO / 小米等）还需在系统设置里允许「自启动 / 后台高耗电」。
       </p>
     </section>

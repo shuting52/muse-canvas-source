@@ -1,17 +1,27 @@
-// 短剧工作室 settings panel.
+// 短剧工作室 settings panel (v0.13.8 — Liquid Glass + locked 全自动).
 //
 // Four starting points （一句话想法 / 粘贴剧本或小说 / 上传剧本文本 /
 // 电商短剧） plus structured drama settings （集数 / 题材 / 风格 /
-// 画幅 / 面向市场 / 单集时长）. 开始创作 sends the structured
-// parameters to the canvas Agent as a /短剧工作室 run; the Agent
-// then executes the six-stage pipeline on the canvas （大纲 → 资产区
-// 锁脸 → 按集分镜 → 生成 → 配音 → 时间线） and reports in the Agent
-// panel.
+// 画幅 / 面向市场 / 单集时长）. 开始创作 ALWAYS runs 全自动: one tap sends
+// the structured parameters to the canvas Agent, which builds the whole
+// pipeline end-to-end on the canvas （大纲 → 三视图/场景道具资产 →
+// 分镜表 → 逐镜分镜图 → 镜头视频 → 配音 → 自动合成整集 → 生成封面）
+// with zero manual generate clicks. Every step is forced onto Muse's latest
+// registered models (video/compose → muse-video-2.0, image → Muse Image,
+// audio → Muse Audio, script → Muse 脚本, text → Muse 文本). A clean
+// 「停止全自动」 button in the Agent panel cancels the run at any time.
 
 import { useRef, useState } from "react";
 import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
+import { setAutopilotEnabled } from "./standalone/directAutopilot";
+import {
+  STUDIO_FULLAUTO_MODE,
+  STUDIO_FULLAUTO_SUMMARY,
+  STUDIO_LATEST_MODELS,
+  buildStudioAutoContent,
+} from "./standalone/studioAuto";
 import { IconCheck, IconClapper, IconUpload, IconX } from "./icons";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -40,6 +50,10 @@ const GENRES = [
 const STYLES = ["真人写实", "3D动画", "2D漫剧", "国风", "赛博朋克", "电影感"];
 const ASPECTS = ["9:16", "16:9", "1:1", "3:4"] as const;
 const EPISODE_DURATIONS = [60, 90, 120];
+const MARKETS: Array<{ value: "domestic" | "overseas"; label: string }> = [
+  { value: "domestic", label: "国内" },
+  { value: "overseas", label: "出海·英文台词" },
+];
 
 const MAX_SOURCE_CHARS = 26000;
 
@@ -72,7 +86,6 @@ export function StudioPanel({
   const [aspect, setAspect] = useState<(typeof ASPECTS)[number]>("9:16");
   const [market, setMarket] = useState<"domestic" | "overseas">("domestic");
   const [episodeDuration, setEpisodeDuration] = useState(90);
-  const [mode, setMode] = useState<"fullauto" | "auto" | "confirm">("fullauto");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -177,19 +190,24 @@ export function StudioPanel({
     }
     setError("");
     setSending(true);
-    const content = [
-      `/短剧工作室`,
+    const content = buildStudioAutoContent({
       body,
-      ``,
-      `短剧设置：${episodes} 集 · 题材 ${genres.length ? genres.join("、") : "按内容自选"} · 风格 ${style} · 画幅 ${aspect} · ${market === "overseas" ? "出海（英文台词）" : "国内市场"} · 单集约 ${episodeDuration} 秒`,
-      style === "真人写实"
-        ? `风格硬锁：真人写实=现实生活写实。人物场景严格按现实生活的样子生成（普通长相、真实皮肤纹理、日常服装、真实生活空间、自然光、手机直出感），禁止混入动漫/3D/插画/赛博朋克等任何其它风格，禁止 AI 感油腻味（塑料磨皮、网红脸、油光、CG 感、样板间场景）。`
-        : `风格锁定：全片统一「${style}」一种风格，不混入其它风格。`,
-      episodes > 1
-        ? `额度保护：第 1 集完整做（三视图/场景资产+分镜表+分镜图+前 2 镜视频+配音+时间线），其余集先建大纲与分镜结构。`
-        : `先做第 1 集全链路试跑。`,
-    ].join("\n");
+      episodes,
+      genres,
+      style,
+      aspect,
+      market,
+      episodeDuration,
+    });
     try {
+      // 全自动 is the only mode: make sure the autopilot scheduler is on so
+      // every blueprint node (script → assets → frames → shots → dubbing →
+      // compose → cover) is generated without another tap.
+      try {
+        setAutopilotEnabled(canvasId, true);
+      } catch {
+        /* storage unavailable: scheduler still defaults to enabled */
+      }
       const res = await api.sendAgentMessage({
         canvasId,
         sessionId: null,
@@ -197,9 +215,11 @@ export function StudioPanel({
         skillName: "短剧工作室",
         skillTemplate: "",
         settings: {
-          mode,
+          mode: STUDIO_FULLAUTO_MODE,
           mediaKind: "video",
-          model: "智能模型",
+          // Muse's latest video model: makes direct mode append the explicit
+          // Muse Video 2 (muse-video-2.0) instruction to the Agent prompt.
+          model: STUDIO_LATEST_MODELS.video,
           aspect,
           resolution: "720P",
           duration: 10,
@@ -215,7 +235,7 @@ export function StudioPanel({
         onStarted(res.sessionId);
         return;
       }
-      showToast("短剧工作室已开工，Agent 正在画布上搭流水线");
+      showToast("短剧工作室已开工，正在全自动走完整流程");
       onStarted(res.sessionId);
     } catch (e) {
       setError(e instanceof Error ? `发送失败：${e.message}` : "发送失败，再试一次");
@@ -225,35 +245,31 @@ export function StudioPanel({
   };
 
   const chip = (active: boolean) =>
-    `rounded-full px-3 py-1.5 text-[13px] transition active:scale-[0.98] ${
-      active
-        ? "bg-white font-semibold text-black"
-        : "border border-white/10 bg-white/5 text-[#d8d8de] hover:bg-white/10"
-    }`;
+    `studio-chip${active ? " is-active" : ""}`;
   const label = "mb-1.5 block text-[11px] text-[var(--dim)]";
-  const inputCls =
-    "w-full rounded-2xl border border-white/8 bg-black/40 px-3.5 py-3 text-sm leading-relaxed outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40";
+  const inputCls = "studio-input w-full rounded-2xl px-3.5 py-3 text-sm leading-relaxed";
 
   return (
     <aside
       aria-label="短剧工作室设置面板"
-      className="agent-panel-in glass-strong absolute right-0 top-0 z-40 flex h-full w-full flex-col border-l pb-safe sm:w-[440px]"
+      data-studio-mode={STUDIO_FULLAUTO_MODE}
+      className="studio-panel agent-panel-in absolute right-0 top-0 z-40 flex h-full w-full flex-col pb-safe sm:w-[440px]"
     >
       <div className="flex items-center gap-2 px-4 pb-2 pt-safe-offset-3">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-rose-400/15 text-rose-300">
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-[#5AC8FA]/25 to-[#0A84FF]/25 text-[#8ECBFF] shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]">
           <IconClapper size={17} />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold leading-tight">短剧工作室</h2>
+          <h2 className="text-[15px] font-semibold leading-tight text-white">短剧工作室</h2>
           <p className="truncate text-[11px] text-[var(--dim)]">
-            剧本 → 三视图/场景 → 分镜表 → 分镜图 → 镜头视频 → 配音 → 时间线
+            全自动 · 大纲 → 三视图/场景 → 分镜表 → 分镜图 → 镜头视频 → 配音 → 整集合成 → 封面
           </p>
         </div>
         <button
           type="button"
           aria-label="关闭短剧工作室面板"
           onClick={onClose}
-          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#c9c9d1] transition hover:bg-white/10 hover:text-white"
+          className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-[#c9d6ea] transition hover:bg-white/10 hover:text-white"
         >
           <IconX size={17} />
         </button>
@@ -261,7 +277,7 @@ export function StudioPanel({
 
       <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         {/* four starting points */}
-        <div className="grid grid-cols-4 gap-1 rounded-2xl bg-black/30 p-1" role="tablist" aria-label="短剧起点">
+        <div className="studio-tabbar grid grid-cols-4 gap-1 rounded-2xl p-1" role="tablist" aria-label="短剧起点">
           {SOURCE_TABS.map((tab) => (
             <button
               key={tab.kind}
@@ -273,10 +289,8 @@ export function StudioPanel({
                 setSourceKind(tab.kind);
                 setError("");
               }}
-              className={`rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
-                sourceKind === tab.kind
-                  ? "bg-white font-semibold text-black"
-                  : "text-[#c9c9d1] hover:bg-white/5"
+              className={`studio-tab rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
+                sourceKind === tab.kind ? "is-active font-semibold" : "hover:bg-white/5"
               }`}
             >
               {tab.label}
@@ -320,13 +334,13 @@ export function StudioPanel({
                 type="button"
                 aria-label="上传剧本文本文件（.txt 或 .md）"
                 onClick={() => fileRef.current?.click()}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 bg-black/30 px-4 py-5 text-sm text-[#d8d8de] transition hover:bg-white/5"
+                className="studio-input flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border-dashed px-4 py-4 text-sm"
               >
                 <IconUpload size={16} />
                 {uploadName ? `已选「${uploadName}」，点这里换一个` : "选择 .txt / .md 剧本文件"}
               </button>
               {uploadText && (
-                <p className="mt-2 line-clamp-4 whitespace-pre-wrap rounded-2xl bg-black/30 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--dim)]">
+                <p className="studio-auto-summary mt-2 line-clamp-4 whitespace-pre-wrap px-3.5 py-2.5 text-xs leading-relaxed">
                   {uploadText.slice(0, 400)}…
                 </p>
               )}
@@ -376,8 +390,7 @@ export function StudioPanel({
           <div>
             <span className={label}>
               集数：<span className="text-sm font-semibold text-white">{episodes} 集</span>
-              {episodes > 1 && "（多集先建结构：第 1 集完整生成，其余集建大纲与分镜）"}
-              {episodes === 1 && "（先 1 集试跑全链路）"}
+              {episodes === 1 ? "（1 集全自动跑完整条流水线）" : "（每集都全自动走完整条流水线）"}
             </span>
             <div className="flex items-center gap-3">
               <span className="text-[11px] text-[var(--dim)]">1</span>
@@ -387,7 +400,7 @@ export function StudioPanel({
                 type="range"
                 value={episodes}
                 onChange={(e) => setEpisodes(Number(e.target.value))}
-                className="min-w-0 flex-1 accent-rose-400"
+                className="min-w-0 flex-1 accent-[#0a84ff]"
               />
               <span className="text-[11px] text-[var(--dim)]">100</span>
               <input
@@ -399,14 +412,14 @@ export function StudioPanel({
                   const v = Math.round(Number(e.target.value));
                   if (Number.isFinite(v)) setEpisodes(Math.min(100, Math.max(1, v)));
                 }}
-                className="w-16 rounded-xl border border-white/10 bg-black/40 px-2 py-1.5 text-center text-sm outline-none focus:border-cyan-300/40"
+                className="studio-input w-16 rounded-xl px-2 py-1.5 text-center text-sm outline-none"
               />
             </div>
           </div>
 
           <div>
             <span className={label}>题材（可多选，最多 6 个，已选 {genres.length}/6；没有合适的就自定义输入）</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="studio-chips">
               {GENRES.map((genre) => (
                 <button
                   key={genre}
@@ -422,14 +435,14 @@ export function StudioPanel({
               {customGenres.map((genre) => (
                 <span
                   key={`custom-${genre}`}
-                  className="flex items-center gap-1 rounded-full bg-cyan-300 py-1.5 pl-3 pr-1.5 text-[13px] font-semibold text-black"
+                  className="studio-chip is-active gap-1 pr-1.5"
                 >
                   {genre}
                   <button
                     type="button"
                     aria-label={`删除自定义题材 ${genre}`}
                     onClick={() => removeCustomGenre(genre)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-black/15 text-[11px] leading-none"
+                    className="grid h-5 w-5 place-items-center rounded-full bg-black/20 text-[11px] leading-none"
                   >
                     ×
                   </button>
@@ -452,13 +465,13 @@ export function StudioPanel({
                     addCustomGenre();
                   }
                 }}
-                className="min-h-10 min-w-0 flex-1 rounded-full border border-white/10 bg-black/40 px-3.5 text-sm outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
+                className="studio-input min-h-10 min-w-0 flex-1 rounded-full px-3.5 text-sm outline-none"
               />
               <button
                 type="button"
                 aria-label="添加自定义题材"
                 onClick={addCustomGenre}
-                className="min-h-10 shrink-0 rounded-full bg-white px-4 text-sm font-semibold text-black transition hover:brightness-90 active:scale-[0.98]"
+                className="studio-chip is-active min-h-10 px-4 text-sm"
               >
                 添加题材
               </button>
@@ -472,7 +485,7 @@ export function StudioPanel({
 
           <div>
             <span className={label}>风格（只选一种，全片统一不混搭）</span>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="studio-chips">
               {STYLES.map((s) => (
                 <button
                   key={s}
@@ -489,9 +502,9 @@ export function StudioPanel({
           </div>
 
           <div className="grid grid-cols-2 gap-4">
-            <div>
+            <div className="min-w-0">
               <span className={label}>画幅</span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="studio-chips">
                 {ASPECTS.map((a) => (
                   <button
                     key={a}
@@ -506,9 +519,9 @@ export function StudioPanel({
                 ))}
               </div>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className={label}>单集时长目标</span>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="studio-chips">
                 {EPISODE_DURATIONS.map((d) => (
                   <button
                     key={d}
@@ -525,72 +538,49 @@ export function StudioPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <span className={label}>面向市场</span>
-              <div className="flex gap-1.5">
+          <div>
+            <span className={label}>面向市场</span>
+            <div className="studio-chips" role="group" aria-label="面向市场">
+              {MARKETS.map((m) => (
                 <button
+                  key={m.value}
                   type="button"
-                  aria-label="面向市场：国内"
-                  aria-pressed={market === "domestic"}
-                  onClick={() => setMarket("domestic")}
-                  className={chip(market === "domestic")}
+                  aria-label={`面向市场：${m.label}`}
+                  aria-pressed={market === m.value}
+                  onClick={() => setMarket(m.value)}
+                  className={chip(market === m.value)}
                 >
-                  国内
+                  {m.label}
                 </button>
-                <button
-                  type="button"
-                  aria-label="面向市场：出海（英文台词）"
-                  aria-pressed={market === "overseas"}
-                  onClick={() => setMarket("overseas")}
-                  className={chip(market === "overseas")}
-                >
-                  出海·英文台词
-                </button>
-              </div>
-            </div>
-            <div>
-              <span className={label}>执行模式</span>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  aria-label="执行模式：全自动，一句话跑完整链到成片和封面"
-                  aria-pressed={mode === "fullauto"}
-                  onClick={() => setMode("fullauto")}
-                  className={chip(mode === "fullauto")}
-                >
-                  全自动
-                </button>
-                <button
-                  type="button"
-                  aria-label="执行模式：自动生成首批"
-                  aria-pressed={mode === "auto"}
-                  onClick={() => setMode("auto")}
-                  className={chip(mode === "auto")}
-                >
-                  自动生成
-                </button>
-                <button
-                  type="button"
-                  aria-label="执行模式：只建结构，我确认后再生成"
-                  aria-pressed={mode === "confirm"}
-                  onClick={() => setMode("confirm")}
-                  className={chip(mode === "confirm")}
-                >
-                  先确认
-                </button>
-              </div>
+              ))}
             </div>
           </div>
 
-          <p className="rounded-2xl bg-black/30 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--dim)]">
-            全自动：Agent 自主走完整链——大纲→三视图/场景资产→分镜表→逐镜分镜图（根据三视图生成）→镜头视频（以分镜图为首帧）→配音→自动合成整集→生成封面，中途可在 Agent 面板插话或点「停止全自动」。
-            自动生成只跑首批（资产图+前 2 镜分镜图、第 1 集前 2 镜视频、配音 1 条），其余点分镜表「按三视图生成分镜图」或组头「整组生成」续跑。
+          <div>
+            <span className={label}>执行模式（默认锁定，全自动零人工干预）</span>
+            <div className="studio-chips" role="group" aria-label="执行模式">
+              <button
+                type="button"
+                aria-label="执行模式：全自动，一句话跑完整链到成片和封面"
+                aria-pressed="true"
+                data-mode="fullauto"
+                className="studio-chip is-locked cursor-default"
+              >
+                全自动
+              </button>
+              <span className="text-[11px] text-[var(--dim)]">
+                无需逐个点生成 · 可随时停止
+              </span>
+            </div>
+          </div>
+
+          <p className="studio-auto-summary px-3.5 py-2.5 text-xs leading-relaxed">
+            {STUDIO_FULLAUTO_SUMMARY}
           </p>
         </div>
       </div>
 
-      <div className="border-t border-white/5 px-4 pb-safe-offset-3 pt-3">
+      <div className="border-t border-white/10 px-4 pb-safe-offset-3 pt-3">
         {error && (
           <p role="alert" className="mb-2 text-[13px] leading-relaxed text-rose-300">
             {error}
@@ -601,12 +591,12 @@ export function StudioPanel({
           aria-label="开始创作短剧"
           onClick={() => void start()}
           disabled={sending}
-          className="flex w-full items-center justify-center gap-2 rounded-full bg-white px-6 py-3 text-[15px] font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.99] disabled:cursor-wait disabled:opacity-60"
+          className="studio-cta flex w-full items-center justify-center gap-2 px-6 py-3 text-[15px] disabled:cursor-wait disabled:opacity-60"
         >
           {sending ? (
             <span
               aria-hidden="true"
-              className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black"
+              className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white"
             />
           ) : (
             <IconCheck size={16} />

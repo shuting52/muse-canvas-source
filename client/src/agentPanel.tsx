@@ -55,6 +55,7 @@ AgentTaskCard,
 PERMISSION_META,
 type PermissionLevel,
 } from "./creationFlow";
+import { setAutopilotEnabled } from "./standalone/directAutopilot";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -653,6 +654,13 @@ export function AgentPanel({
       const detected =
         OFFICIAL_SKILLS.find((s) => original.content.includes(`/${s.name}`))?.name ?? "";
       const baseSettings = original.settings ?? settings;
+      if (continueFullAuto) {
+        try {
+          setAutopilotEnabled(canvasId, true);
+        } catch {
+          /* storage unavailable: scheduler still defaults to enabled */
+        }
+      }
       void sendPayload({
         // 继续全自动： resume the chain reusing finished nodes
         // instead of regenerating everything from scratch.
@@ -666,7 +674,7 @@ export function AgentPanel({
         references: original.references,
       });
     },
-    [messages, sendPayload, settings],
+    [canvasId, messages, sendPayload, settings],
   );
 
   const stopFullAuto = useCallback(
@@ -674,10 +682,17 @@ export function AgentPanel({
       if (stopping) return;
       setStopping(true);
       try {
+        // v0.13.8: 「停止全自动」 also pauses the canvas autopilot scheduler so
+        // no further pipeline nodes are auto-triggered after this tap.
+        try {
+          setAutopilotEnabled(canvasId, false);
+        } catch {
+          /* storage unavailable: stopAgentRun below still cancels the run */
+        }
         const res = await api.stopAgentRun({ runId: run.id });
         showToast(
           res.stopped
-            ? `已停止这个任务：取消 ${res.cancelledJobs} 个未完成生成，已生成的结果保留，并行任务不受影响`
+            ? `已停止全自动：取消 ${res.cancelledJobs} 个未完成生成，已生成的结果保留，可点「继续全自动」恢复`
             : "这个任务已经结束了，不用再停",
         );
         await fetchData(run.sessionId);
@@ -687,7 +702,7 @@ export function AgentPanel({
         setStopping(false);
       }
     },
-    [fetchData, showToast, stopping],
+    [canvasId, fetchData, showToast, stopping],
   );
 
   const newSession = useCallback(() => {

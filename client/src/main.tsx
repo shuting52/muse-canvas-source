@@ -9,6 +9,7 @@ import {
   LICENSE_STORAGE_KEY,
   redactLicenseSecrets,
 } from "./standalone/licenseClient";
+import { initLiquidGlassRuntime } from "./standalone/liquidGlassRuntime";
 import "./theme.css";
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
@@ -193,12 +194,12 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
     const btnBase: CSSProperties = {
       minHeight: 46,
       padding: "10px 16px",
-      border: "1px solid rgba(255,255,255,0.7)",
+      border: "1px solid rgba(255,255,255,0.8)",
       borderRadius: "999px",
-      boxShadow: "0 8px 18px rgba(90, 184, 255, 0.28), inset 0 1px 0 rgba(255,255,255,0.55)",
+      boxShadow: "0 8px 18px rgba(10, 132, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.7)",
       fontSize: 14,
       fontWeight: 800,
-      color: "#35313E",
+      color: "#374151",
       cursor: "pointer",
       fontFamily: "inherit",
       transition: "transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1)",
@@ -212,24 +213,27 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
           padding: "20px 16px",
           textAlign: "center",
           colorScheme: "light",
-          background: "linear-gradient(165deg, #FFF9FC 0%, #F5F9FF 55%, #FFF9FC 100%)",
-          color: "#35313E",
+          background: "linear-gradient(165deg, #EEF6FF 0%, #F7FBFF 45%, #F1EDFF 100%)",
+          color: "#111827",
           fontFamily:
             '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
         }}
       >
-        <style>{`.canvas-error-btn:active{transform:scale(0.94)!important}`}</style>
+        <style>{`.canvas-error-btn:active{transform:scale(0.95)!important}`}</style>
         <div
           className="muse-q-pop"
+          data-liquid-glass="modal"
           style={{
             width: "100%",
             maxWidth: 460,
             padding: "24px 20px 20px",
             textAlign: "left",
-            background: "#FFFFFF",
-            border: "1px solid rgba(255,255,255,0.9)",
-            borderRadius: 26,
-            boxShadow: "0 24px 56px rgba(90,140,200,0.22), 0 8px 18px rgba(53,49,62,0.08)",
+            background: "linear-gradient(150deg, rgba(255,255,255,0.82) 0%, rgba(247,251,255,0.64) 100%)",
+            border: "1px solid rgba(255,255,255,0.88)",
+            borderRadius: 28,
+            boxShadow: "0 24px 56px rgba(31,77,130,0.22), 0 8px 18px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.96)",
+            backdropFilter: "blur(22px) saturate(180%)",
+            WebkitBackdropFilter: "blur(22px) saturate(180%)",
             boxSizing: "border-box",
           }}
         >
@@ -239,7 +243,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               fontSize: 21,
               fontWeight: 800,
               textAlign: "center",
-              color: "#35313E",
+              color: "#111827",
             }}
           >
             画布没打开
@@ -250,13 +254,13 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               fontSize: 13,
               lineHeight: 1.6,
               textAlign: "center",
-              color: "#766F85",
+              color: "#5B6475",
             }}
           >
             节点和生成好的图片视频都还在，点下面重新打开就能接着用。
           </p>
 
-          <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "#766F85" }}>
+          <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "#5B6475" }}>
             错误信息（已脱敏，可选中复制）
           </p>
           <div
@@ -264,14 +268,14 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             aria-label="已脱敏的错误信息"
             style={{
               padding: "10px 12px",
-              background: "#F8F9FF",
-              border: "1px solid rgba(53,49,62,0.07)",
+              background: "rgba(238, 246, 255, 0.76)",
+              border: "1px solid rgba(17,24,39,0.06)",
               borderRadius: 16,
               fontFamily:
                 "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
               fontSize: 12,
               lineHeight: 1.55,
-              color: "#35313E",
+              color: "#111827",
               whiteSpace: "pre-wrap",
               wordBreak: "break-word",
               maxHeight: 180,
@@ -285,7 +289,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             {this.state.errorFrames ? (
               <>
                 {"\n"}
-                <span style={{ color: "#766F85" }}>{this.state.errorFrames}</span>
+                <span style={{ color: "#5B6475" }}>{this.state.errorFrames}</span>
               </>
             ) : null}
           </div>
@@ -296,7 +300,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               className="canvas-error-btn"
               aria-label="复制报错"
               onClick={() => void this.copyErrorReport()}
-              style={{ ...btnBase, flex: 1, background: "#F5F7FD" }}
+              style={{ ...btnBase, flex: 1, background: "rgba(255,255,255,0.56)" }}
             >
               {this.state.copied ? "已复制 ✓" : "复制报错"}
             </button>
@@ -308,7 +312,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               style={{
                 ...btnBase,
                 flex: 1.35,
-                background: "linear-gradient(180deg, #7AC8FF 0%, #5AB8FF 100%)",
+                background: "linear-gradient(180deg, #5AC8FA 0%, #0A84FF 100%)",
                 color: "#FFFFFF",
               }}
             >
@@ -380,9 +384,12 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.13.7-307-cookie-merge-qbouncy-pool-ui";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.13.8-glass-hq-liquid-glass-fullauto-studio";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
+  // v0.13.8: Glass-HQ/liquid-glass real refraction on supported browsers,
+  // seamless CSS Liquid Glass fallback on older Android WebViews.
+  initLiquidGlassRuntime();
   createRoot(rootEl).render(
     <StrictMode>
       <QueryClientProvider client={spaceQueryClient}>

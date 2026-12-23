@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.13.7（原项目独立版）
+# Muse无限画布 Windows 版 v0.13.8（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.13.8（2026-12-23）**：同步安卓 v0.13.8：Glass-HQ/liquid-glass 全站 Liquid Glass 换肤（真 WebGL2 折射 + CSS 降级）、短剧工作室锁定全自动并统一 Muse 最新模型（muse-video-2.0 / Muse Image / Muse Audio / Muse 脚本 / Muse 文本）、短剧工作室 Liquid Glass 界面与选项胶囊防换行修复；Windows UA 更新为 MuseCanvasWindows/0.13.8。
 
 - **v0.13.7（2026-12-23）**：同步安卓 v0.13.7：Q弹可爱风主题（移除手绘）、307 重定向 Set-Cookie 合并修复、账号池清晰列表（NEW 徽章 / 一键禁用与恢复自动唤醒 / 重复登录自动识别）、卡密可爱动态错误提示（零冷却）；Windows UA 更新为 MuseCanvasWindows/0.13.7。
 - **v0.13.6（2026-12-23）**：同步安卓 v0.13.6：「需重登」账号一键原位重新登录（不新增重复账号、保留原标签/顺序）、修复读取额度提示；Windows UA 更新为 MuseCanvasWindows/0.13.6。

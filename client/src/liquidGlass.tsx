@@ -42,6 +42,7 @@ type GlassSegmentedProps = {
   value: string | null;
   onValueChange?: (value: string) => void;
   "aria-label"?: string;
+  "data-liquid-glass"?: string;
   className?: string;
   children?: ReactNode;
 };
@@ -87,6 +88,7 @@ export function GlassSegmented({
       className={`lg-glass lg-segmented${className ? ` ${className}` : ""}`}
       role={kind === "tabs" ? "tablist" : "radiogroup"}
       aria-label={rest["aria-label"]}
+      data-liquid-glass={rest["data-liquid-glass"]}
     >
       <div className="lg-track">
         {items.map((it) => {
@@ -129,6 +131,7 @@ type GlassTabBarProps = {
   value: string | null;
   onValueChange?: (value: string) => void;
   "aria-label"?: string;
+  "data-liquid-glass"?: string;
   className?: string;
   children?: ReactNode;
 };
@@ -155,6 +158,7 @@ export function GlassTabBar({
       className={`lg-glass lg-tabbar${className ? ` ${className}` : ""}`}
       role="tablist"
       aria-label={rest["aria-label"]}
+      data-liquid-glass={rest["data-liquid-glass"]}
     >
       <div className="lg-track">
         {tabs.map((t) => {

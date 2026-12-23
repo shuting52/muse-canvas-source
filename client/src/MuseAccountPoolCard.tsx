@@ -1,4 +1,4 @@
-// v0.13.7 — 「Muse 账号池」 management card (Q弹可爱风, clean list layout).
+// v0.13.7 → v0.13.8 — 「Muse 账号池」 management card (Liquid Glass, clean list layout).
 //
 // Layout follows the clean multi-account list style: one plump white rounded
 // container with hairline dividers; every account is a single scannable row
@@ -176,11 +176,11 @@ function quotaSummaryText(acc: MusePoolAccount, refreshing: boolean): string {
 }
 
 function quotaBarColor(pct: number | null, exhausted: boolean): string {
-  if (exhausted) return "#FF8FB1";
-  if (pct == null) return "#5ED6A3";
-  if (pct >= 90) return "#FF8FB1";
-  if (pct >= 70) return "#FFD666";
-  return "#5ED6A3";
+  if (exhausted) return "#FF6B8B";
+  if (pct == null) return "#1FB37A";
+  if (pct >= 90) return "#FF6B8B";
+  if (pct >= 70) return "#F5A524";
+  return "#1FB37A";
 }
 
 function loadExpandedIds(): string[] | null {
@@ -466,6 +466,7 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
   return (
     <section
       className={`glass rounded-[24px] p-4 text-[var(--text)] ${className}`}
+      data-liquid-glass="card"
       aria-label="Muse 账号池"
     >
       <button

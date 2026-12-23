@@ -71,8 +71,8 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    // v0.11.3: Q弹可爱风 marshmallow launch surface (#FFF9FC, no flash).
-    private val cBg = Color.parseColor("#FFF9FC")
+    // v0.13.8: Liquid Glass luminous pearl sky launch surface (#EEF6FF, no flash).
+    private val cBg = Color.parseColor("#EEF6FF")
     // v0.11.0: true while KeepAliveService is active — lifecycle hooks must
     // NEVER pause WebView timers / JS execution in that state.
     @Volatile private var keepAliveActive = false
@@ -105,7 +105,7 @@ class MainActivity : Activity() {
         return ASSET_ENTRY
     }
 
-    // v0.11.3: Q弹 marshmallow launch surface (#FFF9FC) + dark system-bar icons so
+    // v0.13.8: Liquid Glass pearl-sky launch surface (#EEF6FF) + dark system-bar icons so
     // the hand-drawn sketchbook Home Page has no blue/dark flash and the clock/battery
     // glyphs stay legible against cream. API 30+ uses WindowInsetsController, API 26–29
     // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
@@ -229,8 +229,8 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:#FFF9FC;color:#35313E;font-family:sans-serif;padding:24px;text-align:center}
-                        h1{font-size:20px;margin:0 0 10px}p{color:#766F85;font-size:14px;line-height:1.8;margin:0}
+                        background:linear-gradient(165deg,#EEF6FF 0%,#F7FBFF 48%,#F1EDFF 100%);color:#111827;font-family:sans-serif;padding:24px;text-align:center}
+                        h1{font-size:20px;margin:0 0 10px;color:#111827}p{color:#5B6475;font-size:14px;line-height:1.8;margin:0}
                         code{color:#1F5F87}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
                         <p>APK 里缺少 <code>assets/web/index.html</code>。<br>
