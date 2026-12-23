@@ -39,7 +39,15 @@
 // API Key 设置, 后端设置, 离线提示 + 登录 Muse.ai.
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { KeepAliveStatusCard, LicenseStatusCard } from "./LicenseGateModal";
+import {
+  KeepAliveDetails,
+  LicenseStatusDetails,
+  keepAliveRowSubtitle,
+  useKeepAlive,
+  useLicenseStatus,
+} from "./LicenseGateModal";
+import { SettingsModal } from "./settingsModals";
+import museLogo from "./assets/muse-logo.png";
 import { actionFields } from "./standalone/fields";
 import { fileToBase64 } from "./standalone/client";
 import {
@@ -890,6 +898,9 @@ export function HomePage({
   const { tier } = useDeviceTier();
   const { muse, refreshing: museRefreshing, refresh: refreshMuse } = useMuseAuth();
   const { summary: poolSummary } = useAccountPool();
+  // v0.14.1: live status for the grouped Settings rows + their independent modals.
+  const licenseStatus = useLicenseStatus();
+  const keepAliveState = useKeepAlive();
   // v0.9.6: account-pool notices (e.g. quota failover toast) shown as banner.
   const [poolNotice, setPoolNotice] = useState("");
   useEffect(() => {
@@ -902,8 +913,10 @@ export function HomePage({
     return unsub;
   }, []);
   const [tab, setTab] = useState<HomeTab>("home");
-  // v0.10.1: 设置页「直连模式」默认折叠收纳（与账号池卡片一致，打开设置页清爽可扫）。
-  const [directOpen, setDirectOpen] = useState(false);
+  // v0.14.1: grouped Settings rows each open their own independent Liquid Glass modal.
+  const [settingsModal, setSettingsModal] = useState<
+    "direct" | "pool" | "license" | "keepalive" | null
+  >(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // Scroll-aware bottom tab bar: the GlassTabBar docks away while the list
   // scrolls down and springs back on scroll-up / near the top / tab tap.
@@ -975,7 +988,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.0");
+  const [versionName, setVersionName] = useState("0.14.1");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1116,7 +1129,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.0");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.1");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1198,6 +1211,7 @@ export function HomePage({
 
   const switchTab = useCallback((next: HomeTab) => {
     setTab(next);
+    setSettingsModal(null);
     setQuery("");
     setMenuOpen(false);
     tabbarMinimizedRef.current = false;
@@ -3178,7 +3192,20 @@ export function HomePage({
     </>
   );
 
-  const renderMeView = () => (
+  const renderMeView = () => {
+    const directSubtitle = muse.loggedIn
+      ? poolSummary.total > 0
+        ? `已登录 · 账号 ${poolSummary.total}`
+        : `已登录${muse.profile.name ? ` · ${muse.profile.name}` : ""}`
+      : "未登录 · 点击登录";
+    const poolSubtitle =
+      poolSummary.total > 0
+        ? `可用 ${poolSummary.available} / 共 ${poolSummary.total}${
+            poolSummary.activeLabel ? ` · 当前：${poolSummary.activeLabel}` : ""
+          }`
+        : "暂无账号 · 点击添加";
+    const keepAliveSubtitle = keepAliveRowSubtitle(keepAliveState);
+    return (
     <>
       <section className="mt-5 flex items-center gap-3.5" aria-label="应用信息">
         <BrandMark size={54} className="shadow-[0_6px_18px_rgba(15,122,245,0.20)]" />
@@ -3187,125 +3214,72 @@ export function HomePage({
         </div>
       </section>
 
-      {/* v0.10.1: 直连模式折叠收纳（默认收起） */}
+      {/* v0.14.1: ONE grouped Liquid Glass card (Figure-1 style) — every row
+          opens its own independent Liquid Glass modal window. */}
       <section
-        id="home-direct"
-        className="scroll-mt-24 mt-4 rounded-[24px] border border-cyan-300/20 bg-gradient-to-br from-cyan-400/[0.10] via-white/[0.03] to-violet-400/[0.08] p-4"
+        className="settings-group mt-4 overflow-hidden"
         data-liquid-glass="card"
-        aria-label="Muse.ai 账号"
+        aria-label="账号与授权"
       >
         <button
           type="button"
-          aria-expanded={directOpen}
-          aria-label="直连模式（展开或收起）"
-          onClick={() => setDirectOpen((v) => !v)}
-          className="flex min-h-11 w-full items-center gap-2.5 text-left"
+          aria-label="打开直连模式"
+          onClick={() => setSettingsModal("direct")}
+          className="settings-row border-b border-white/[0.06]"
         >
-          <span
-            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-              muse.loggedIn && muse.spaceAccess
-                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
-                : muse.loggedIn
-                  ? "bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.8)]"
-                  : "bg-white/25"
-            }`}
-          />
-          <span className="text-sm font-bold text-white">直连模式</span>
-          <span
-            className={`min-w-0 flex-1 truncate text-right text-[11px] font-semibold ${
-              muse.loggedIn ? "text-cyan-200" : "text-white/45"
-            }`}
-          >
-            {muse.loggedIn
-              ? `已登录${muse.profile.name ? ` · ${muse.profile.name}` : ""}`
-              : "未登录"}
+          <span className="settings-badge settings-badge--blue" aria-hidden="true">
+            <span className="settings-live-dot" />
           </span>
-          <span
-            aria-hidden="true"
-            className={`shrink-0 text-white/40 transition-transform duration-200 ${
-              directOpen ? "rotate-180" : ""
-            }`}
-          >
-            <IconChevronDown size={16} />
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-white">直连模式</span>
+            <span className="block truncate text-xs text-white/40">{directSubtitle}</span>
           </span>
+          <span className="settings-chevron" aria-hidden="true">›</span>
         </button>
-        {directOpen && (
-          <div className="mt-2 border-t border-white/[0.08] pt-3">
-            {poolSummary.total > 0 && poolSummary.activeLabel && (
-              <p
-                className="mb-2 text-[11px] font-semibold text-cyan-200"
-                aria-label={`账号池当前账号 ${poolSummary.activeLabel}，可用 ${poolSummary.available} / 共 ${poolSummary.total}`}
-              >
-                当前账号：「{poolSummary.activeLabel}」 · 可用 {poolSummary.available} / 共 {poolSummary.total}
-              </p>
-            )}
-            <div className="flex flex-wrap items-center gap-2">
-              {muse.loggedIn ? (
-                <>
-                  <button
-                    type="button"
-                    aria-label="重新检测 Muse.ai 登录态"
-                    disabled={museRefreshing}
-                    onClick={refreshMuse}
-                    className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-white disabled:opacity-60"
-                  >
-                    {museRefreshing ? "检测中…" : "重新检测"}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="退出 Muse.ai 登录"
-                    onClick={() => {
-                      logoutMuse();
-                      refreshMuse();
-                    }}
-                    className="min-h-10 rounded-full border border-white/15 px-4 text-sm text-white/75"
-                  >
-                    退出登录
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  aria-label="登录 Muse.ai"
-                  disabled={museBusy}
-                  onClick={startMuseLogin}
-                  className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.22)] disabled:opacity-60"
-                >
-                  <MuseCloudIcon size={16} />
-                  {museBusy ? "正在打开 Muse.ai 登录…" : "登录 Muse.ai"}
-                </button>
-              )}
-              {muse.loggedIn && muse.spaceAccess && (
-                <a
-                  href={getMuseSpaceUrl(muse.spaceSlug || getMuseSpaceSlug())}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs text-cyan-200/80 underline underline-offset-2"
-                >
-                  在浏览器打开空间
-                </a>
-              )}
-            </div>
-            {!muse.loggedIn && !hasNativeMuseBridge() && (
-              <p className="mt-2.5 text-[11px] leading-relaxed text-white/35">
-                安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
-              </p>
-            )}
-            <MuseCredentialImport className="mt-2.5" showAccountPool={false} />
-          </div>
-        )}
+        <button
+          type="button"
+          aria-label="打开 Muse 账号池"
+          onClick={() => setSettingsModal("pool")}
+          className="settings-row border-b border-white/[0.06]"
+        >
+          <span className="settings-badge settings-badge--muse" aria-hidden="true">
+            <img src={museLogo} alt="" className="h-5 w-5 rounded-[6px] object-cover" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-white">Muse 账号池</span>
+            <span className="block truncate text-xs text-white/40">{poolSubtitle}</span>
+          </span>
+          <span className="settings-chevron" aria-hidden="true">›</span>
+        </button>
+        <button
+          type="button"
+          aria-label="打开授权状态"
+          onClick={() => setSettingsModal("license")}
+          className="settings-row border-b border-white/[0.06]"
+        >
+          <span className="settings-badge settings-badge--emerald" aria-hidden="true">钥</span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-white">授权状态</span>
+            <span className="block truncate text-xs text-white/40">{licenseStatus.subtitle}</span>
+          </span>
+          <span className="settings-chevron" aria-hidden="true">›</span>
+        </button>
+        <button
+          type="button"
+          aria-label="打开后台保活"
+          onClick={() => setSettingsModal("keepalive")}
+          className="settings-row"
+        >
+          <span className="settings-badge settings-badge--amber" aria-hidden="true">
+            <IconBolt size={18} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-white">后台保活</span>
+            <span className="block truncate text-xs text-white/40">{keepAliveSubtitle}</span>
+          </span>
+          <span className="settings-chevron" aria-hidden="true">›</span>
+        </button>
       </section>
-
-      {/* v0.9.6: multi-account Muse pool + automatic quota failover */}
-      <div id="home-account-pool" className="scroll-mt-24">
-        <MuseAccountPoolCard className="mt-4" />
-      </div>
-
-      {/* v0.11.0: card-key license status + Android background keep-alive whitelist */}
-      <div id="home-license" className="scroll-mt-24">
-        <LicenseStatusCard />
-      </div>
-      <KeepAliveStatusCard />
 
       {/* Settings list */}
       <section className="mt-4 overflow-hidden rounded-[24px] border border-white/[0.08] bg-white/[0.04]" aria-label="连接与设置">
@@ -3313,7 +3287,7 @@ export function HomePage({
           type="button"
           aria-label="打开后端设置"
           onClick={() => setBackendOpen(true)}
-          className="flex min-h-14 w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.04]"
+          className="settings-row border-b border-white/[0.06]"
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-cyan-300/15 text-cyan-200">
             <IconSliders size={17} />
@@ -3336,7 +3310,7 @@ export function HomePage({
           type="button"
           aria-label="打开 API Key 设置中心"
           onClick={() => setApiKeysOpen(true)}
-          className="flex min-h-14 w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.04]"
+          className="settings-row border-b border-white/[0.06]"
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet-300/15 text-violet-200">
             <IconBolt size={17} />
@@ -3351,7 +3325,7 @@ export function HomePage({
           type="button"
           aria-label="打开三端下载"
           onClick={() => setDownloadsOpen(true)}
-          className="flex min-h-14 w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.04]"
+          className="settings-row border-b border-white/[0.06]"
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-sky-300/15 text-sky-200">
             <IconDownload size={17} />
@@ -3367,7 +3341,7 @@ export function HomePage({
             type="button"
             aria-label="检查应用内更新"
             onClick={() => window.MuseAndroid?.checkUpdate?.()}
-            className="flex min-h-14 w-full items-center gap-3 border-b border-white/[0.06] px-4 py-3 text-left transition hover:bg-white/[0.04]"
+            className="settings-row border-b border-white/[0.06]"
           >
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-emerald-300/15 text-emerald-200">
               <IconDownload size={17} />
@@ -3388,7 +3362,7 @@ export function HomePage({
             const target = canvases.find((c) => c.publishPendingCount > 0) ?? canvases[0];
             if (target) openMine(target, { openPublish: true });
           }}
-          className="flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-white/[0.04] disabled:opacity-40"
+          className="settings-row disabled:opacity-40"
         >
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-rose-400/15 text-rose-200">
             <IconFilm size={17} />
@@ -3408,7 +3382,8 @@ export function HomePage({
         </button>
       </section>
     </>
-  );
+    );
+  };
 
 
   return (
@@ -3581,6 +3556,124 @@ export function HomePage({
           </GlassTabBar>
         </div>
       </div>
+
+      {/* v0.14.1: independent Liquid Glass modal windows for the 4 grouped Settings rows */}
+      {settingsModal === "direct" && (
+        <SettingsModal
+          title="直连模式"
+          ariaLabel="直连模式窗口"
+          testId="direct"
+          onClose={() => setSettingsModal(null)}
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#0a84ff]">
+            <span
+              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                muse.loggedIn && muse.spaceAccess
+                  ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]"
+                  : muse.loggedIn
+                    ? "bg-cyan-300 shadow-[0_0_8px_rgba(34,211,238,0.8)]"
+                    : "bg-white/25"
+              }`}
+            />
+            {muse.loggedIn
+              ? `已登录${muse.profile.name ? ` · ${muse.profile.name}` : ""}${
+                  muse.spaceAccess ? " · 空间可用" : " · 直连模式就绪（无需空间）"
+                }`
+              : "未登录 · 登录 Muse.ai 后即可直连使用"}
+          </div>
+          {poolSummary.total > 0 && poolSummary.activeLabel && (
+            <p
+              className="mt-2 text-[11px] font-semibold text-cyan-200"
+              aria-label={`账号池当前账号 ${poolSummary.activeLabel}，可用 ${poolSummary.available} / 共 ${poolSummary.total}`}
+            >
+              当前账号：「{poolSummary.activeLabel}」 · 可用 {poolSummary.available} / 共 {poolSummary.total}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {muse.loggedIn ? (
+              <>
+                <button
+                  type="button"
+                  aria-label="重新检测 Muse.ai 登录态"
+                  disabled={museRefreshing}
+                  onClick={refreshMuse}
+                  className="min-h-10 rounded-full bg-cyan-300 px-4 text-sm font-bold text-white disabled:opacity-60"
+                >
+                  {museRefreshing ? "检测中…" : "重新检测"}
+                </button>
+                <button
+                  type="button"
+                  aria-label="退出 Muse.ai 登录"
+                  onClick={() => {
+                    logoutMuse();
+                    refreshMuse();
+                  }}
+                  className="muse-soft-btn min-h-10 rounded-full px-4 text-sm text-white/75"
+                >
+                  退出登录
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                aria-label="登录 Muse.ai"
+                disabled={museBusy}
+                onClick={startMuseLogin}
+                className="flex min-h-11 items-center gap-2 rounded-full bg-gradient-to-r from-[#33A8FF] to-[#0F7AF5] px-5 text-sm font-bold text-white shadow-[0_6px_18px_rgba(15,122,245,0.22)] disabled:opacity-60"
+              >
+                <MuseCloudIcon size={16} />
+                {museBusy ? "正在打开 Muse.ai 登录…" : "登录 Muse.ai"}
+              </button>
+            )}
+            {muse.loggedIn && muse.spaceAccess && (
+              <a
+                href={getMuseSpaceUrl(muse.spaceSlug || getMuseSpaceSlug())}
+                target="_blank"
+                rel="noreferrer"
+                className="text-xs text-cyan-200/80 underline underline-offset-2"
+              >
+                在浏览器打开空间
+              </a>
+            )}
+          </div>
+          {!muse.loggedIn && !hasNativeMuseBridge() && (
+            <p className="mt-2.5 text-[11px] leading-relaxed text-white/35">
+              安卓 / Windows App 内可一键登录并自动识别；网页版浏览器无法在站外读取 muse.ai 登录态，请在 App 内登录或使用后端地址。
+            </p>
+          )}
+          <MuseCredentialImport className="mt-3" showAccountPool={false} />
+        </SettingsModal>
+      )}
+      {settingsModal === "pool" && (
+        <SettingsModal
+          title="Muse 账号池"
+          ariaLabel="Muse 账号池窗口"
+          testId="pool"
+          onClose={() => setSettingsModal(null)}
+        >
+          <MuseAccountPoolCard variant="modal" />
+        </SettingsModal>
+      )}
+      {settingsModal === "license" && (
+        <SettingsModal
+          title="授权状态"
+          ariaLabel="授权状态窗口"
+          testId="license"
+          onClose={() => setSettingsModal(null)}
+        >
+          <LicenseStatusDetails status={licenseStatus} compact />
+        </SettingsModal>
+      )}
+      {settingsModal === "keepalive" && (
+        <SettingsModal
+          title="后台保活"
+          ariaLabel="后台保活窗口"
+          testId="keepalive"
+          onClose={() => setSettingsModal(null)}
+        >
+          <KeepAliveDetails state={keepAliveState} compact />
+        </SettingsModal>
+      )}
 
       {/* v0.9.6: account-pool notice banner (quota auto-switch etc.) */}
       {poolNotice && (
@@ -4189,7 +4282,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.0</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.1</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

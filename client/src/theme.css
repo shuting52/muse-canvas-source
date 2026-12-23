@@ -575,6 +575,80 @@ button {
   align-items: stretch;
   min-width: 0;
 }
+/* v0.14.1: ONE real sliding glass lens pill behind the active tab/segment.
+   Positioned absolutely (pointer-events none), driven by GPU-composited
+   transform: translate3d(...) + elastic spring curves — pure CSS, no WebGL. */
+.lg-lens {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  display: block;
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, width;
+}
+.lg-lens-seg {
+  opacity: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(232, 243, 255, 0.82) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  box-shadow:
+    0 4px 12px rgba(10, 132, 255, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  transition:
+    transform 0.42s cubic-bezier(0.32, 1.24, 0.42, 1),
+    width 0.34s cubic-bezier(0.32, 1.24, 0.42, 1),
+    opacity 0.16s ease;
+}
+.lg-lens-seg.is-ready {
+  opacity: 1;
+}
+.lg-tabbar .lg-track {
+  position: relative;
+}
+.lg-lens-tab {
+  opacity: 0;
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.28) 0%, rgba(0, 122, 255, 0.16) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    0 4px 14px rgba(0, 122, 255, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62);
+  transform: translate3d(var(--lens-x, 0px), 0, 0) scale(var(--lens-sx, 1), var(--lens-sy, 1));
+  transform-origin: center center;
+  transition:
+    transform 0.42s cubic-bezier(0.32, 1.24, 0.42, 1),
+    width 0.34s cubic-bezier(0.32, 1.24, 0.42, 1),
+    opacity 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    filter 0.18s ease;
+}
+/* Pressed: lens swells slightly, brighter specular rim + blue refraction sheen. */
+.lg-tabbar.is-pressing .lg-lens-tab {
+  --lens-sx: 1.06;
+  --lens-sy: 1.09;
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.36) 0%, rgba(90, 200, 250, 0.28) 100%);
+  border-color: rgba(255, 255, 255, 0.95);
+  box-shadow:
+    0 8px 20px rgba(0, 122, 255, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(0, 122, 255, 0.18);
+  filter: brightness(1.05) saturate(1.15);
+}
+/* While dragging the lens follows the finger 1:1 (no transition lag). */
+.lg-tabbar.is-dragging .lg-lens-tab {
+  transition:
+    opacity 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    filter 0.18s ease;
+}
+.lg-tabbar .lg-tab-item.lg-tab-preview {
+  color: #007aff;
+}
 .lg-item {
   position: relative;
   z-index: 1;
@@ -631,6 +705,12 @@ button {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.94) 0%, rgba(232, 243, 255, 0.82) 100%);
   color: #0a6fd6;
 }
+/* v0.14.1: with the real sliding lens behind the segment, the active button
+   itself keeps only its blue text — the lens carries the glass pill. */
+.lg-segmented.has-lens .lg-segment-item.lg-active {
+  background: transparent;
+  box-shadow: none;
+}
 
 /* ---------- Bottom tab bar (floating Liquid Glass capsule) ---------- */
 .home-tabbar-dock {
@@ -667,7 +747,8 @@ button {
   box-shadow: var(--lg-glass-shadow);
   -webkit-backdrop-filter: var(--lg-glass-blur);
   backdrop-filter: var(--lg-glass-blur);
-  touch-action: manipulation;
+  /* v0.14.1: horizontal pointer-drag / scrub across the 4 tabs. */
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -687,11 +768,9 @@ button {
   color: #5b6475;
 }
 .lg-tabbar .lg-tab-item.lg-active {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(226, 241, 255, 0.84) 100%);
-  color: var(--lg-tab-selected-color, #0a6fd6);
-  box-shadow:
-    0 4px 14px rgba(10, 132, 255, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  background: transparent;
+  color: var(--lg-tab-selected-color, #007aff);
+  box-shadow: none;
 }
 .lg-tabbar .lg-tab-icon {
   display: grid;
@@ -1122,6 +1201,22 @@ button {
     0 4px 12px rgba(0, 122, 255, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.86);
 }
+/* v0.14.1: the real sliding lens pill (tab bar + segmented controls) owns the
+   glass pill; active buttons stay transparent with apple-blue text. */
+.lg-app .lg-segmented.has-lens .lg-segment-item.lg-active,
+.lg-app .lg-tabbar .lg-tab-item.lg-active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: #007aff;
+}
+.lg-app .lg-segmented.has-lens .lg-lens-seg {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(214, 233, 255, 0.42) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow:
+    0 4px 12px rgba(0, 122, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
 
 .lg-app .lg-chip-scroll .lg-glass {
   background: var(--lg-glass-fill);
@@ -1153,16 +1248,8 @@ button {
   border: 1px solid transparent;
   border-radius: 999px;
 }
-.lg-app .lg-tabbar .lg-tab-item.lg-active {
-  background: linear-gradient(180deg, rgba(0, 122, 255, 0.28) 0%, rgba(0, 122, 255, 0.16) 100%);
-  color: #007aff;
-  border-color: rgba(255, 255, 255, 0.72);
-  box-shadow:
-    0 4px 14px rgba(0, 122, 255, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.62);
-}
 .lg-app .lg-tabbar .lg-tab-item:active {
-  background: rgba(0, 122, 255, 0.14);
+  background: transparent;
 }
 
 /* ---------- Typography: slate ink #111827 → #374151 muted #5B6475 ---------- */
@@ -1921,12 +2008,17 @@ button {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
 }
 
-/* Toggle switch (iOS blue pill). */
+/* Toggle switch (iOS Liquid Glass pill, v0.14.1): plump track + elastic
+   translate3d thumb slide + subtle squash/stretch while pressed. */
 .muse-switch {
+  position: relative;
+  width: 46px;
+  height: 28px;
+  padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.7);
   background: rgba(17, 24, 39, 0.12);
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
-  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease, transform 0.18s ease;
 }
 .muse-switch.is-on {
   background: linear-gradient(180deg, #5ac8fa 0%, #0a84ff 100%);
@@ -1934,8 +2026,28 @@ button {
   box-shadow: 0 4px 10px rgba(10, 132, 255, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 .muse-switch-knob {
-  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22);
-  transition: left 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform 0.36s cubic-bezier(0.34, 1.56, 0.64, 1),
+    width 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  will-change: transform, width;
+}
+.muse-switch.is-on .muse-switch-knob {
+  transform: translate3d(20px, 0, 0);
+}
+/* Pressed: thumb widens (squash/stretch) and stays inside the track. */
+.muse-switch:active .muse-switch-knob {
+  width: 27px;
+}
+.muse-switch.is-on:active .muse-switch-knob {
+  transform: translate3d(15px, 0, 0);
 }
 
 /* Pool buttons — glass capsules with white specular rim + springy press. */
@@ -2136,6 +2248,7 @@ button {
   backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 .studio-panel .studio-tabbar {
+  position: relative;
   background: rgba(255, 255, 255, 0.22);
   border: 1px solid rgba(255, 255, 255, 0.58);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.74);
@@ -2146,11 +2259,38 @@ button {
   color: #3f4756;
   border: 1px solid transparent;
 }
+/* v0.14.1: smooth sliding white glass pill indicator behind the active tab
+   (elastic translate3d spring, same motion as the bottom tab bar lens). */
+.studio-tab-lens {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  z-index: 0;
+  display: block;
+  border-radius: 12px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(224, 240, 255, 0.62) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow:
+    0 4px 12px rgba(0, 122, 255, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+  transition:
+    transform 0.42s cubic-bezier(0.32, 1.24, 0.42, 1),
+    width 0.34s cubic-bezier(0.32, 1.24, 0.42, 1),
+    opacity 0.16s ease;
+  will-change: transform, width;
+}
+.studio-tab-lens.is-ready {
+  opacity: 1;
+}
 .studio-panel .studio-tab.is-active {
-  background: linear-gradient(180deg, rgba(0, 122, 255, 0.22) 0%, rgba(0, 122, 255, 0.12) 100%);
+  background: transparent;
   color: #007aff;
-  border-color: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 4px 12px rgba(0, 122, 255, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.62);
+  border-color: transparent;
+  box-shadow: none;
 }
 .studio-panel .studio-input {
   background: rgba(255, 255, 255, 0.22);
@@ -2282,6 +2422,222 @@ button {
   .muse-danger-btn:active:not(:disabled),
   .studio-chip:active,
   .studio-cta:active:not(:disabled) {
+    transform: none !important;
+  }
+}
+
+/* ---------- v0.14.1: grouped Settings card + independent Liquid Glass modals ---------- */
+/* One clean grouped card (rounded pastel icon badge + title + 1-line subtitle
+   + right chevron, hairline white dividers) matching the reference list. */
+.lg-app .settings-group {
+  background: var(--lg-glass-fill-regular);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
+  border-radius: 26px;
+  box-shadow:
+    0 20px 44px rgba(15, 23, 42, 0.2),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+}
+.settings-row {
+  display: flex;
+  min-height: 58px;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 1rem;
+  text-align: left;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition:
+    transform 0.2s cubic-bezier(0.32, 1.24, 0.42, 1),
+    background-color 0.16s ease;
+}
+.settings-row:active:not(:disabled) {
+  transform: scale(0.985);
+  background-color: rgba(255, 255, 255, 0.28);
+}
+.settings-row:focus-visible {
+  outline: 2px solid rgba(0, 122, 255, 0.5);
+  outline-offset: -2px;
+}
+.settings-row:disabled {
+  opacity: 0.4;
+}
+.settings-badge {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 3px 8px rgba(15, 23, 42, 0.1);
+}
+.settings-badge--blue {
+  background: linear-gradient(160deg, #e3f2ff 0%, #c4e3ff 100%);
+  color: #0a84ff;
+}
+.settings-badge--muse {
+  background: linear-gradient(160deg, #f4f9ff 0%, #dcecff 100%);
+  color: #0a84ff;
+}
+.settings-badge--emerald {
+  background: linear-gradient(160deg, #4fd39a 0%, #1fb37a 100%);
+  color: #ffffff;
+  box-shadow: 0 5px 12px rgba(31, 179, 122, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.settings-badge--amber {
+  background: linear-gradient(160deg, #ffd76a 0%, #f5a524 100%);
+  color: #8a5300;
+  box-shadow: 0 5px 12px rgba(245, 165, 36, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.settings-live-dot {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 30%, #7cc8ff 0%, #0a84ff 72%);
+  box-shadow:
+    0 0 10px rgba(10, 132, 255, 0.62),
+    0 0 0 3px rgba(10, 132, 255, 0.14);
+}
+.settings-chevron {
+  flex-shrink: 0;
+  font-size: 19px;
+  line-height: 1;
+  color: #8a94a6;
+}
+
+/* Independent modal window: soft scrim + crisp rounded frosted white sheet. */
+@keyframes lg-modal-scrim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes lg-modal-sheet-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+.lg-modal-scrim {
+  background: rgba(15, 23, 42, 0.22);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  animation: lg-modal-scrim-in 0.18s ease-out both;
+}
+.lg-modal-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(400px, 100%);
+  max-height: 82vh;
+  overflow: hidden;
+  border-radius: 28px;
+  background: var(--lg-glass-fill-regular);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
+  box-shadow:
+    0 28px 60px rgba(15, 23, 42, 0.26),
+    0 8px 20px rgba(15, 23, 42, 0.12),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  color: #111827;
+  transform-origin: center bottom;
+  animation: lg-modal-sheet-in 0.3s cubic-bezier(0.32, 1.24, 0.42, 1) both;
+}
+.lg-modal-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 14px 14px 10px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.55);
+}
+.lg-modal-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #111827;
+}
+.lg-modal-close {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 2px 8px rgba(31, 77, 130, 0.08);
+  color: #374151;
+  transition: transform 0.2s cubic-bezier(0.32, 1.24, 0.42, 1), background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-modal-close:active {
+  transform: scale(0.92);
+  background: rgba(226, 241, 255, 0.88);
+}
+.lg-modal-body {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 14px 16px 18px;
+  scrollbar-width: none;
+}
+.lg-modal-body::-webkit-scrollbar {
+  display: none;
+}
+.lg-modal-sheet .muse-pool-embedded {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-modal-scrim,
+  .lg-modal-sheet,
+  .settings-row,
+  .settings-row:active:not(:disabled),
+  .lg-lens-tab,
+  .lg-lens-seg,
+  .studio-tab-lens,
+  .muse-switch,
+  .muse-switch-knob {
+    animation: none !important;
+    transition: none !important;
+  }
+  .settings-row:active:not(:disabled) {
     transform: none !important;
   }
 }

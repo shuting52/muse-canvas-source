@@ -213,11 +213,21 @@ function defaultExpandedIds(pool: MuseAccountPool): string[] {
   return out;
 }
 
-export function MuseAccountPoolCard({ className = "" }: { className?: string }) {
+export function MuseAccountPoolCard({
+  className = "",
+  variant = "card",
+}: {
+  className?: string;
+  /** v0.14.1: "modal" renders the full pool controls always-open inside its own settings modal sheet. */
+  variant?: "card" | "modal";
+}) {
   const { pool, summary } = useAccountPool();
   // v0.10.1: collapsed by default so the 设置 page stays clean and scannable;
   // background stale-quota refresh still runs while collapsed.
-  const [open, setOpen] = useState(false);
+  // v0.14.1: inside the independent 「Muse 账号池」 modal the body is always open.
+  const isModal = variant === "modal";
+  const [openState, setOpenState] = useState(false);
+  const open = isModal || openState;
   const [expandedIds, setExpandedIds] = useState<string[]>(() => loadExpandedIds() ?? []);
   const expandedTouched = useRef(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -465,49 +475,51 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
 
   return (
     <section
-      className={`glass rounded-[24px] p-4 text-[var(--text)] ${className}`}
-      data-liquid-glass="card"
+      className={`${isModal ? "muse-pool-embedded" : "glass rounded-[24px] p-4"} text-[var(--text)] ${className}`}
+      data-liquid-glass={isModal ? undefined : "card"}
       aria-label="Muse 账号池"
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label="Muse 账号池（展开或收起）"
-        onClick={() => setOpen((v) => !v)}
-        className="flex min-h-11 w-full items-center gap-2 text-left"
-      >
-        <img
-          src={museLogo}
-          alt="Muse"
-          className="h-7 w-7 shrink-0 rounded-[10px] object-cover"
-        />
-        <span className="text-sm font-bold text-white">Muse 账号池</span>
-        <span
-          className="muse-pill muse-pill--sky shrink-0"
-          aria-label={`可用账号 ${summary.available} / 共 ${summary.total}`}
+      {!isModal && (
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-label="Muse 账号池（展开或收起）"
+          onClick={() => setOpenState((v) => !v)}
+          className="flex min-h-11 w-full items-center gap-2 text-left"
         >
-          可用 {summary.available} / 共 {summary.total}
-        </span>
-        {summary.activeLabel ? (
-          <span className="min-w-0 flex-1 truncate text-right text-[11px] text-white/50">
-            当前：{summary.activeLabel}
+          <img
+            src={museLogo}
+            alt="Muse"
+            className="h-7 w-7 shrink-0 rounded-[10px] object-cover"
+          />
+          <span className="text-sm font-bold text-white">Muse 账号池</span>
+          <span
+            className="muse-pill muse-pill--sky shrink-0"
+            aria-label={`可用账号 ${summary.available} / 共 ${summary.total}`}
+          >
+            可用 {summary.available} / 共 {summary.total}
           </span>
-        ) : (
-          <span className="flex-1" />
-        )}
-        <span
-          aria-hidden="true"
-          className={`shrink-0 text-white/40 transition-transform duration-200 ${
-            open ? "rotate-180" : ""
-          }`}
-        >
-          <IconChevronDown size={16} />
-        </span>
-      </button>
+          {summary.activeLabel ? (
+            <span className="min-w-0 flex-1 truncate text-right text-[11px] text-white/50">
+              当前：{summary.activeLabel}
+            </span>
+          ) : (
+            <span className="flex-1" />
+          )}
+          <span
+            aria-hidden="true"
+            className={`shrink-0 text-white/40 transition-transform duration-200 ${
+              open ? "rotate-180" : ""
+            }`}
+          >
+            <IconChevronDown size={16} />
+          </span>
+        </button>
+      )}
 
       {open && (
         <>
-          <div className="mt-3 flex items-center gap-2">
+          <div className={`${isModal ? "mt-0" : "mt-3"} flex items-center gap-2`}>
             {pool.accounts.length >= 2 && (
               <button
                 type="button"
@@ -539,16 +551,11 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
               aria-checked={pool.autoSwitchOnQuota}
               aria-label="额度不足自动切换下一个号"
               onClick={() => setAutoSwitchOnQuota(!pool.autoSwitchOnQuota)}
-              className={`muse-switch relative h-6 w-11 shrink-0 rounded-full transition ${
+              className={`muse-switch relative shrink-0 rounded-full ${
                 pool.autoSwitchOnQuota ? "is-on" : ""
               }`}
             >
-              <span
-                className={`muse-switch-knob absolute top-0.5 rounded-full bg-white transition-all ${
-                  pool.autoSwitchOnQuota ? "left-[22px]" : "left-0.5"
-                }`}
-                style={{ width: 18, height: 18 }}
-              />
+              <span className="muse-switch-knob rounded-full" />
             </button>
           </div>
 

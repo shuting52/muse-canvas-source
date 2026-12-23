@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.14.0（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.1（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.14.1（2026-12-23）**：同步安卓 v0.14.1：设置页「直连模式 / Muse 账号池 / 授权状态 / 后台保活」合并为一张分组玻璃卡片，每行打开独立液态玻璃弹窗；底栏真实滑动镜头 + 手指拖动液态玻璃交互（纯 CSS + pointer 手势）、分段选项卡滑动指示条、弹性开关、按压反馈；Windows UA 更新为 MuseCanvasWindows/0.14.1。
 
 - **v0.14.0（2026-12-23）**：同步安卓 v0.14.0：关闭会崩溃的 WebGL2 液态玻璃引擎（改纯 CSS 液态玻璃，修复 vivo 真机黑带 / 卡片截断 / 底栏塌陷）、移除底部放大镜（🔍）搜索气泡按钮只保留居中胶囊底栏、实景沙丘山脊壁纸保留；Windows UA 更新为 MuseCanvasWindows/0.14.0。
 

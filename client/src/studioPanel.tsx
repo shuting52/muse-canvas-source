@@ -11,7 +11,7 @@
 // audio → Muse Audio, script → Muse 脚本, text → Muse 文本). A clean
 // 「停止全自动」 button in the Agent panel cancels the run at any time.
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api } from "./api";
@@ -89,6 +89,34 @@ export function StudioPanel({
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  // v0.14.1: sliding white glass pill indicator behind the active source tab
+  // (elastic translate3d spring, same motion as the bottom tab bar lens).
+  const tabbarRef = useRef<HTMLDivElement | null>(null);
+  const tabEls = useRef<Map<StudioSourceKind, HTMLButtonElement>>(new Map());
+  const [tabLens, setTabLens] = useState<{ x: number; w: number } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const el = tabEls.current.get(sourceKind);
+      if (!el) return;
+      const x = el.offsetLeft;
+      const w = el.offsetWidth;
+      setTabLens((prev) => (prev && prev.x === x && prev.w === w ? prev : { x, w }));
+    };
+    place();
+    const bar = tabbarRef.current;
+    let ro: ResizeObserver | undefined;
+    if (bar && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(place);
+      ro.observe(bar);
+    }
+    window.addEventListener("resize", place);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", place);
+    };
+  }, [open, sourceKind]);
 
   if (!open) return null;
 
@@ -277,10 +305,24 @@ export function StudioPanel({
 
       <div className="agent-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         {/* four starting points */}
-        <div className="studio-tabbar grid grid-cols-4 gap-1 rounded-2xl p-1" role="tablist" aria-label="短剧起点">
+        <div
+          ref={tabbarRef}
+          className="studio-tabbar relative grid grid-cols-4 gap-1 rounded-2xl p-1"
+          role="tablist"
+          aria-label="短剧起点"
+        >
+          <span
+            aria-hidden="true"
+            className={`studio-tab-lens${tabLens ? " is-ready" : ""}`}
+            style={tabLens ? { transform: `translate3d(${tabLens.x}px, 0, 0)`, width: `${tabLens.w}px` } : undefined}
+          />
           {SOURCE_TABS.map((tab) => (
             <button
               key={tab.kind}
+              ref={(el) => {
+                if (el) tabEls.current.set(tab.kind, el);
+                else tabEls.current.delete(tab.kind);
+              }}
               type="button"
               role="tab"
               aria-selected={sourceKind === tab.kind}
@@ -289,7 +331,7 @@ export function StudioPanel({
                 setSourceKind(tab.kind);
                 setError("");
               }}
-              className={`studio-tab whitespace-nowrap rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
+              className={`studio-tab relative z-[1] whitespace-nowrap rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
                 sourceKind === tab.kind ? "is-active font-semibold" : "hover:bg-white/5"
               }`}
             >

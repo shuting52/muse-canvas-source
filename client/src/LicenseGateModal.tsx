@@ -507,72 +507,104 @@ export function LicenseGateModal({
 /* Settings cards                                                      */
 /* ------------------------------------------------------------------ */
 
-export function LicenseStatusCard() {
-  const { manager, snap } = useLicenseSnapshot();
-  const [busy, setBusy] = useState(false);
-  if (!snap) return null;
+/* ------------------------------------------------------------------ */
+/* v0.14.1: shared status hooks + modal-ready detail panels            */
+/* ------------------------------------------------------------------ */
+
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** Row subtitle for the grouped Settings 「授权状态」 row. */
+export function licenseRowSubtitle(snap: LicenseSnapshot | null): string {
+  if (!snap) return "未授权 · 点击激活";
   const lic = snap.license;
   const licensed = snap.licensed && lic?.status === "valid";
-  const rawLabel = licensed
-    ? `${lic?.plan || "已授权"} · ${formatExpiry(lic?.expiresAt ?? null, Boolean(lic?.permanent))}`
-    : snap.reason || LICENSE_REASON.none;
-  const label = redactLicenseSecrets(rawLabel, [
-    lic?.key,
-    snap.machineId,
-    snap.machineLabel,
-  ]);
-  const deviceCode =
-    snap.machineLabel || snap.machineId.slice(0, 12).toUpperCase();
+  if (!licensed) return "未授权 · 点击激活";
+  const planParts = (lic?.plan || "")
+    .split(/[·・•]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let expiry = "";
+  if (lic?.permanent) expiry = "永久有效";
+  else if (lic?.expiresAt) {
+    const d = new Date(lic.expiresAt);
+    expiry = `到期 ${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  return ["已授权", planParts.join(" · "), expiry].filter(Boolean).join(" · ");
+}
 
+export type LicenseStatusInfo = {
+  manager: LicenseManager | null;
+  snap: LicenseSnapshot | null;
+  licensed: boolean;
+  lic: LicenseSnapshot["license"];
+  label: string;
+  deviceCode: string;
+  subtitle: string;
+  busy: boolean;
+  reverify: () => Promise<void>;
+};
+
+export function useLicenseStatus(): LicenseStatusInfo {
+  const { manager, snap } = useLicenseSnapshot();
+  const [busy, setBusy] = useState(false);
+  const lic = snap?.license ?? null;
+  const licensed = Boolean(snap && snap.licensed && lic?.status === "valid");
+  const rawLabel = snap
+    ? licensed
+      ? `${lic?.plan || "已授权"} · ${formatExpiry(lic?.expiresAt ?? null, Boolean(lic?.permanent))}`
+      : snap.reason || LICENSE_REASON.none
+    : "";
+  const label = snap ? redactLicenseSecrets(rawLabel, [lic?.key, snap.machineId, snap.machineLabel]) : "";
+  const deviceCode = snap ? snap.machineLabel || snap.machineId.slice(0, 12).toUpperCase() : "";
   const reverify = async () => {
     if (!manager || busy) return;
     setBusy(true);
     try {
-      if (snap.license?.key) await manager.verifyNow();
+      if (snap?.license?.key) await manager.verifyNow();
       else manager.openGate(LICENSE_REASON.none);
     } finally {
       setBusy(false);
     }
   };
+  return {
+    manager,
+    snap,
+    licensed,
+    lic,
+    label,
+    deviceCode,
+    subtitle: licenseRowSubtitle(snap),
+    busy,
+    reverify,
+  };
+}
 
+/** Full 授权状态 controls (also embedded inside the independent modal). */
+export function LicenseStatusDetails({
+  status,
+  compact = false,
+}: {
+  status: LicenseStatusInfo;
+  compact?: boolean;
+}) {
+  const { manager, snap, licensed, lic, label, deviceCode, busy, reverify } = status;
+  if (!snap) {
+    return <p className="py-6 text-center text-xs text-white/50">正在读取授权状态…</p>;
+  }
   return (
-    <section
-      className="mt-4 rounded-[24px] p-4"
-      data-liquid-glass="card"
-      style={{
-        background: "linear-gradient(145deg, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0.38) 55%, rgba(255,255,255,0.44) 100%)",
-        border: "1px solid rgba(255,255,255,0.78)",
-        borderRightColor: "rgba(255,255,255,0.38)",
-        borderBottomColor: "rgba(255,255,255,0.38)",
-        boxShadow:
-          "0 20px 44px rgba(15,23,42,0.2), 0 6px 16px rgba(15,23,42,0.1), 0 1px 2px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(15,23,42,0.06)",
-        backdropFilter: "blur(24px) saturate(175%) brightness(1.05)",
-        WebkitBackdropFilter: "blur(24px) saturate(175%) brightness(1.05)",
-        color: "#111827",
-      }}
-      aria-label="授权状态"
-    >
+    <div className="muse-q-pop">
       <div className="flex items-center gap-2.5">
-        <span
-          className="grid h-9 w-9 shrink-0 place-items-center text-[13px] font-bold"
-          style={{
-            background: licensed
-              ? "linear-gradient(180deg, #4FD39A 0%, #1FB37A 100%)"
-              : "linear-gradient(180deg, #FFD76A 0%, #F5A524 100%)",
-            color: licensed ? "#FFFFFF" : "#8a5300",
-            borderRadius: 14,
-            boxShadow: licensed
-              ? "0 5px 12px rgba(31,179,122,0.32)"
-              : "0 5px 12px rgba(245,165,36,0.32)",
-          }}
-          aria-hidden="true"
-        >
+        <span className="settings-badge settings-badge--emerald" aria-hidden="true">
           钥
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
-            授权状态
-          </span>
+          {!compact && (
+            <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
+              授权状态
+            </span>
+          )}
           <span
             className="block truncate text-xs"
             style={{ color: licensed ? "#5B6475" : "#a16207" }}
@@ -591,7 +623,10 @@ export function LicenseStatusCard() {
           {licensed ? "已授权" : "需激活"}
         </span>
       </div>
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "#5B6475" }}>
+      <div
+        className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+        style={{ color: "#5B6475" }}
+      >
         <span>
           卡密：
           <span className="font-mono font-semibold tracking-[0.08em]" style={{ color: "#111827" }}>
@@ -604,13 +639,14 @@ export function LicenseStatusCard() {
             {maskSecret(deviceCode)}
           </span>
         </span>
-        <span className="flex-1" />
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <button
           type="button"
           aria-label="重新验证卡密"
           disabled={busy || snap.verifying}
           onClick={() => void reverify()}
-          className="muse-primary-btn min-h-[36px] rounded-full px-3 py-1 text-[12px] font-bold disabled:opacity-50"
+          className="muse-primary-btn min-h-[40px] rounded-full px-4 py-1 text-[12px] font-bold disabled:opacity-50"
         >
           {busy || snap.verifying ? "验证中…" : "重新验证"}
         </button>
@@ -618,16 +654,48 @@ export function LicenseStatusCard() {
           type="button"
           aria-label="更换卡密"
           onClick={() => manager?.openGate("请输入新的卡密激活本机")}
-          className="muse-soft-btn min-h-[36px] rounded-full px-3 py-1 text-[12px] font-bold"
+          className="muse-soft-btn min-h-[40px] rounded-full px-4 py-1 text-[12px] font-bold"
         >
           更换卡密
         </button>
       </div>
+    </div>
+  );
+}
+
+export function LicenseStatusCard() {
+  const status = useLicenseStatus();
+  if (!status.snap) return null;
+  return (
+    <section
+      className="mt-4 rounded-[24px] p-4"
+      data-liquid-glass="card"
+      style={{
+        background: "linear-gradient(145deg, rgba(255,255,255,0.48) 0%, rgba(255,255,255,0.38) 55%, rgba(255,255,255,0.44) 100%)",
+        border: "1px solid rgba(255,255,255,0.78)",
+        borderRightColor: "rgba(255,255,255,0.38)",
+        borderBottomColor: "rgba(255,255,255,0.38)",
+        boxShadow:
+          "0 20px 44px rgba(15,23,42,0.2), 0 6px 16px rgba(15,23,42,0.1), 0 1px 2px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(15,23,42,0.06)",
+        backdropFilter: "blur(24px) saturate(175%) brightness(1.05)",
+        WebkitBackdropFilter: "blur(24px) saturate(175%) brightness(1.05)",
+        color: "#111827",
+      }}
+      aria-label="授权状态"
+    >
+      <LicenseStatusDetails status={status} />
     </section>
   );
 }
 
-export function KeepAliveStatusCard() {
+export type KeepAliveState = {
+  supported: boolean;
+  ignoring: boolean | null;
+  refresh: () => void;
+  request: () => void;
+};
+
+export function useKeepAlive(): KeepAliveState {
   const bridge =
     typeof window !== "undefined" ? window.MuseAndroid : undefined;
   const supported = Boolean(
@@ -656,6 +724,72 @@ export function KeepAliveStatusCard() {
     };
   }, [refresh]);
 
+  const request = useCallback(() => {
+    try {
+      bridge?.requestIgnoreBatteryOptimizations?.();
+    } catch {
+      /* ignore */
+    }
+    window.setTimeout(refresh, 1200);
+  }, [bridge, refresh]);
+
+  return { supported, ignoring, refresh, request };
+}
+
+export function keepAliveRowSubtitle(state: { supported: boolean; ignoring: boolean | null }): string {
+  if (!state.supported) return "全自动 / 生成时自动启用前台保活";
+  return state.ignoring ? "已加入白名单" : "未加入白名单 · 切后台可能暂停";
+}
+
+/** Full 后台保活 explanation + 开启后台白名单 button. */
+export function KeepAliveDetails({
+  state,
+  compact = false,
+}: {
+  state: KeepAliveState;
+  compact?: boolean;
+}) {
+  const { supported, ignoring, request } = state;
+  return (
+    <div className="muse-q-pop">
+      <div className="flex items-center gap-2.5">
+        <span className="settings-badge settings-badge--amber" aria-hidden="true">
+          活
+        </span>
+        <span className="min-w-0 flex-1">
+          {!compact && (
+            <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
+              后台保活
+            </span>
+          )}
+          <span className="block text-xs leading-relaxed" style={{ color: "#5B6475" }}>
+            {!supported
+              ? "全自动 / 生成时自动启用前台保活；后台白名单在安卓 App 内设置"
+              : ignoring
+                ? "已加入后台白名单（电池优化已关闭）"
+                : "未加入白名单：切到别的应用时系统可能暂停生成"}
+          </span>
+        </span>
+        {supported && (
+          <button
+            type="button"
+            aria-label="开启后台白名单"
+            onClick={request}
+            className={`${ignoring ? "muse-soft-btn" : "muse-primary-btn"} min-h-[40px] shrink-0 rounded-full px-3 text-[12px] font-bold`}
+          >
+            {ignoring ? "已开启" : "开启后台白名单"}
+          </button>
+        )}
+      </div>
+      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#5B6475" }}>
+        创作进行中会自动显示一条低优先级常驻通知并保持唤醒；部分厂商（vivo / OPPO / 小米等）还需在系统设置里允许「自启动 / 后台高耗电」。
+      </p>
+    </div>
+  );
+}
+
+export function KeepAliveStatusCard() {
+  const state = useKeepAlive();
   return (
     <section
       className="mt-4 rounded-[24px] p-4"
@@ -673,56 +807,7 @@ export function KeepAliveStatusCard() {
       }}
       aria-label="后台保活"
     >
-      <div className="flex items-center gap-2.5">
-        <span
-          className="grid h-9 w-9 shrink-0 place-items-center text-[13px] font-bold"
-          style={{
-            background: ignoring
-              ? "linear-gradient(180deg, #4FD39A 0%, #1FB37A 100%)"
-              : "linear-gradient(180deg, #FFD76A 0%, #F5A524 100%)",
-            color: ignoring ? "#FFFFFF" : "#8a5300",
-            borderRadius: 14,
-            boxShadow: ignoring
-              ? "0 5px 12px rgba(31,179,122,0.32)"
-              : "0 5px 12px rgba(245,165,36,0.32)",
-          }}
-          aria-hidden="true"
-        >
-          活
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-semibold" style={{ color: "#111827" }}>
-            后台保活
-          </span>
-          <span className="block text-xs leading-relaxed" style={{ color: "#5B6475" }}>
-            {!supported
-              ? "全自动 / 生成时自动启用前台保活；后台白名单在安卓 App 内设置"
-              : ignoring
-                ? "已加入后台白名单（电池优化已关闭）"
-                : "未加入白名单：切到别的应用时系统可能暂停生成"}
-          </span>
-        </span>
-        {supported && (
-          <button
-            type="button"
-            aria-label="开启后台白名单"
-            onClick={() => {
-              try {
-                bridge?.requestIgnoreBatteryOptimizations?.();
-              } catch {
-                /* ignore */
-              }
-              window.setTimeout(refresh, 1200);
-            }}
-            className={`${ignoring ? "muse-soft-btn" : "muse-primary-btn"} min-h-[40px] shrink-0 rounded-full px-3 text-[12px] font-bold`}
-          >
-            {ignoring ? "已开启" : "开启后台白名单"}
-          </button>
-        )}
-      </div>
-      <p className="mt-2 text-[11px] leading-relaxed" style={{ color: "#5B6475" }}>
-        创作进行中会自动显示一条低优先级常驻通知并保持唤醒；部分厂商（vivo / OPPO / 小米等）还需在系统设置里允许「自启动 / 后台高耗电」。
-      </p>
+      <KeepAliveDetails state={state} />
     </section>
   );
 }

@@ -30,6 +30,7 @@ import {
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -63,11 +64,48 @@ export function GlassSegmented({
     );
   }, [children]);
   const keys = items.map((it) => String(it.props.value));
+  const keysKey = keys.join("|");
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
+
+  // v0.14.1: ONE real sliding glass lens pill rendered behind the active
+  // segment with an elastic translate3d spring (instead of toggling a static
+  // background class on the active button).
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const itemEls = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [lens, setLens] = useState<{ x: number; w: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const place = () => {
+      if (!activeKey) {
+        setLens(null);
+        return;
+      }
+      const el = itemEls.current.get(activeKey);
+      if (!el) {
+        setLens(null);
+        return;
+      }
+      const x = el.offsetLeft;
+      const w = el.offsetWidth;
+      setLens((prev) => (prev && prev.x === x && prev.w === w ? prev : { x, w }));
+    };
+    place();
+    const track = trackRef.current;
+    let ro: ResizeObserver | undefined;
+    if (track && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(place);
+      ro.observe(track);
+    }
+    window.addEventListener("resize", place);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", place);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeKey, keysKey]);
 
   // Keep the active segment visible inside a horizontal `.lg-chip-scroll`
   // strip (e.g. tapping a category at the right edge).
-  const itemEls = useRef<Map<string, HTMLButtonElement>>(new Map());
   useEffect(() => {
     if (activeKey === null) return;
     const el = itemEls.current.get(activeKey);
@@ -85,12 +123,17 @@ export function GlassSegmented({
 
   return (
     <div
-      className={`lg-glass lg-segmented${className ? ` ${className}` : ""}`}
+      className={`lg-glass lg-segmented has-lens${className ? ` ${className}` : ""}`}
       role={kind === "tabs" ? "tablist" : "radiogroup"}
       aria-label={rest["aria-label"]}
       data-liquid-glass={rest["data-liquid-glass"]}
     >
-      <div className="lg-track">
+      <div className="lg-track" ref={trackRef}>
+        <span
+          aria-hidden="true"
+          className={`lg-lens lg-lens-seg${lens ? " is-ready" : ""}`}
+          style={lens ? { transform: `translate3d(${lens.x}px, 0, 0)`, width: `${lens.w}px` } : undefined}
+        />
         {items.map((it) => {
           const key = String(it.props.value);
           const active = key === activeKey;
@@ -138,6 +181,9 @@ type GlassTabBarProps = {
 
 type TabElementProps = { value: string; icon?: ReactNode; label?: ReactNode; children?: ReactNode };
 
+/** Exact elastic spring for the sliding tab/segment lens. */
+export const TAB_LENS_SPRING = "cubic-bezier(0.32, 1.24, 0.42, 1)";
+
 export function GlassTabBar({
   value,
   onValueChange,
@@ -151,22 +197,184 @@ export function GlassTabBar({
     );
   }, [children]);
   const keys = tabs.map((t) => String(t.props.value));
+  const keysKey = keys.join("|");
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
+
+  // v0.14.1: pointer-driven Liquid Glass tab bar — one sliding active lens
+  // pill behind the 4 tab labels. Tap = elastic spring glide; press = lens
+  // swells & brightens (1.06 × 1.09) with a blue refraction sheen; drag =
+  // lens scrubs under the finger with velocity stretch, highlights the tab
+  // underneath in Apple blue, then snaps & activates it on release.
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const lensRef = useRef<HTMLSpanElement | null>(null);
+  const itemEls = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const geomRef = useRef<{ w: number } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    dragging: boolean;
+    lastX: number;
+    lastT: number;
+    vx: number;
+    preview: string | null;
+  } | null>(null);
+  const [pressing, setPressing] = useState(false);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+
+  const placeLens = useCallback((key: string | null, xOverride?: number) => {
+    const track = trackRef.current;
+    const lensEl = lensRef.current;
+    if (!track || !lensEl) return;
+    const el = key ? itemEls.current.get(key) : undefined;
+    if (!el) {
+      lensEl.style.opacity = "0";
+      return;
+    }
+    const w = el.offsetWidth;
+    const rawX = xOverride != null ? xOverride : el.offsetLeft;
+    const maxX = Math.max(0, track.offsetWidth - w);
+    const x = Math.max(0, Math.min(maxX, rawX));
+    geomRef.current = { w };
+    lensEl.style.width = `${w}px`;
+    lensEl.style.setProperty("--lens-x", `${x}px`);
+    lensEl.style.setProperty("--lens-sx", "1");
+    lensEl.style.setProperty("--lens-sy", "1");
+    lensEl.style.opacity = "1";
+  }, []);
+
+  useLayoutEffect(() => {
+    if (dragRef.current?.dragging) return;
+    placeLens(activeKey);
+    const track = trackRef.current;
+    const onResize = () => {
+      if (!dragRef.current?.dragging) placeLens(activeKey);
+    };
+    let ro: ResizeObserver | undefined;
+    if (track && typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(onResize);
+      ro.observe(track);
+    }
+    window.addEventListener("resize", onResize);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [activeKey, keysKey, placeLens]);
+
+  const tabKeyAt = (clientX: number): string | null => {
+    let best: { key: string; dist: number } | null = null;
+    let inside: string | null = null;
+    for (const [key, el] of itemEls.current) {
+      const r = el.getBoundingClientRect();
+      const center = r.left + r.width / 2;
+      const dist = Math.abs(clientX - center);
+      if (clientX >= r.left && clientX <= r.right) inside = key;
+      if (!best || dist < best.dist) best = { key, dist };
+    }
+    return inside ?? best?.key ?? null;
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      dragging: false,
+      lastX: e.clientX,
+      lastT: typeof performance !== "undefined" ? performance.now() : Date.now(),
+      vx: 0,
+      preview: activeKey,
+    };
+    setPressing(true);
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    if (!d.dragging) {
+      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+      d.dragging = true;
+      try {
+        barRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        /* pointer capture unavailable */
+      }
+      barRef.current?.classList.add("is-dragging");
+    }
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dt = Math.max(1, now - d.lastT);
+    d.vx = (e.clientX - d.lastX) / dt;
+    d.lastX = e.clientX;
+    d.lastT = now;
+    const track = trackRef.current;
+    const lensEl = lensRef.current;
+    const geom = geomRef.current;
+    if (!track || !lensEl || !geom) return;
+    const tr = track.getBoundingClientRect();
+    const maxX = Math.max(0, tr.width - geom.w);
+    const clamped = Math.max(0, Math.min(maxX, e.clientX - tr.left - geom.w / 2));
+    const stretch = Math.max(0.02, Math.min(0.09, Math.abs(d.vx) * 0.028));
+    lensEl.style.setProperty("--lens-x", `${clamped}px`);
+    lensEl.style.setProperty("--lens-sx", (1 + stretch).toFixed(3));
+    lensEl.style.setProperty("--lens-sy", "1.06");
+    const key = tabKeyAt(e.clientX);
+    if (key && key !== d.preview) {
+      d.preview = key;
+      setDragKey(key);
+    }
+  };
+
+  const endPointer = (e: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const d = dragRef.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    setPressing(false);
+    barRef.current?.classList.remove("is-dragging");
+    if (!d.dragging) return; // short tap: the button's own click handles switching
+    try {
+      barRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      /* already released */
+    }
+    const targetKey = d.preview;
+    setDragKey(null);
+    if (!cancelled && targetKey) {
+      placeLens(targetKey);
+      if (targetKey !== activeKey) onValueChange?.(targetKey);
+    } else {
+      placeLens(activeKey);
+    }
+  };
 
   return (
     <div
-      className={`lg-glass lg-tabbar${className ? ` ${className}` : ""}`}
+      ref={barRef}
+      className={`lg-glass lg-tabbar${pressing ? " is-pressing" : ""}${className ? ` ${className}` : ""}`}
       role="tablist"
       aria-label={rest["aria-label"]}
       data-liquid-glass={rest["data-liquid-glass"]}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(e) => endPointer(e, false)}
+      onPointerCancel={(e) => endPointer(e, true)}
     >
-      <div className="lg-track">
+      <div className="lg-track" ref={trackRef}>
+        <span ref={lensRef} aria-hidden="true" className="lg-lens lg-lens-tab" />
         {tabs.map((t) => {
           const key = String(t.props.value);
           const active = key === activeKey;
           return (
             <button
               key={key}
+              ref={(el) => {
+                if (el) itemEls.current.set(key, el);
+                else itemEls.current.delete(key);
+              }}
               type="button"
               role="tab"
               aria-selected={active}
@@ -174,7 +382,9 @@ export function GlassTabBar({
                 e.stopPropagation();
                 if (!active) onValueChange?.(key);
               }}
-              className={`lg-item lg-tab-item${active ? " lg-active" : ""}`}
+              className={`lg-item lg-tab-item${active ? " lg-active" : ""}${
+                dragKey === key && !active ? " lg-tab-preview" : ""
+              }`}
             >
               <span className="lg-tab-icon">{t.props.icon}</span>
               <span className="lg-tab-label">{t.props.label ?? t.props.children}</span>
