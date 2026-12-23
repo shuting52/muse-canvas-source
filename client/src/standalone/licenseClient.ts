@@ -1,13 +1,17 @@
-// v0.11.3 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
-// v0.13.1: hardened license-v2 server is live — every successful answer MUST
-// carry a valid Ed25519 signed `token` (LICENSE_REQUIRE_ED25519_TOKEN = true);
-// unsigned legacy responses are rejected. The old unhardened server is no
-// longer contacted or allow-listed.
+// v0.11.3 — Hardened client licensing (防重签 / 加密存储 / Ed25519).
+// v0.13.2: the client points directly back to the owner's live server
+// https://license.chengshuting.eu.cc (single host, no license-v2 / no backup).
+// LICENSE_REQUIRE_ED25519_TOKEN = false so the live server works immediately;
+// any response that DOES carry a `token` field is still strictly verified
+// (Ed25519 signature + exp + mh). The long client-side exponential cooldown
+// (3→10→30→60→300s / 请等待 XXs 后重试) is removed: failed attempts can be
+// retried immediately (only the in-flight request disables the button) and any
+// leftover `muse-canvas-license-cooldown-v1` record is purged on startup.
 // v0.11.1: card keys and device codes are always masked as **** in UI text.
 //
 // PROTOCOL (inspected read-only from shuting52/kami-admin-build admin.py and
 // shuting52/hunjian license_core.py + cloud_config.json — not guessed):
-//   License server : https://license-v2.chengshuting.eu.cc (hardened, Ed25519 token)
+//   License server : https://license.chengshuting.eu.cc
 //   POST /activate  body {"key": "<卡密>", "machine": "<machine id>"}
 //   POST /check     body {"key": "<卡密>", "machine": "<machine id>"}
 //   POST /unbind    body {"key": "<卡密>", "machine": "<machine id>"}
@@ -36,9 +40,9 @@ import { sha256 as nobleSha256 } from "@noble/hashes/sha256";
 export const LICENSE_STORAGE_KEY = "muse-canvas-license-v1";
 export const LICENSE_MACHINE_STORAGE_KEY = "muse-canvas-machine-id-v1";
 export const LICENSE_COOLDOWN_STORAGE_KEY = "muse-canvas-license-cooldown-v1";
-export const LICENSE_PRIMARY_URL = "https://license-v2.chengshuting.eu.cc";
+export const LICENSE_PRIMARY_URL = "https://license.chengshuting.eu.cc";
 export const LICENSE_SERVER_URLS = [LICENSE_PRIMARY_URL];
-export const LICENSE_ALLOWED_HOSTS = ["license-v2.chengshuting.eu.cc"];
+export const LICENSE_ALLOWED_HOSTS = ["license.chengshuting.eu.cc"];
 export const LICENSE_REVERIFY_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const LICENSE_CHECK_TICK_MS = 5 * 60 * 1000;
 export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
@@ -46,32 +50,37 @@ export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
 export const LICENSE_MASK = "****";
 
 /**
- * v0.11.2: exponential backoff after consecutive failed `/activate` attempts
- * (3s → 10s → 30s → 60s → 300s). This is a client-side UX / anti-button-mash
- * speed bump; the real brute-force enforcement belongs on the hardened server
- * (/workspace/license-server-hardened Cloudflare Worker: IP + device locks,
- * 429 + Retry-After). Never rely on this client timer as security.
+ * v0.13.2: the long client-side exponential cooldown (3s → 10s → 30s → 60s →
+ * 300s / 请等待 XXs 后重试) has been removed at the owner's request. Failed
+ * attempts can be retried right away; only the normal in-flight request state
+ * (`snapshot.verifying`) disables the button. Kept as an empty tuple for
+ * backwards-compatible exports. Real brute-force enforcement stays server-side.
  */
-export const LICENSE_BACKOFF_SECONDS = [3, 10, 30, 60, 300] as const;
+export const LICENSE_BACKOFF_SECONDS = [] as const;
+export const LICENSE_COOLDOWN_ENABLED = false;
 
 /**
- * v0.13.1: the owner's REAL Ed25519 public key (SPKI DER, Base64) of the
- * hardened license-v2 Worker. Public key only — safe to bundle in the client.
- * Every server response must pass strict verification against this key
- * (signature + exp + mh); any mismatch/tamper/missing token rejects.
+ * v0.13.1: the owner's REAL Ed25519 public key (SPKI DER, Base64). Public key
+ * only — safe to bundle in the client. Any server response that carries a
+ * `token` field must pass strict verification against this key
+ * (signature + exp + mh); any mismatch/tamper rejects. Responses without a
+ * token stay accepted while LICENSE_REQUIRE_ED25519_TOKEN = false.
  */
 export const LICENSE_ED25519_PUBLIC_KEY_B64 =
   "MCowBQYDK2VwAyEAwR2NekkuzRHsBLqG/9VOCl+pCjaOwrcY+94MqORlclM=";
 
 /**
- * v0.13.1: strict Ed25519 token enforcement (hardened license-v2 Worker live).
+ * v0.13.2: the owner's live server https://license.chengshuting.eu.cc does not
+ * always return a signed `token`, so strict token enforcement is off:
  *
- * - `true` (current): every successful answer MUST carry a valid signed
- *   `token`; unsigned legacy responses are rejected. The old unhardened
- *   server is no longer in LICENSE_SERVER_URLS / LICENSE_ALLOWED_HOSTS.
- * - `false`: test-only override that accepts unsigned responses (legacy tests).
+ * - `false` (current): a successful answer WITHOUT a `token` field is accepted
+ *   so the live server works immediately without blocking paying users.
+ * - `true`: every successful answer MUST carry a valid signed `token`.
+ *
+ * In BOTH modes a response that DOES carry a `token` field is verified strictly
+ * (Ed25519 signature + exp + mh) — present-but-invalid tokens always reject.
  */
-export const LICENSE_REQUIRE_ED25519_TOKEN = true;
+export const LICENSE_REQUIRE_ED25519_TOKEN = false;
 
 export const LICENSE_TAMPERED_REASON = "检测到安装包被篡改，请从官方渠道重新安装";
 export const LICENSE_TOKEN_INVALID_REASON = "授权令牌校验失败，请重新验证";
@@ -414,12 +423,28 @@ export function emptyCooldownState(): LicenseCooldownState {
 }
 
 export function computeBackoffSeconds(consecutiveFailures: number): number {
-  if (!Number.isFinite(consecutiveFailures) || consecutiveFailures <= 0) return 0;
-  const idx = Math.min(
-    Math.floor(consecutiveFailures) - 1,
-    LICENSE_BACKOFF_SECONDS.length - 1,
-  );
-  return LICENSE_BACKOFF_SECONDS[Math.max(0, idx)]!;
+  // v0.13.2: cooldown disabled — never lock out a failed attempt.
+  void consecutiveFailures;
+  return 0;
+}
+
+/**
+ * v0.13.2: purge any leftover `muse-canvas-license-cooldown-v1` entry (e.g. a
+ * 294s countdown saved by v0.11.2–v0.13.1) so the user is freed immediately on
+ * startup. Only calls removeItem when an entry actually exists, to avoid
+ * pointless native-storage writes on every snapshot.
+ */
+export function purgeLegacyCooldown(
+  storage: LicenseKeyValueStorage | null | undefined,
+): boolean {
+  if (!storage) return false;
+  try {
+    if (storage.getItem(LICENSE_COOLDOWN_STORAGE_KEY) === null) return false;
+    storage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function parseCooldownState(raw: string | null | undefined): LicenseCooldownState {
@@ -446,28 +471,18 @@ export function parseCooldownState(raw: string | null | undefined): LicenseCoold
 export function readCooldownState(
   storage: LicenseKeyValueStorage | null | undefined,
 ): LicenseCooldownState {
-  if (!storage) return emptyCooldownState();
-  try {
-    return parseCooldownState(storage.getItem(LICENSE_COOLDOWN_STORAGE_KEY));
-  } catch {
-    return emptyCooldownState();
-  }
+  // v0.13.2: cooldown removed — always purge legacy storage and report no lock.
+  purgeLegacyCooldown(storage);
+  return emptyCooldownState();
 }
 
 export function writeCooldownState(
   storage: LicenseKeyValueStorage | null | undefined,
   state: LicenseCooldownState,
 ): void {
-  if (!storage) return;
-  try {
-    if (state.failures <= 0 && state.lockedUntil <= 0) {
-      storage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
-    } else {
-      storage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, JSON.stringify(state));
-    }
-  } catch {
-    /* ignore: fall back to in-memory cooldown for this session */
-  }
+  // v0.13.2: never persist a cooldown record; always clear any legacy entry.
+  void state;
+  purgeLegacyCooldown(storage);
 }
 
 export function cooldownRemainingMs(state: LicenseCooldownState, nowMs: number): number {
@@ -483,9 +498,9 @@ export function recordActivateFailure(
   state: LicenseCooldownState,
   nowMs: number,
 ): LicenseCooldownState {
+  // v0.13.2: count failures for diagnostics but never set a lockout.
   const failures = Math.max(0, Math.floor(state.failures)) + 1;
-  const backoffSec = computeBackoffSeconds(failures);
-  return { failures, lockedUntil: nowMs + backoffSec * 1000, updatedAt: nowMs };
+  return { failures, lockedUntil: 0, updatedAt: nowMs };
 }
 
 export function resetCooldownState(nowMs = 0): LicenseCooldownState {
@@ -854,8 +869,12 @@ export function createNativeLicenseStorage(
         env.license = v;
         persist();
       } else if (key === LICENSE_COOLDOWN_STORAGE_KEY) {
-        env.cooldown = v;
-        persist();
+        // v0.13.2: cooldown removed — never store a cooldown record (clears any
+        // legacy value left in the encrypted envelope from older versions).
+        if (env.cooldown !== null) {
+          env.cooldown = null;
+          persist();
+        }
       }
     },
     removeItem(key: string): void {
@@ -965,14 +984,9 @@ export function migrateLegacyLicenseStorage(
     rawCooldown = null;
   }
   if (rawCooldown) {
-    try {
-      if (!targetStorage.getItem(LICENSE_COOLDOWN_STORAGE_KEY)) {
-        targetStorage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, rawCooldown);
-        result.migratedCooldown = true;
-      }
-    } catch {
-      /* ignore */
-    }
+    // v0.13.2: long cooldown removed — do NOT migrate it; just drop the
+    // plaintext copy and purge any cooldown in the target storage too.
+    purgeLegacyCooldown(targetStorage);
     try {
       legacyStorage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
       result.removedPlaintextCooldown = true;
@@ -1197,6 +1211,10 @@ export class LicenseManager {
     this.integrityOk = opts.integrityOk !== false;
     this.requireEd25519Token = opts.requireEd25519Token ?? LICENSE_REQUIRE_ED25519_TOKEN;
     if (opts.onChange) this.listeners.add(opts.onChange);
+    // v0.13.2: free the device immediately from any leftover 294s-style
+    // cooldown record saved by older versions (muse-canvas-license-cooldown-v1).
+    purgeLegacyCooldown(this.storage);
+    this.cooldownMemory = emptyCooldownState();
     this.hydrateFromStorage();
   }
 
@@ -1245,19 +1263,16 @@ export class LicenseManager {
     this.reason = "";
   }
 
-  /* ---- v0.11.2 cooldown helpers (persisted across refreshes) ---- */
+  /* ---- v0.13.2: cooldown disabled (kept for snapshot shape only) ---- */
 
   private getCooldown(): LicenseCooldownState {
-    if (this.storage) {
-      this.cooldownMemory = readCooldownState(this.storage);
-      return this.cooldownMemory;
-    }
     return this.cooldownMemory;
   }
 
   private setCooldown(state: LicenseCooldownState): void {
-    this.cooldownMemory = state;
-    if (this.storage) writeCooldownState(this.storage, state);
+    // Never locks: lockedUntil is always 0 and nothing is persisted.
+    this.cooldownMemory = state.lockedUntil > 0 ? resetCooldownState(state.updatedAt) : { ...state, lockedUntil: 0 };
+    if (this.storage) writeCooldownState(this.storage, this.cooldownMemory);
   }
 
 

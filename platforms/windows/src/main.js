@@ -556,7 +556,7 @@ ipcMain.handle("muse-logout", async () => {
 });
 // ---- v0.11.0 card-key licensing (same protocol as Android LicenseBridge) ----
 const LICENSE_HOSTS = new Set([
-  "license-v2.chengshuting.eu.cc",
+  "license.chengshuting.eu.cc",
 ]);
 function licenseMachineIdentity() {
   const file = path.join(app.getPath("userData"), "license-machine.txt");
@@ -599,7 +599,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.13.1",
+            "User-Agent": "MuseCanvasWindows/0.13.2",
           },
           timeout: 12000,
         },

@@ -1,10 +1,9 @@
-v0.13.1：🔑 全新加固版卡密服务器 + 强制 Ed25519 验签
+v0.13.2：🔑 恢复旧卡密接口 license.chengshuting.eu.cc + 取消长时间冷却
 
-- 🔑 卡密验证切换到全新加固版服务器（license-v2），旧的未加固服务器不再连接、也不在允许名单里；只请求这一个域名，不会悄悄回退到旧服务器。
-- 🔐 更新内置 Ed25519 公钥为新公钥（MCowBQYDK2VwAyEAwR2NekkuzRHsBLqG/9VOCl+pCjaOwrcY+94MqORlclM=）。
-- 🛡️ 开启强制 Ed25519 验签（LICENSE_REQUIRE_ED25519_TOKEN = true）：每次激活 / 校验都必须带回有效签名令牌（Ed25519 签名 + 未过期 + 本机设备哈希一致），缺少令牌或被篡改一律拒绝，不再接受无签名响应。
-- 🧹 清理旧服务器地址：客户端、安卓原生桥（LicenseBridge）、Windows 端只允许新卡密服务器域名；保留 **** 脱敏、界面不显示服务器地址、AndroidKeyStore 加密存储、APK 签名固定、R8 混淆、退避冷却。
-- 📦 保留 v0.13.0 全部功能与界面：暖奶油手绘卡通贴纸主题（#FFFDF7 / #2D2A26）、Muse Video 2（muse-video-2.0，30s 音画同步）、NOAHVISUALSX 24 张创作精选、画布「+」菜单点击修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布、多账号池。
-- 🎨 美化「登录新账号」页顶栏：暖奶油手绘贴纸风（#FFFDF7 底 + #2D2A26 细分割线），标题精简为「登录新账号」+「加入账号池」小标签，右侧「× 返回」圆角胶囊；「我已登录」升级为天蓝主按钮，「粘贴凭证 / 清除缓存 / 刷新 / 浏览器打开」改为两行等宽圆角贴纸按钮，窄屏不再裁切，所有按钮功能与账号池行为保持不变。
-- 🔐 永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
-- 版本号 0.13.1（versionCode 50）；Windows 安装包同步升级到 v0.13.1。
+- 🔑 卡密接口直接对接现网服务器 https://license.chengshuting.eu.cc：客户端、安卓原生桥（LicenseBridge）、Windows 三端统一只允许这一个域名，不再请求 license-v2，也没有备用服务器回退。
+- 🛡️ LICENSE_REQUIRE_ED25519_TOKEN = false：该服务器返回不带 token 的成功响应可以直接通过，装好就能用；如果响应里带 token 字段，仍然严格做 Ed25519 验签（签名 + 未过期 + 本机设备哈希一致），被篡改照旧拒绝。
+- ⏱️ 取消长时间冷却：移除连续失败后的 3s→10s→30s→60s→300s 指数退避和「请等待 XXs 后重试」倒计时；验证失败后可以立刻重试，只在一次请求进行中禁用按钮（显示「正在验证卡密…」）。
+- 🧹 启动即清冷却：打开 v0.13.2 时自动清除旧的 muse-canvas-license-cooldown-v1 冷却记录（包括之前残留的 294s 倒计时），不用再等。
+- 📦 保留 v0.13.1 全部功能与界面：暖奶油手绘贴纸主题（#FFFDF7 / #2D2A26）、「登录新账号」新顶栏、Muse Video 2（muse-video-2.0，30s 音画同步）、NOAHVISUALSX 24 张创作精选、画布「+」菜单点击修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布、多账号池。
+- 🔐 保留 **** 脱敏、界面不显示服务器地址、AndroidKeyStore 加密存储、APK 签名固定、R8 混淆；永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
+- 版本号 0.13.2（versionCode 51）；Windows 安装包同步升级到 v0.13.2。
