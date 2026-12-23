@@ -8,7 +8,7 @@
 
 
 
-> **v0.14.3（versionCode 62）更新**：① 首页精排（顶部头像+淑婷画布、精简合并输入卡「说一句话直接生成，或传图/视频…」+ 空白画布/发送生成、2×2 快捷创作瓦片：🎬 短剧工作室 · 🔁 视频复刻 · 💃 热舞·锁脸 · ✨ 空白画布、紧凑最近项目、热门模型突出「智能调度」与「Muse Video 2 · 30s」）；② 原生 Canvas「视频复刻」节点/工作流（纯浏览器测量分辨率/画幅/时长/切点/音频 + 10% 构图网格关键帧 + 4×3 抽帧拼图 + 微生理档/强动词档/拉片逐镜复刻 + 换脸参考图 + 定向返工 + 自动搭 Muse Image 干净首帧 → muse-video-2.0 复刻节点；入口：首页瓦片 / 画布 `+` 菜单 / 视频节点「复刻」）；③ 「技能」页新增「我的技能库 131」（shuting52/shuting-muse-skills 索引、分类筛选、即时搜索、按需拉取真实 SKILL.md、一键套用到画布）；④ Muse 账号池标题显示真实登录邮箱（不再用账号 1/2/3，未读取显示「待读取邮箱」）+ 清空全部账号（二次确认）+ 严格邮箱锁定的再次登录（不一致阻止覆盖并一键重试）；⑤ 设置页标题去掉重复大 logo、光斑径向渐变柔化无硬边；保留 v0.14.2 暗夜极光液态玻璃全部特性。
+> **v0.14.4（versionCode 63）更新**：① 全站背景改回玻璃官网 glassapp.dev/liquid-glass 的「沙漠沙丘 + 深色山脊」实景壁纸（`client/public/liquid-glass-wallpaper.jpg`），「暗夜极光」深紫光斑背景退场；全站回到 v0.14.1 清透亮色 CSS 液态玻璃（半透明白玻璃面 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边 + 柔和投影，正文 #111827 / 次要 #3F4756，主色 iOS 蓝 #007AFF；启动/加载 #D7DCE2）；② 底栏悬浮胶囊按官网质感重做（仍无放大镜、单一居中胶囊 首页/作品/技能/设置）：超清透胶囊体 rgba(255,255,255,0.28–0.38) + blur(24px) saturate(190%) brightness(1.06) + 亮镜面 1px 描边（上/左 0.82、右下 0.42）+ inset 高光 0.9 + 环境影 0 10px 30px rgba(0,0,0,0.16)；滑动选中块改为清透水晶药丸 rgba(255,255,255,0.48→0.28) + #007AFF 蓝色，保留弹性滑行与手指拖动擦洗；③ 修复 390px 下首页「发送生成」换行两行（`whitespace-nowrap shrink-0`）；④ v0.14.3 的首页精排 / 2×2 快捷瓦片 / 视频复刻 / 131 技能库 / 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登全部保留并改为清透亮色玻璃；⑤ 仍为纯 CSS 引擎（`html.lg-fallback`，零 WebGL2）。
 
 ---
 
@@ -18,8 +18,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.3 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🌌 暗夜极光光斑液态玻璃全局换肤（深紫渐变 #171437→#2B1B55→#151131 + 4 团发光光斑 粉/蓝/橙/青 + 白色 10–14% 玻璃面 + backdrop-filter blur(28px) saturate(180%) + 上亮下暗镜面描边；纯 CSS，零 WebGL2）+ 设置分组独立弹窗（直连模式 / Muse 账号池 / 授权状态 / 后台保活 四行合一 + 各自独立暗色极光玻璃弹窗）+ 底栏滑动镜头与手指拖动交互 + 分段选项卡滑动指示条 + Q 弹开关 + 精简胶囊底栏（无放大镜搜索按钮）+ 启动零白屏 #171437 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.3 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.4 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🏜️ 玻璃官网（glassapp.dev）沙漠沙丘 + 深色山脊实景壁纸 + 清透亮色 CSS 液态玻璃（半透明白 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边，正文 #111827 / 主色 #007AFF；纯 CSS，零 WebGL2）+ 官网级悬浮底栏胶囊（清透胶囊体 + 亮镜面 1px 描边 + 水晶滑动药丸 + 弹性滑行/手指拖动，无放大镜）+ 首页紧凑合并输入卡（空白画布 / 发送生成单行）+ 2×2 快捷创作瓦片（短剧工作室 / 视频复刻 / 热舞·锁脸 / 空白画布）+ 原生「视频复刻」工作流 + 131 技能库 + 设置分组 4 个独立弹窗 + 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登 + 启动 #D7DCE2 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.4 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 

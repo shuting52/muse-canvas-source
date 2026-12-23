@@ -284,7 +284,7 @@ export function StudioPanel({
       className="studio-panel agent-panel-in absolute right-0 top-0 z-40 flex h-full w-full flex-col pb-safe sm:w-[440px]"
     >
       <div className="flex items-center gap-2 px-4 pb-2 pt-safe-offset-3">
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-[#8B84FF]/30 to-[#FF7AC6]/25 text-[#C9C5FF] shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]">
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-gradient-to-br from-[#5AC8FA]/25 to-[#0A84FF]/25 text-[#8ECBFF] shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]">
           <IconClapper size={17} />
         </span>
         <div className="min-w-0 flex-1">
@@ -442,7 +442,7 @@ export function StudioPanel({
                 type="range"
                 value={episodes}
                 onChange={(e) => setEpisodes(Number(e.target.value))}
-                className="min-w-0 flex-1 accent-[#8B84FF]"
+                className="min-w-0 flex-1 accent-[#0a84ff]"
               />
               <span className="text-[11px] text-[var(--dim)]">100</span>
               <input

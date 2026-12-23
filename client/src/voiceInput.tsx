@@ -344,10 +344,10 @@ export function VoiceInputButton({
             ? "voice-listening bg-rose-500 text-white"
             : phase === "transcribing"
               ? paper
-                ? "bg-white/15 text-[#C9C5FF]"
+                ? "bg-[#dcebff] text-[#0f6ad6]"
                 : "bg-cyan-400/20 text-cyan-200"
               : paper
-                ? "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
+                ? "text-[#2e5073] hover:bg-[#0f6ad6]/10 hover:text-[#0a2239]"
                 : "text-[#c9c9d1] hover:bg-white/10 hover:text-white"
         }`}
       >
@@ -356,7 +356,7 @@ export function VoiceInputButton({
             aria-hidden="true"
             className={`animate-spin rounded-full border-2 ${
               paper
-                ? "border-white/25 border-t-[#8B84FF]"
+                ? "border-[#a9d1ff] border-t-[#0f7af5]"
                 : "border-cyan-200/30 border-t-cyan-200"
             }`}
             style={{ width: 18, height: 18 }}
@@ -369,7 +369,7 @@ export function VoiceInputButton({
       </button>
       {active && (
         <span
-          className={`flex items-center gap-1.5 text-xs font-medium text-rose-200`}
+          className={`flex items-center gap-1.5 text-xs font-medium ${paper ? "text-rose-600" : "text-rose-200"}`}
           role="status"
         >
           <span aria-hidden="true" className="flex h-4 items-center gap-[3px]">
@@ -386,7 +386,7 @@ export function VoiceInputButton({
       )}
       {phase === "transcribing" && (
         <span
-          className={`text-xs font-medium text-cyan-200`}
+          className={`text-xs font-medium ${paper ? "text-[#0f6ad6]" : "text-cyan-200"}`}
           role="status"
         >
           转写中…

@@ -2,7 +2,9 @@
 // v0.14.0: PURE CSS Liquid Glass over the fixed scenic dunes/mountain
 // wallpaper (no WebGL2 live engine — disabled app-wide after the vivo Android
 // 13 WebView black-band / sliced-card crashes in v0.13.9), iOS blue #007AFF
-// accent, slate ink #F5F3FF / rgba(235, 232, 255, 0.82). (prev v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
+// accent, slate ink #111827 / #3f4756. v0.14.4: back to the glassapp.dev
+// Desert Dunes + Dark Mountain Ridge wallpaper with clear light CSS Liquid
+// Glass (dark aurora retired). (prev v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
 // white #FFFFFF cards with soft glossy layered shadows (zero ink borders or
 // hard offset blocks), cocoa text #35313E / muted #766F85, juicy macaron
 // pastels (sky #5AB8FF, strawberry #FF8FB1, mint #5ED6A3, butter #FFD666,
@@ -25,7 +27,7 @@
 // family) for the whole Home Page. v0.9.7 removed the Liquid Glass theme
 // completely: no WebGL / no AGSL / no backdrop-filter — the components are now
 // clean flat rounded controls, and the bottom tab bar is a crisp white capsule
-// with a sky-blue active pill (rgba(255,255,255,0.14) / #0F7AF5) that docks away on scroll.
+// with a sky-blue active pill (#E6F2FF / #0F7AF5) that docks away on scroll.
 //
 // Bottom navigation (./liquidGlass):
 // 首页 / 作品 / 技能 / 设置 — every tab is a real view:
@@ -960,12 +962,12 @@ function TypewriterSlogan() {
           <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
         </span>
         <span className="absolute left-0 top-0">
-          <span className="bg-gradient-to-r from-[#FF7AC6] via-[#8B84FF] to-[#F5F3FF] bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-[#0A84FF] via-[#0066CC] to-[#111827] bg-clip-text text-transparent">
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
           {showCursor && (
-            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#F5F3FF] align-[-0.14em]" />
+            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#111827] align-[-0.14em]" />
           )}
         </span>
       </span>
@@ -1085,7 +1087,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.3");
+  const [versionName, setVersionName] = useState("0.14.4");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1226,7 +1228,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.3");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.4");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -2707,7 +2709,7 @@ export function HomePage({
                   aria-label="发送生成"
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="home-hero-cta flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition disabled:opacity-60"
+                  className="home-hero-cta flex min-h-10 min-w-fit flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-bold transition disabled:opacity-60"
                 >
                   {sending ? (
                     <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/30 border-t-white" />
@@ -2956,7 +2958,7 @@ export function HomePage({
                   aria-label="发送生成"
                   disabled={sending}
                   onClick={() => void sendComposer()}
-                  className="home-hero-cta flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition disabled:opacity-60"
+                  className="home-hero-cta flex min-h-10 min-w-fit flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-full px-3 text-[13px] font-bold transition disabled:opacity-60"
                 >
                   {sending ? "正在建画布…" : "发送生成"}
                   {!sending && <IconArrowUp size={15} />}
@@ -3131,7 +3133,7 @@ export function HomePage({
                   aria-label={`最近项目操作：${c.title}`}
                   onClick={(e) => e.stopPropagation()}
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="glass absolute right-1.5 top-1.5 z-10 grid h-9 min-h-9 w-9 min-w-9 place-items-center rounded-full p-0 text-[#F5F3FF] transition active:scale-95"
+                  className="glass absolute right-1.5 top-1.5 z-10 grid h-9 min-h-9 w-9 min-w-9 place-items-center rounded-full p-0 text-[#0a2239] transition active:scale-95"
                 >
                   <IconMore size={15} />
                 </GlassMenuTrigger>
@@ -3553,9 +3555,9 @@ export function HomePage({
                 aria-selected={active}
                 aria-label={`技能分类：${cat}`}
                 onClick={() => setLibraryCategory(cat)}
-                className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium transition ${
+                className={`shuting-cat-pill min-h-8 shrink-0 whitespace-nowrap rounded-full border px-3 text-[11px] font-medium transition ${
                   active
-                    ? "border-white/40 bg-[linear-gradient(180deg,rgba(139,132,255,0.42)_0%,rgba(255,122,198,0.28)_100%)] text-white"
+                    ? "is-active"
                     : "border-white/[0.12] bg-white/[0.05] text-white/65"
                 }`}
               >
@@ -3844,7 +3846,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-minimal relative z-[1] h-dvh overflow-hidden text-[#F5F3FF]"
+      className="home-minimal relative z-[1] h-dvh overflow-hidden text-[#111827]"
       data-device-tier={tier}
     >
       <div
@@ -4021,7 +4023,7 @@ export function HomePage({
           testId="direct"
           onClose={() => setSettingsModal(null)}
         >
-          <div className="flex items-center gap-2 text-xs font-semibold text-[#A9A3FF]">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[#0a84ff]">
             <span
               className={`h-2.5 w-2.5 shrink-0 rounded-full ${
                 muse.loggedIn && muse.spaceAccess
@@ -4681,7 +4683,7 @@ export function HomePage({
                 if (e.key === "Enter") void saveRenameModal();
                 if (e.key === "Escape" && !renameBusy) setRenameModalCanvas(null);
               }}
-              className="min-h-11 w-full rounded-2xl border border-cyan-300/50 bg-white/85 px-4 text-sm text-[#F5F3FF] outline-none focus:border-cyan-300"
+              className="min-h-11 w-full rounded-2xl border border-cyan-300/50 bg-white/85 px-4 text-sm text-[#0a2239] outline-none focus:border-cyan-300"
             />
             {renameError && (
               <p role="alert" className="rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
@@ -4858,7 +4860,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.3</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.4</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

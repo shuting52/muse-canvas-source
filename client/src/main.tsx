@@ -194,12 +194,12 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
     const btnBase: CSSProperties = {
       minHeight: 46,
       padding: "10px 16px",
-      border: "1px solid rgba(255,255,255,0.42)",
+      border: "1px solid rgba(255,255,255,0.8)",
       borderRadius: "999px",
-      boxShadow: "0 8px 18px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255,255,255,0.32)",
+      boxShadow: "0 8px 18px rgba(10, 132, 255, 0.24), inset 0 1px 0 rgba(255,255,255,0.7)",
       fontSize: 14,
       fontWeight: 800,
-      color: "#FFFFFF",
+      color: "#374151",
       cursor: "pointer",
       fontFamily: "inherit",
       transition: "transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1)",
@@ -212,9 +212,9 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
           minHeight: "100dvh",
           padding: "20px 16px",
           textAlign: "center",
-          colorScheme: "dark",
-          background: "linear-gradient(180deg, #171437 0%, #2B1B55 52%, #151131 100%)",
-          color: "#F5F3FF",
+          colorScheme: "light",
+          background: "linear-gradient(170deg, #C3D0DE 0%, #D7DCE2 46%, #E7D6BC 100%)",
+          color: "#111827",
           fontFamily:
             '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
         }}
@@ -228,14 +228,14 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             maxWidth: 460,
             padding: "24px 20px 20px",
             textAlign: "left",
-            background: "linear-gradient(145deg, rgba(34,28,70,0.72) 0%, rgba(26,22,54,0.64) 55%, rgba(26,22,54,0.68) 100%)",
-            border: "1px solid rgba(255,255,255,0.42)",
-            borderRightColor: "rgba(255,255,255,0.12)",
-            borderBottomColor: "rgba(255,255,255,0.12)",
+            background: "linear-gradient(145deg, rgba(255,255,255,0.52) 0%, rgba(255,255,255,0.42) 55%, rgba(255,255,255,0.48) 100%)",
+            border: "1px solid rgba(255,255,255,0.78)",
+            borderRightColor: "rgba(255,255,255,0.38)",
+            borderBottomColor: "rgba(255,255,255,0.38)",
             borderRadius: 28,
-            boxShadow: "0 24px 54px rgba(0,0,0,0.37), 0 8px 18px rgba(0,0,0,0.20), 0 1px 2px rgba(0,0,0,0.20), inset 0 1px 0 rgba(255,255,255,0.32), inset 0 -1px 0 rgba(0,0,0,0.20)",
-            backdropFilter: "blur(28px) saturate(180%)",
-            WebkitBackdropFilter: "blur(28px) saturate(180%)",
+            boxShadow: "0 24px 54px rgba(15,23,42,0.22), 0 8px 18px rgba(15,23,42,0.1), 0 1px 2px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(15,23,42,0.06)",
+            backdropFilter: "blur(28px) saturate(175%) brightness(1.06)",
+            WebkitBackdropFilter: "blur(28px) saturate(175%) brightness(1.06)",
             boxSizing: "border-box",
           }}
         >
@@ -245,7 +245,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               fontSize: 21,
               fontWeight: 800,
               textAlign: "center",
-              color: "#F5F3FF",
+              color: "#111827",
             }}
           >
             画布没打开
@@ -256,13 +256,13 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               fontSize: 13,
               lineHeight: 1.6,
               textAlign: "center",
-              color: "rgba(235, 232, 255, 0.66)",
+              color: "#5B6475",
             }}
           >
             节点和生成好的图片视频都还在，点下面重新打开就能接着用。
           </p>
 
-          <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "rgba(235, 232, 255, 0.66)" }}>
+          <p style={{ margin: "0 0 6px", fontSize: 11, fontWeight: 700, color: "#5B6475" }}>
             错误信息（已脱敏，可选中复制）
           </p>
           <div
@@ -270,14 +270,14 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             aria-label="已脱敏的错误信息"
             style={{
               padding: "10px 12px",
-              background: "rgba(255,255,255,0.08)",
-              border: "1px solid rgba(255,255,255,0.16)",
+              background: "rgba(238, 246, 255, 0.76)",
+              border: "1px solid rgba(17,24,39,0.06)",
               borderRadius: 16,
               fontFamily:
                 "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
               fontSize: 12,
               lineHeight: 1.55,
-              color: "#F5F3FF",
+              color: "#111827",
               whiteSpace: "pre-wrap",
               wordBreak: "break-word",
               maxHeight: 180,
@@ -291,7 +291,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             {this.state.errorFrames ? (
               <>
                 {"\n"}
-                <span style={{ color: "rgba(235, 232, 255, 0.66)" }}>{this.state.errorFrames}</span>
+                <span style={{ color: "#5B6475" }}>{this.state.errorFrames}</span>
               </>
             ) : null}
           </div>
@@ -302,7 +302,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               className="canvas-error-btn"
               aria-label="复制报错"
               onClick={() => void this.copyErrorReport()}
-              style={{ ...btnBase, flex: 1, background: "rgba(255,255,255,0.14)" }}
+              style={{ ...btnBase, flex: 1, background: "rgba(255,255,255,0.56)" }}
             >
               {this.state.copied ? "已复制 ✓" : "复制报错"}
             </button>
@@ -314,7 +314,7 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
               style={{
                 ...btnBase,
                 flex: 1.35,
-                background: "linear-gradient(180deg, #6C8CFF 0%, #B06CFF 100%)",
+                background: "linear-gradient(180deg, #5AC8FA 0%, #0A84FF 100%)",
                 color: "#FFFFFF",
               }}
             >
@@ -386,7 +386,7 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.3-home-replica-131skills";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.4-dunes-light-tabbar";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   // v0.14.0: pure CSS Liquid Glass everywhere — the WebGL2 live engine is

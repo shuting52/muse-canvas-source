@@ -1,4 +1,5 @@
-// v0.14.3 — Native Canvas 「视频复刻」 Dark Aurora Liquid Glass modal.
+// v0.14.3 — Native Canvas 「视频复刻」 Crystal-clear Liquid Glass modal
+// (v0.14.4: restyled to light clear glass over the desert-dunes wallpaper).
 //
 // Works from three entry points:
 //   • Home screen 2×2 「视频复刻」 tile
@@ -375,7 +376,7 @@ export function VideoReplicaModal({
                 onClick={() => videoInputRef.current?.click()}
                 className="replica-dropzone flex min-h-[92px] w-full flex-col items-center justify-center gap-1.5 rounded-[20px] border border-dashed border-white/25 bg-white/[0.05] px-4 py-3 text-center transition active:scale-[0.99]"
               >
-                <span className="grid h-10 w-10 place-items-center rounded-full bg-[linear-gradient(180deg,#6C8CFF_0%,#B06CFF_100%)] text-white shadow-[0_8px_20px_rgba(108,140,255,0.35)]">
+                <span className="replica-upload-icon grid h-10 w-10 place-items-center rounded-full text-white">
                   <IconUpload size={18} />
                 </span>
                 <span className="text-[13px] font-semibold text-white">
@@ -444,7 +445,7 @@ export function VideoReplicaModal({
                     onClick={() => setMode(m)}
                     className={`replica-mode-btn flex min-h-[58px] flex-col items-start gap-0.5 rounded-[16px] border px-2 py-1.5 text-left transition active:scale-[0.98] ${
                       active
-                        ? "border-white/40 bg-[linear-gradient(180deg,rgba(139,132,255,0.34)_0%,rgba(255,122,198,0.20)_100%)] text-white shadow-[0_8px_20px_rgba(139,132,255,0.22)]"
+                        ? "is-active border-white/40 text-white"
                         : "border-white/[0.10] bg-white/[0.045] text-white/70"
                     }`}
                   >
@@ -480,9 +481,9 @@ export function VideoReplicaModal({
               aria-checked={faceSwap}
               aria-label="换脸锁脸 方案B"
               onClick={() => setFaceSwap((v) => !v)}
-              className={`flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold transition ${
+              className={`replica-face-toggle flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold transition ${
                 faceSwap
-                  ? "bg-[linear-gradient(180deg,#FF7AC6_0%,#B06CFF_100%)] text-white"
+                  ? "is-on text-white"
                   : "border border-white/15 bg-white/[0.06] text-white/70"
               }`}
             >
@@ -630,7 +631,7 @@ export function VideoReplicaModal({
               aria-label="自动搭到画布"
               disabled={!pack || building || faceUploading}
               onClick={() => void handleBuild()}
-              className="flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-[linear-gradient(180deg,#6C8CFF_0%,#B06CFF_100%)] px-4 text-[13px] font-bold text-white shadow-[0_8px_22px_rgba(108,140,255,0.36)] transition active:scale-[0.98] disabled:opacity-45"
+              className="replica-cta flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-full px-4 text-[13px] font-bold transition active:scale-[0.98] disabled:opacity-45"
             >
               <IconSparkles size={15} />
               {building
@@ -700,7 +701,7 @@ export function VideoReplicaModal({
           <section
             aria-label="定向返工"
             data-replica-rework="true"
-            className="rounded-[18px] border border-white/[0.12] bg-[linear-gradient(160deg,rgba(139,132,255,0.16)_0%,rgba(255,122,198,0.10)_100%)] p-2.5"
+            className="replica-rework rounded-[18px] border border-white/[0.12] p-2.5"
           >
             <div className="flex items-center gap-2">
               <h3 className="text-[13px] font-bold text-white">定向返工</h3>
@@ -717,9 +718,9 @@ export function VideoReplicaModal({
                     aria-checked={active}
                     aria-label={`返工问题：${REPLICA_ISSUE_META[it].label}`}
                     onClick={() => setReworkIssue(it)}
-                    className={`min-h-8 shrink-0 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition ${
+                    className={`replica-issue-btn min-h-8 shrink-0 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition ${
                       active
-                        ? "border-white/45 bg-white/20 text-white"
+                        ? "is-active border-white/45 text-white"
                         : "border-white/[0.12] bg-white/[0.05] text-white/65"
                     }`}
                   >
@@ -741,7 +742,7 @@ export function VideoReplicaModal({
                 aria-label="生成定向返工补丁"
                 disabled={!analysis}
                 onClick={handleRework}
-                className="min-h-9 shrink-0 rounded-full bg-[linear-gradient(180deg,#FF7AC6_0%,#8B84FF_100%)] px-3.5 text-[11.5px] font-bold text-white transition active:scale-95 disabled:opacity-40"
+                className="replica-rework-btn min-h-9 shrink-0 rounded-full px-3.5 text-[11.5px] font-bold text-white transition active:scale-95 disabled:opacity-40"
               >
                 生成补丁
               </button>

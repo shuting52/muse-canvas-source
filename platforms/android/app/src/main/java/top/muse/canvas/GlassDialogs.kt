@@ -1,4 +1,4 @@
-// Liquid Glass update dialogs (v0.14.2 — 「暗夜极光光斑」 dark aurora glass).
+// Liquid Glass update dialogs (v0.13.8 — Glass-HQ liquid-glass theme).
 //
 // Replaces the plain system AlertDialogs for:
 //   • 「发现新版本 vX」      (update available)
@@ -38,26 +38,24 @@ import android.widget.TextView
 import java.util.Locale
 
 internal object GlassPalette {
-    // v0.14.2 「暗夜极光光斑」 dark aurora dialog palette (LiquidGlassScreen.kt):
-    // deep violet surface #1E1A3C, white/lavender ink, accent #8B84FF.
-    val INK = Color.parseColor("#F5F3FF")
-    val NAVY = Color.parseColor("#FFFFFF")
-    val SLATE = Color.parseColor("#D6D1FF")
-    val SUBTLE = Color.parseColor("#A7A0D8")
+    val INK = Color.parseColor("#111827")
+    val NAVY = INK
+    val SLATE = Color.parseColor("#374151")
+    val SUBTLE = Color.parseColor("#5B6475")
     val SECONDARY_TEXT = INK
-    val BADGE_BG = Color.parseColor("#4A2E14")
-    val BADGE_TEXT = Color.parseColor("#FFD08A")
-    val PRIMARY = Color.parseColor("#6E61E8")
-    val PRIMARY_START = Color.parseColor("#6C8CFF")
+    val BADGE_BG = Color.parseColor("#FFF3D6")
+    val BADGE_TEXT = Color.parseColor("#8A5300")
+    val PRIMARY = Color.parseColor("#0A84FF")
+    val PRIMARY_START = Color.parseColor("#5AC8FA")
     val PRIMARY_END = PRIMARY
-    val TRACK = Color.parseColor("#3A3268")
-    val RIM = Color.argb(110, 255, 255, 255)
-    val CARD_BG = Color.parseColor("#1E1A3C")
+    val TRACK = Color.parseColor("#E3ECF7")
+    val RIM = Color.parseColor("#FFFFFF")
+    val CARD_BG = Color.parseColor("#F8FBFF")
     val CARD_TOP = CARD_BG
     val CARD_MID = CARD_BG
     val CARD_BOTTOM = CARD_BG
-    val INSET_BG = Color.parseColor("#2A2450")
-    val SECONDARY_BG = Color.parseColor("#332C60")
+    val INSET_BG = Color.parseColor("#D7DCE2")
+    val SECONDARY_BG = Color.parseColor("#EEF2F6")
 }
 
 /** v0.13.8 Liquid Glass: iOS blue capsule button (#0A84FF) with a white
@@ -72,9 +70,9 @@ internal class SketchPillDrawable(
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
-        color = Color.argb(130, 255, 255, 255)
+        color = Color.parseColor("#CCFFFFFF")
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(64, 0, 0, 0) }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(52, 10, 132, 255) }
     private var pressed = false
     private val card = RectF()
 
@@ -151,7 +149,7 @@ internal class GlassCardDrawable(
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(96, 0, 0, 0) }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(44, 31, 77, 130) }
     private val cardPath = Path()
     private val shadowPath = Path()
 
@@ -226,7 +224,7 @@ internal class GlassProgressBar(context: Context) : View(context) {
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 1.5f * density
-        color = Color.argb(72, 255, 255, 255)
+        color = Color.parseColor("#D7E7F7")
         strokeJoin = Paint.Join.ROUND
     }
     private val rect = RectF()
@@ -382,7 +380,7 @@ object GlassDialogs {
             shape = GradientDrawable.RECTANGLE
             setColor(GlassPalette.BADGE_BG)
             cornerRadius = glassDp(context, 999f)
-            setStroke(glassDpInt(context, 2f), GlassPalette.RIM)
+            setStroke(glassDpInt(context, 2f), GlassPalette.INK)
         }
         return TextView(context).apply {
             this.text = text
