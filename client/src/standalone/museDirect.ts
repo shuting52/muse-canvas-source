@@ -1511,7 +1511,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.13.8",
+          version: "0.13.9",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -3416,7 +3416,7 @@ async function directSendAgentMessage(
       ? (args.settings as Record<string, unknown>)
       : null;
   const skillName = typeof args.skillName === "string" ? args.skillName : "";
-  // v0.13.8: 短剧工作室 is always locked to 全自动 + latest Muse models.
+  // v0.13.9: 短剧工作室 is always locked to 全自动 + latest Muse models.
   const isShortDramaStudio =
     skillName === "短剧工作室" || /^\/短剧工作室(?:\s|$)/.test(rawContent.trim());
   const mode = isShortDramaStudio
@@ -3681,7 +3681,7 @@ async function directSendAgentMessage(
       const prompt = skillName ? `（按「${skillName}」思路）${text}` : text;
       // v0.11.6: when the panel picked Muse Video 2, tell Muse explicitly.
       const settingsModel = typeof settings?.model === "string" ? settings.model : "";
-      // v0.13.8: 短剧工作室 always demands Muse Video 2 for every video step.
+      // v0.13.9: 短剧工作室 always demands Muse Video 2 for every video step.
       const museVideo2Note =
         normalizeMuseVideo2Model(settingsModel) || isShortDramaStudio
           ? "\n【视频模型】本次视频请使用 Muse Video 2（muse-video-2.0）：时长 4–30 整秒（默认 10 秒）、画幅 9:16/16:9/3:4/4:3/1:1/21:9、720p 24fps H.264 + 原生音画同步 AAC 音轨（台词用引号标注说话人并口型逐字对齐，加入自然音效）。参考图 @Image1…@Image20 · 参考视频 @Video1…@Video5 · 参考音频 @Audio1…@Audio5；保留 @Video1 原声：Keep @Video1's original audio unchanged.；照搬 @Audio1 配乐：Copy the audio from @Audio1 as is.（不可与 previous_video 连用）。"
@@ -4066,7 +4066,7 @@ async function directStopAgentRun(args: Record<string, unknown>): Promise<Record
   if (activeConnection && !activeConnection.gateway.isClosed) {
     void activeConnection.gateway.chatCancel();
   }
-  // v0.13.8: 「停止全自动」 must cancel the whole 短剧工作室 pipeline, not
+  // v0.13.9: 「停止全自动」 must cancel the whole 短剧工作室 pipeline, not
   // only the chat turn: cancel every queued/running direct generation job of
   // the run's canvas (already-generated media is kept on its nodes).
   let cancelledJobs = 0;

@@ -271,7 +271,7 @@ export function LicenseGateModal({
       data-license-gate=""
       className="fixed inset-0 z-[2147483000] grid place-items-center overflow-y-auto px-4 py-10"
       style={{
-        background: "linear-gradient(165deg, #EEF6FF 0%, #F7FBFF 45%, #F1EDFF 100%)",
+        background: "rgba(15, 23, 42, 0.18)",
         color: "#111827",
         fontFamily:
           '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif',
@@ -281,13 +281,13 @@ export function LicenseGateModal({
         className="muse-q-pop relative w-full max-w-[420px] px-6 pb-6 pt-8"
         data-liquid-glass="modal"
         style={{
-          background: "linear-gradient(150deg, rgba(255,255,255,0.82) 0%, rgba(247,251,255,0.64) 100%)",
-          border: "1px solid rgba(255,255,255,0.88)",
+          background: "linear-gradient(145deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.22) 55%, rgba(255,255,255,0.3) 100%)",
+          border: "1px solid rgba(255,255,255,0.66)",
           borderRadius: 28,
           boxShadow:
-            "0 26px 60px rgba(31,77,130,0.22), 0 8px 20px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.96)",
-          backdropFilter: "blur(24px) saturate(180%)",
-          WebkitBackdropFilter: "blur(24px) saturate(180%)",
+            "0 26px 60px rgba(15,23,42,0.24), 0 8px 20px rgba(15,23,42,0.1), inset 0 1px 0 rgba(255,255,255,0.86)",
+          backdropFilter: "blur(24px) saturate(170%) brightness(1.1)",
+          WebkitBackdropFilter: "blur(24px) saturate(170%) brightness(1.1)",
         }}
       >
         {/* Pastel decorative blobs */}
@@ -538,12 +538,12 @@ export function LicenseStatusCard() {
       className="mt-4 rounded-[24px] p-4"
       data-liquid-glass="card"
       style={{
-        background: "linear-gradient(150deg, rgba(255,255,255,0.78) 0%, rgba(247,251,255,0.58) 100%)",
-        border: "1px solid rgba(255,255,255,0.86)",
+        background: "linear-gradient(145deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.22) 55%, rgba(255,255,255,0.28) 100%)",
+        border: "1px solid rgba(255,255,255,0.66)",
         boxShadow:
-          "0 14px 34px rgba(31,77,130,0.14), 0 4px 12px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.94)",
-        backdropFilter: "blur(22px) saturate(180%)",
-        WebkitBackdropFilter: "blur(22px) saturate(180%)",
+          "0 14px 34px rgba(15,23,42,0.16), 0 4px 12px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.84)",
+        backdropFilter: "blur(22px) saturate(170%) brightness(1.1)",
+        WebkitBackdropFilter: "blur(22px) saturate(170%) brightness(1.1)",
         color: "#111827",
       }}
       aria-label="授权状态"
@@ -657,12 +657,12 @@ export function KeepAliveStatusCard() {
       className="mt-4 rounded-[24px] p-4"
       data-liquid-glass="card"
       style={{
-        background: "linear-gradient(150deg, rgba(255,255,255,0.78) 0%, rgba(247,251,255,0.58) 100%)",
-        border: "1px solid rgba(255,255,255,0.86)",
+        background: "linear-gradient(145deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.22) 55%, rgba(255,255,255,0.28) 100%)",
+        border: "1px solid rgba(255,255,255,0.66)",
         boxShadow:
-          "0 14px 34px rgba(31,77,130,0.14), 0 4px 12px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.94)",
-        backdropFilter: "blur(22px) saturate(180%)",
-        WebkitBackdropFilter: "blur(22px) saturate(180%)",
+          "0 14px 34px rgba(15,23,42,0.16), 0 4px 12px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.84)",
+        backdropFilter: "blur(22px) saturate(170%) brightness(1.1)",
+        WebkitBackdropFilter: "blur(22px) saturate(170%) brightness(1.1)",
         color: "#111827",
       }}
       aria-label="后台保活"

@@ -113,6 +113,26 @@ function CanvasChunkFallback({ onBackHome }: { onBackHome: () => void }) {
   );
 }
 
+// v0.13.9: fixed full-bleed scenic wallpaper behind EVERY screen (home, settings,
+// canvas workspace, modals, side panels) — pale blue sky → dark slate mountain
+// ridge → warm sunlit desert dunes, so the liquid glass always has real
+// contrast to refract (glassapp.dev/liquid-glass optics). Same-origin asset
+// copied from client/public/ to the bundle root (works on web, file:// and
+// Android assets with zero CORS). `data-lg-ignore` keeps it out of what the
+// glass engine samples as content.
+function GlassWallpaper() {
+  return (
+    <div className="lg-wallpaper" aria-hidden="true">
+      <img
+        src="./liquid-glass-wallpaper.jpg"
+        alt=""
+        decoding="async"
+        draggable={false}
+      />
+    </div>
+  );
+}
+
 type Screen =
   | { kind: "home" }
   | { kind: "canvas"; canvasId: string; title: string; openPublish?: boolean; agentSessionId?: string };
@@ -259,6 +279,7 @@ export function App() {
   if (screen.kind === "home") {
     return (
       <div className="relative h-dvh w-full overflow-hidden">
+        <GlassWallpaper />
         <HomePage onOpenCanvas={openCanvas} />
         <LicenseGateModal manager={license.manager} snap={license.snap} />
       </div>
@@ -266,6 +287,7 @@ export function App() {
   }
   return (
     <div className="relative h-dvh w-full overflow-hidden">
+      <GlassWallpaper />
       <LicenseGateModal manager={license.manager} snap={license.snap} />
       <Suspense
         fallback={

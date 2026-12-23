@@ -29,9 +29,9 @@ const FIELDS = actionFields<typeof Actions>();
 export type StudioSourceKind = "idea" | "script" | "upload" | "ecommerce";
 
 const SOURCE_TABS: Array<{ kind: StudioSourceKind; label: string; hint: string }> = [
-  { kind: "idea", label: "一句话想法", hint: "一句话，扩成整部短剧" },
-  { kind: "script", label: "粘贴剧本/小说", hint: "已有文本，拆解改编" },
-  { kind: "upload", label: "上传剧本文件", hint: ".txt / .md 文本" },
+  { kind: "idea", label: "一句话", hint: "一句话，扩成整部短剧" },
+  { kind: "script", label: "剧本/小说", hint: "已有文本，拆解改编" },
+  { kind: "upload", label: "上传文件", hint: ".txt / .md 文本" },
   { kind: "ecommerce", label: "电商短剧", hint: "商品植入剧情带货" },
 ];
 
@@ -289,7 +289,7 @@ export function StudioPanel({
                 setSourceKind(tab.kind);
                 setError("");
               }}
-              className={`studio-tab rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
+              className={`studio-tab whitespace-nowrap rounded-xl px-1 py-2 text-[12px] leading-tight transition ${
                 sourceKind === tab.kind ? "is-active font-semibold" : "hover:bg-white/5"
               }`}
             >

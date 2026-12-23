@@ -13,7 +13,7 @@
 //   bun ./client/build-standalone.mjs --outdir platforms/windows/web
 //   bun ./client/build-standalone.mjs --outdir platforms/android/app/src/main/assets/web
 
-import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import tailwind from "bun-plugin-tailwind";
@@ -89,6 +89,21 @@ for (const assetName of ["favicon.png", "favicon.svg", "apple-touch-icon.png"]) 
   } catch {
     /* optional asset: build continues without it */
   }
+}
+
+// v0.13.9: copy static files from client/public/ (the scenic Liquid Glass
+// wallpaper `liquid-glass-wallpaper.jpg` etc.) to the bundle root so they load
+// from `./liquid-glass-wallpaper.jpg` on web, file:// (Electron) and Android
+// assets alike — zero CORS, zero extra base path.
+try {
+  const publicDir = path.join(root, "client", "public");
+  const entries = await readdir(publicDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    await copyFile(path.join(publicDir, entry.name), path.join(outdir, entry.name));
+  }
+} catch {
+  /* optional: build continues without public assets */
 }
 
 const htmlPath = path.join(outdir, "index.html");

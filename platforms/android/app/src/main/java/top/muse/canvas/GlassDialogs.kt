@@ -54,8 +54,8 @@ internal object GlassPalette {
     val CARD_TOP = CARD_BG
     val CARD_MID = CARD_BG
     val CARD_BOTTOM = CARD_BG
-    val INSET_BG = Color.parseColor("#EEF6FF")
-    val SECONDARY_BG = Color.parseColor("#F7FBFF")
+    val INSET_BG = Color.parseColor("#D7DCE2")
+    val SECONDARY_BG = Color.parseColor("#EEF2F6")
 }
 
 /** v0.13.8 Liquid Glass: iOS blue capsule button (#0A84FF) with a white

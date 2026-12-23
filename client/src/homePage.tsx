@@ -1,5 +1,5 @@
-// Home page = Liquid Glass luminous creation desk (v0.13.8).
-// v0.13.8: airy pearl-cool sky backdrop (#EEF6FF → #F7FBFF → #F1EDFF), translucent
+// Home page = Liquid Glass luminous creation desk (v0.13.9).
+// v0.13.9: airy pearl-cool sky backdrop (#EEF6FF → #F7FBFF → #F1EDFF), translucent
 // Liquid Glass surfaces (real @glass-hq/liquid-glass refraction on supported
 // browsers, crisp CSS backdrop-filter fallback otherwise), iOS blue #0A84FF
 // accent, slate ink #111827 / #374151. (prev v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
@@ -975,7 +975,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.13.8");
+  const [versionName, setVersionName] = useState("0.13.9");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1116,7 +1116,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.13.8");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.13.9");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1207,6 +1207,21 @@ export function HomePage({
       scrollRef.current?.scrollTo({ top: 0 });
     }, 0);
   }, []);
+
+  // v0.13.9: detached round Search bubble beside the capsule tab bar
+  // (glassapp.dev/liquid-glass §Tab bar). Opens the works search box.
+  const openSearchBubble = useCallback(() => {
+    if (tab === "works") {
+      searchRef.current?.focus();
+      searchRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    switchTab("works");
+    window.setTimeout(() => {
+      searchRef.current?.focus();
+      searchRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 140);
+  }, [tab, switchTab]);
 
   const startMuseLogin = useCallback(() => {
     if (museBusy) return;
@@ -3153,7 +3168,7 @@ export function HomePage({
           </p>
         ) : (
           <>
-            <p className="mt-3 text-[11px] text-white/35">
+            <p className="glass mt-3 inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium text-[var(--dim)]">
               共 {filteredPicks.length} 张提示词 · {promptCategory}
             </p>
             <div className="mt-1 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4">
@@ -3413,7 +3428,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-minimal relative h-dvh overflow-hidden text-[#111827]"
+      className="home-minimal relative z-[1] h-dvh overflow-hidden text-[#111827]"
       data-device-tier={tier}
     >
       <div
@@ -3556,29 +3571,41 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Liquid Glass floating capsule bottom tab bar (v0.13.8): real
-          @glass-hq/liquid-glass refraction on supported browsers (CSS glass
-          fallback otherwise), white-glass active tab. Docks away while
-          scrolling down and comes back on scroll-up / tap. */}
+      {/* Liquid Glass floating capsule bottom tab bar (v0.13.9): sleek rounded
+          capsule with translucent Apple-blue active lens pill + detached round
+          Search bubble right beside it (glassapp.dev/liquid-glass §Tab bar).
+          Real @glass-hq/liquid-glass refraction on supported browsers (CSS
+          glass fallback otherwise); docks away while scrolling down. */}
       <div
         className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
         <div className="app-tabbar pointer-events-auto">
-          <GlassTabBar
-            data-liquid-glass="capsule"
-            value={tab}
-            onValueChange={(v) => {
-              if (v === "home" || v === "works" || v === "skills" || v === "me") {
-                switchTab(v);
-              }
-            }}
-            aria-label="主导航"
-          >
-            <GlassTab value="home" icon={<IconHome size={26} />} label="首页" />
-            <GlassTab value="works" icon={<IconCanvasTab size={26} />} label="作品" />
-            <GlassTab value="skills" icon={<IconWand size={26} />} label="技能" />
-            <GlassTab value="me" icon={<IconSettings size={26} />} label="设置" />
-          </GlassTabBar>
+          <div className="lg-tabbar-group">
+            <GlassTabBar
+              data-liquid-glass="capsule"
+              value={tab}
+              onValueChange={(v) => {
+                if (v === "home" || v === "works" || v === "skills" || v === "me") {
+                  switchTab(v);
+                }
+              }}
+              aria-label="主导航"
+            >
+              <GlassTab value="home" icon={<IconHome size={24} />} label="首页" />
+              <GlassTab value="works" icon={<IconCanvasTab size={24} />} label="作品" />
+              <GlassTab value="skills" icon={<IconWand size={24} />} label="技能" />
+              <GlassTab value="me" icon={<IconSettings size={24} />} label="设置" />
+            </GlassTabBar>
+            <button
+              type="button"
+              aria-label="搜索作品与提示词"
+              data-liquid-glass="capsule"
+              onClick={openSearchBubble}
+              className="lg-tab-search pointer-events-auto"
+            >
+              <IconSearch size={22} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -4189,7 +4216,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.13.8</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.13.9</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

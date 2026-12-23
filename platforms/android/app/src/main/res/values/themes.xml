@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#EEF6FF</item>
-        <item name="android:statusBarColor">#EEF6FF</item>
-        <item name="android:navigationBarColor">#EEF6FF</item>
+        <item name="android:windowBackground">#D7DCE2</item>
+        <item name="android:statusBarColor">#D7DCE2</item>
+        <item name="android:navigationBarColor">#D7DCE2</item>
         <item name="android:colorAccent">#0A84FF</item>
     </style>
     <!-- v0.12.2: explicit LIGHT dialog theme for CrashGuard so 关闭 / 复制报错

@@ -3857,7 +3857,7 @@ function NodeCard({
             top: TITLE_H,
             width: w,
             height: h,
-            background: "rgba(10,10,14,0.82)",
+            background: "rgba(255,255,255,0.68)",
           }}
         >
           <span
@@ -13380,7 +13380,7 @@ export function CanvasWorkspace({
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
   return (
     <div
-      className="relative h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"
+      className="lg-app relative z-[1] h-dvh overflow-hidden bg-[var(--bg)] text-[var(--text)]"
       data-device-tier={tier}
       data-mobile-ui={isMobileUi ? "true" : undefined}
       data-viewport-k={k.toFixed(3)}
@@ -13390,13 +13390,13 @@ export function CanvasWorkspace({
           ref={surfaceRef}
           className={`absolute inset-0 touch-none select-none ${spaceDown ? "cursor-grabbing" : "cursor-grab"}`}
           style={{
-            // Luminous deep-slate / aurora canvas backdrop (v0.8.2): cyan,
-            // indigo and violet glows over #0d1424 so Liquid Glass panels &
-            // pills have real light to refract; crisp dot grid follows pan.
+            // v0.13.9: transparent canvas over the fixed scenic wallpaper —
+            // only a fine light dot grid follows pan, so the glass surfaces
+            // (top bar, panels, nodes, dialogs) refract the dunes/ridge photo.
             backgroundImage:
-              "radial-gradient(circle, rgba(148,197,255,0.16) 1px, transparent 1.3px), radial-gradient(70% 55% at 14% 0%, rgba(8,145,178,0.25) 0%, transparent 62%), radial-gradient(65% 55% at 92% 8%, rgba(79,70,229,0.25) 0%, transparent 64%), radial-gradient(75% 60% at 76% 100%, rgba(147,51,234,0.20) 0%, transparent 64%), linear-gradient(180deg, #0f1830 0%, #0d1424 55%, #0c1222 100%)",
-            backgroundSize: `${26 * k}px ${26 * k}px, 100% 100%, 100% 100%, 100% 100%, 100% 100%`,
-            backgroundPosition: `${viewport.x}px ${viewport.y}px, 0 0, 0 0, 0 0, 0 0`,
+              "radial-gradient(circle, rgba(17,24,39,0.12) 1px, transparent 1.3px)",
+            backgroundSize: `${26 * k}px ${26 * k}px`,
+            backgroundPosition: `${viewport.x}px ${viewport.y}px`,
           }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -14838,10 +14838,12 @@ export function CanvasWorkspace({
             {/* Empty-canvas hint: unobstructed, never blocks gestures */}
             {nodes.length === 0 && !mobilePlusOpen && !mobileMoreOpen && !projectMenu && (
               <div className="pointer-events-none absolute inset-x-6 top-1/2 z-10 -translate-y-1/2 text-center">
-                <p className="text-[15px] font-medium text-[#c9c9d1]">画布是空的</p>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
-                  点左下角 + 添加节点或选模板 · 双击空白也能创建
-                </p>
+                <div className="glass mx-auto inline-block rounded-3xl px-5 py-3.5 text-center">
+                  <p className="text-[15px] font-semibold text-[#c9c9d1]">画布是空的</p>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[var(--dim)]">
+                    点左下角 + 添加节点或选模板 · 双击空白也能创建
+                  </p>
+                </div>
               </div>
             )}
 
