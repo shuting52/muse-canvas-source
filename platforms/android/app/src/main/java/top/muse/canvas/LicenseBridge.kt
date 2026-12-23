@@ -19,8 +19,8 @@
 //     ROMs where Keystore fails fall back to HMAC-derived device-bound
 //     AES-GCM in the same private prefs.
 //
-// Network: only the card-key license server is allowed
-// (https://license.chengshuting.eu.cc); POST JSON bodies
+// Network: only the card-key license servers are allowed (primary
+// https://license.chengshuting.eu.cc + its backup domain); POST JSON bodies
 // are sent on a background executor by MainActivity (never on JavaBridge).
 package top.muse.canvas
 
@@ -67,9 +67,10 @@ object LicenseBridge {
     private const val SCHEME_KEYSTORE = 1
     private const val SCHEME_FALLBACK = 2
 
-    /** Exact licence host allowed for client verification (license primary). */
+    /** Exact licence hosts allowed for client verification (license + backup). */
     val allowedHosts: Set<String> = setOf(
         "license.chengshuting.eu.cc",
+        "1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com",
     )
 
     private fun sha256HexBytes(bytes: ByteArray): String {

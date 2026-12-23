@@ -1,9 +1,7 @@
-v0.13.2：🔑 恢复旧卡密接口 license.chengshuting.eu.cc + 取消长时间冷却
+v0.13.3：↩️ 卡密逻辑完整恢复 v0.13.0（保留新登录顶栏与全部新功能）
 
-- 🔑 卡密接口直接对接现网服务器 https://license.chengshuting.eu.cc：客户端、安卓原生桥（LicenseBridge）、Windows 三端统一只允许这一个域名，不再请求 license-v2，也没有备用服务器回退。
-- 🛡️ LICENSE_REQUIRE_ED25519_TOKEN = false：该服务器返回不带 token 的成功响应可以直接通过，装好就能用；如果响应里带 token 字段，仍然严格做 Ed25519 验签（签名 + 未过期 + 本机设备哈希一致），被篡改照旧拒绝。
-- ⏱️ 取消长时间冷却：移除连续失败后的 3s→10s→30s→60s→300s 指数退避和「请等待 XXs 后重试」倒计时；验证失败后可以立刻重试，只在一次请求进行中禁用按钮（显示「正在验证卡密…」）。
-- 🧹 启动即清冷却：打开 v0.13.2 时自动清除旧的 muse-canvas-license-cooldown-v1 冷却记录（包括之前残留的 294s 倒计时），不用再等。
-- 📦 保留 v0.13.1 全部功能与界面：暖奶油手绘贴纸主题（#FFFDF7 / #2D2A26）、「登录新账号」新顶栏、Muse Video 2（muse-video-2.0，30s 音画同步）、NOAHVISUALSX 24 张创作精选、画布「+」菜单点击修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布、多账号池。
-- 🔐 保留 **** 脱敏、界面不显示服务器地址、AndroidKeyStore 加密存储、APK 签名固定、R8 混淆；永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
-- 版本号 0.13.2（versionCode 51）；Windows 安装包同步升级到 v0.13.2。
+- ↩️ 卡密客户端、安卓原生桥（LicenseBridge.kt）、Windows 允许名单逐字恢复为 v0.13.0：主服务器 https://license.chengshuting.eu.cc + 备用服务器 https://1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com 双线回退（网络错误或「卡密无效」时自动尝试备用）；LICENSE_REQUIRE_ED25519_TOKEN = false，内置 Ed25519 公钥为 v0.13.0 的 MCowBQYDK2VwAyEAf6gu+QXPNrnX6Afc8Bw/fEHlpIzE8Z3mp/zZbos68ic=（响应带 token 字段时仍严格验签）。
+- ⏱️ 恢复 v0.13.0 的失败退避冷却 3s→10s→30s→60s→300s（手绘弹窗「请等待 XXs 后重试」）与冷却记录持久化（AndroidKeyStore 加密信封 / localStorage 迁移）；有效激活立即重置冷却。
+- 🎨 保留 v0.13.1/v0.13.2 的全部非卡密改进：暖奶油手绘贴纸主题（#FFFDF7 / #2D2A26）、「登录新账号」新顶栏（标题 + 加入账号池标签 + × 返回 + 天蓝「我已登录」+ 2×2 次要按钮网格）、Muse Video 2（muse-video-2.0，30s 音画同步）、NOAHVISUALSX 24 张创作精选、画布「+」菜单点击修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布 4 并发、多账号池。
+- 🔐 保留 **** 脱敏、界面不显示服务器地址、AndroidKeyStore AES-256-GCM 加密存储、APK 签名固定、R8 混淆；永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
+- 版本号 0.13.3（versionCode 52）；Windows 安装包同步升级到 v0.13.3。
