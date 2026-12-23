@@ -180,11 +180,40 @@ export function mergeMuseSetCookies(
 }
 
 /** Background (automatic) discovery limits — non-blocking, batched, bounded. */
-export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 48;
-export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 15000;
+export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 64;
+export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 18000;
 /** Manual 「刷新额度 / 全部刷新」 discovery limits (still bounded, with progress UI). */
-export const MUSE_MANUAL_DISCOVERY_MAX_CHUNKS = 96;
-export const MUSE_MANUAL_DISCOVERY_BUDGET_MS = 35000;
+export const MUSE_MANUAL_DISCOVERY_MAX_CHUNKS = 180;
+export const MUSE_MANUAL_DISCOVERY_BUDGET_MS = 45000;
+/** v0.14.7: chunk-name hints scanned FIRST (settings / billing / usage / quota …). */
+export const MUSE_CHUNK_PRIORITY_RE =
+  /(^|[-_.])(settings|billing|usage|quota|sub|subscription|plan|account|profile|me|auth|layout|app|main)([-_.]|$)/i;
+
+/** Order chunk paths so settings / billing / usage / quota / account chunks come first. */
+export function prioritizeMuseChunkPaths(paths: string[]): string[] {
+  const hot: string[] = [];
+  const rest: string[] = [];
+  for (const p of paths) {
+    const file = String(p).split("/").pop() ?? String(p);
+    if (MUSE_CHUNK_PRIORITY_RE.test(file) || MUSE_CHUNK_PRIORITY_RE.test(String(p))) hot.push(p);
+    else rest.push(p);
+  }
+  return [...hot, ...rest];
+}
+
+/** Identity/profile REST endpoints probed after (and even when) quota fails. */
+export const MUSE_IDENTITY_PATHS = [
+  "/api/auth/session",
+  "/api/me",
+  "/api/profile",
+  "/api/user",
+  "/api/account",
+  "/api/subscription",
+  "/api/billing",
+  "/api/quota",
+  "/api/usage",
+] as const;
+export type MuseIdentityPath = (typeof MUSE_IDENTITY_PATHS)[number];
 /** Parallel requests per batch (matches the Android 4-thread native pool). */
 export const MUSE_DISCOVERY_BATCH_SIZE = 4;
 /** Max lazy-loaded settings chunks fetched for one candidate settings module. */
@@ -238,6 +267,72 @@ export const MUSE_QUOTA_ERR_COPY = {
   network: "连不上 muse.ai，请检查网络后重试",
   unsupported: "当前环境不支持读取额度（请在 App 内使用）",
 } as const;
+
+/** v0.14.7: one concise honest reason — never the tautological fallback twice. */
+export function conciseMuseQuotaError(error?: string | null, errorDetail?: string | null): string {
+  const err = String(error ?? "").trim();
+  const detail = String(errorDetail ?? "").trim();
+  const combined = `${err} ${detail}`;
+  if (/409|Server Action unavailable/i.test(combined)) {
+    return "Muse 更新了额度接口（409 Server Action unavailable），点「刷新额度」自动重新发现";
+  }
+  if (
+    /登录已失效|重新登录|logged\s*out|unauthori[sz]ed|session\s*expired|(?:^|[^0-9])401(?:[^0-9]|$)/i.test(
+      combined,
+    )
+  ) {
+    return MUSE_QUOTA_ERR_COPY.authExpired;
+  }
+  if (/HTTP\s*404/i.test(combined) || (/\b404\b/.test(detail) && !err)) {
+    return "HTTP 404（接口未找到），未返回邮箱/额度字段，点「刷新额度」重试";
+  }
+  if (err && err !== MUSE_QUOTA_ERR_COPY.generic && !/^暂未读取到额度/.test(err)) return err;
+  const http = detail.match(/HTTP\s*\d{3}/i)?.[0];
+  if (http) return `${http}（未返回邮箱/额度字段），点「刷新额度」重试`;
+  if (detail) {
+    const first = detail.split(/[（(]/)[0]?.trim().slice(0, 64);
+    if (first) return first;
+  }
+  return "未返回邮箱/额度字段，点「刷新额度」重试";
+}
+
+/** Card/notice line: 「xxx」额度读取失败：<real concise reason>. */
+export function museQuotaFailureNotice(
+  label?: string | null,
+  error?: string | null,
+  errorDetail?: string | null,
+): string {
+  const clean = String(label ?? "").trim();
+  const who = clean && clean !== "待读取邮箱" ? `「${clean}」` : "当前账号";
+  return `${who}额度读取失败：${conciseMuseQuotaError(error, errorDetail)}`;
+}
+
+/** v0.14.7: receive live Next-Action ids captured by MuseAuthActivity's fetch spy. */
+export type MuseQuotaNetCapturePayload = {
+  actionIds?: string[];
+  email?: string;
+};
+
+export function installMuseQuotaNetCapture(): void {
+  if (typeof window === "undefined") return;
+  const w = window as unknown as { __museQuotaNetCapture?: (payload: unknown) => void };
+  w.__museQuotaNetCapture = (payload: unknown) => {
+    try {
+      const p = (payload && typeof payload === "object" ? payload : {}) as MuseQuotaNetCapturePayload;
+      const ids = Array.isArray(p.actionIds) ? p.actionIds : [];
+      for (const raw of ids) {
+        const id = String(raw ?? "").trim().toLowerCase();
+        if (/^[0-9a-f]{32,64}$/.test(id)) {
+          writeCachedMuseActionId(id);
+          break;
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+}
+installMuseQuotaNetCapture();
 
 export type MuseIdentity = {
   name?: string;
@@ -342,6 +437,21 @@ export function writeCachedMuseActionId(id: string): void {
   } catch {
     /* storage unavailable */
   }
+}
+
+/** v0.14.7: drop a dead cached Next-Action id (e.g. 409 Server Action unavailable). */
+export function clearCachedMuseActionId(): void {
+  try {
+    storage()?.removeItem(MUSE_QUOTA_ACTION_ID_CACHE_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/** v0.14.7: true when Muse rotated its Server Action hash (HTTP 409). */
+export function isMuseServerActionUnavailable(res: MuseHttpResponse): boolean {
+  if (res.status === 409) return true;
+  return /Server Action unavailable/i.test(String(res.body ?? ""));
 }
 
 function str(v: unknown): string | undefined {
@@ -592,6 +702,71 @@ export function parseMuseSubscriptionResponse(body: string): MuseQuotaSnapshot |
 // --------------------------------------------------------- action-id discovery
 
 /**
+ * v0.14.7: read a Next.js server action id paired with ANY subscription/quota/
+ * usage/billing/plan/account/credits/tokens action name (Muse renames actions
+ * and rotates hashes on each deploy — never rely on one literal name).
+ */
+const MUSE_ACTION_NAME_RE =
+  /(?:fetch|get|load|read)(?:Subscription|Quota|Usage|Billing|Plan|Account|Credits|Tokens)(?:Action)?/gi;
+
+export type MuseActionCandidate = { id: string; name: string };
+
+export function extractMuseActionCandidatesFromScript(js: string): MuseActionCandidate[] {
+  const text = String(js ?? "");
+  if (!text) return [];
+  const out: MuseActionCandidate[] = [];
+  const seen = new Set<string>();
+  const push = (rawId: string, name: string) => {
+    const clean = String(rawId ?? "").toLowerCase();
+    if (!/^[0-9a-f]{32,64}$/.test(clean) || seen.has(clean)) return;
+    seen.add(clean);
+    out.push({ id: clean, name });
+  };
+  // Exact fetchSubscriptionAction hits first (highest confidence).
+  let from = 0;
+  while (from < text.length) {
+    const pos = text.indexOf("fetchSubscriptionAction", from);
+    if (pos < 0) break;
+    const slice = text.slice(Math.max(0, pos - 300), pos);
+    const refIdx = slice.lastIndexOf("createServerReference");
+    const part = refIdx >= 0 ? slice.slice(refIdx) : slice;
+    const hexes = part.match(/["']([0-9a-f]{32,64})["']/gi) ?? [];
+    for (let i = hexes.length - 1; i >= 0; i -= 1) {
+      const id = hexes[i]!.replace(/^["']|["']$/g, "");
+      push(id, "fetchSubscriptionAction");
+      break;
+    }
+    from = pos + 1;
+  }
+  // Broadened: renamed subscription/quota/usage/billing/plan/account/credits/tokens actions.
+  MUSE_ACTION_NAME_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MUSE_ACTION_NAME_RE.exec(text)) !== null) {
+    const name = m[0];
+    const pos = m.index;
+    const before = text.slice(Math.max(0, pos - 300), pos);
+    const refIdx = before.lastIndexOf("createServerReference");
+    const part = refIdx >= 0 ? before.slice(refIdx) : before;
+    const hexes = part.match(/["']([0-9a-f]{32,64})["']/gi) ?? [];
+    let found = false;
+    for (let i = hexes.length - 1; i >= 0; i -= 1) {
+      const id = hexes[i]!.replace(/^["']|["']$/g, "");
+      if (/^[0-9a-f]{32,64}$/i.test(id)) {
+        push(id, name);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      const after = text.slice(pos + name.length, pos + name.length + 140);
+      const hexesA = after.match(/["']([0-9a-f]{32,64})["']/gi) ?? [];
+      if (hexesA[0]) push(hexesA[0].replace(/^["']|["']$/g, ""), name);
+    }
+  }
+  return out;
+}
+
+/**
  * Extract the Next.js server action id paired with `fetchSubscriptionAction`
  * from a JS chunk, e.g.
  *   createServerReference)("40e0249e…","x","fetchSubscriptionAction")
@@ -599,31 +774,8 @@ export function parseMuseSubscriptionResponse(body: string): MuseQuotaSnapshot |
  *   "40447f…",x.callServer,"fetchSubscriptionAction"
  */
 export function extractMuseSubActionIdFromScript(js: string): string | null {
-  const text = String(js ?? "");
-  if (!text.includes("fetchSubscriptionAction")) return null;
-  const m =
-    /createServerReference\)?\(?\s*["']([0-9a-f]{32,64})["'][^)]{0,200}["']fetchSubscriptionAction["']/i.exec(text);
-  if (m && m[1]) return m[1].toLowerCase();
-  // Minified form where createServerReference was renamed (CodexBar museai.js).
-  const generic = /["']([0-9a-f]{32,64})["'][^"']{0,200}["']fetchSubscriptionAction["']/i.exec(text);
-  if (generic && generic[1]) return generic[1].toLowerCase();
-  // Fallback: nearest 32–64 char hex string before the name (same heuristic
-  // as 叠号's protocol_muse.rs `extract_muse_sub_action_id_from_script`).
-  let from = 0;
-  while (from < text.length) {
-    const pos = text.indexOf("fetchSubscriptionAction", from);
-    if (pos < 0) break;
-    const slice = text.slice(Math.max(0, pos - 260), pos);
-    const refIdx = slice.lastIndexOf("createServerReference");
-    const part = refIdx >= 0 ? slice.slice(refIdx) : slice;
-    const hexes = part.match(/["']([0-9a-f]{32,64})["']/gi) ?? [];
-    for (let i = hexes.length - 1; i >= 0; i -= 1) {
-      const id = hexes[i]!.replace(/^["']|["']$/g, "").toLowerCase();
-      if (/^[0-9a-f]{32,64}$/.test(id)) return id;
-    }
-    from = pos + 1;
-  }
-  return null;
+  const list = extractMuseActionCandidatesFromScript(js);
+  return list.length ? list[0]!.id : null;
 }
 
 /**
@@ -631,7 +783,7 @@ export function extractMuseSubActionIdFromScript(js: string): string | null {
  * `/_next/static/...` and relative `static/(immutable/)?chunks/...js` paths
  * (Turbopack + webpack, CodexBar museai.js `chunkPaths`).
  */
-export function extractNextScriptPaths(html: string, limit = 96): string[] {
+export function extractNextScriptPaths(html: string, limit = 180): string[] {
   const text = String(html ?? "");
   const out: string[] = [];
   const seen = new Set<string>();
@@ -786,6 +938,9 @@ export function extractEmailFromRawText(text: string): string | undefined {
   return undefined;
 }
 
+/** v0.14.7: alias — a candidate action / REST response that parses as quota data is cached. */
+export const parseQuotaPayload = parseMuseSubscriptionResponse;
+
 /**
  * Parse `GET /api/me` JSON. Handles `{user:{...}}`, `{user:null}`, root-level
  * user objects and error payloads.
@@ -805,7 +960,7 @@ export function parseMuseMeResponse(text: string): { loggedIn: boolean; identity
   let foundUserObj = false;
   const mergeNested = (obj: Record<string, unknown>, depth: number) => {
     if (depth > 4) return;
-    for (const key of ["user", "profile", "account", "data", "me", "viewer", "currentUser"]) {
+    for (const key of ["user", "profile", "account", "data", "me", "viewer", "currentUser", "session"]) {
       const nested = obj[key];
       if (nested && typeof nested === "object" && !Array.isArray(nested)) {
         foundUserObj = true;
@@ -1401,8 +1556,14 @@ async function postMuseSubscription(
 async function fetchMuseIdentityFromPath(
   transport: MuseHttpTransport,
   auth: MuseHttpAuth,
-  path: "/api/me" | "/api/profile" | "/api/user",
-): Promise<{ status: number; identity?: MuseIdentity; loggedIn?: boolean; error?: string }> {
+  path: MuseIdentityPath,
+): Promise<{
+  status: number;
+  identity?: MuseIdentity;
+  loggedIn?: boolean;
+  quota?: MuseQuotaSnapshot | null;
+  error?: string;
+}> {
   const res = await transport(
     `${MUSE_ORIGIN}${path}`,
     {
@@ -1419,7 +1580,9 @@ async function fetchMuseIdentityFromPath(
   );
   if (res.status === 200) {
     const parsed = parseMuseMeResponse(res.body);
-    return { status: 200, identity: parsed.identity, loggedIn: parsed.loggedIn };
+    // v0.14.7: some REST endpoints answer a quota/subscription payload directly.
+    const quota = parseMuseSubscriptionResponse(res.body);
+    return { status: 200, identity: parsed.identity, loggedIn: parsed.loggedIn, quota };
   }
   return { status: res.status, error: res.error };
 }
@@ -1431,6 +1594,7 @@ async function discoverMuseSubActionId(
   budgetMs = MUSE_AUTO_DISCOVERY_BUDGET_MS,
 ): Promise<{
   actionId?: string;
+  actionIds?: string[];
   identity?: MuseIdentity;
   loggedOut?: boolean;
   error?: string;
@@ -1480,11 +1644,22 @@ async function discoverMuseSubActionId(
   }
   const identity = Object.keys(htmlInfo.identity).length ? htmlInfo.identity : undefined;
   const capChunks = Math.max(1, Math.min(maxChunks, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS));
-  const allPaths = extractNextScriptPaths(htmlRes.body, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS);
+  // v0.14.7: prioritize settings/billing/usage/quota/account chunks first.
+  const allPaths = prioritizeMuseChunkPaths(
+    extractNextScriptPaths(htmlRes.body, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS),
+  );
   const paths = allPaths.slice(0, capChunks);
   const startedAt = Date.now();
   const deadline = startedAt + Math.max(1000, budgetMs);
   const chunkHeaders = { Accept: "*/*", "User-Agent": MUSE_BROWSER_UA };
+  const candidates: string[] = [];
+  const collectCandidates = (body: string) => {
+    if (!body || candidates.length >= 12) return;
+    for (const c of extractMuseActionCandidatesFromScript(body)) {
+      if (candidates.length >= 12) break;
+      if (!candidates.includes(c.id)) candidates.push(c.id);
+    }
+  };
   const fetchChunk = async (path: string, cookieAuth: MuseHttpAuth): Promise<string> => {
     const remaining = deadline - Date.now();
     const res = await transport(
@@ -1512,7 +1687,7 @@ async function discoverMuseSubActionId(
   // Stage 2: follow the lazy settings module (`e.A(<id>).then(({…Settings…`) to
   // its loader mapping (Turbopack/webpack module map) and scan its chunks for
   // `fetchSubscriptionAction`. This is where Muse actually keeps the action.
-  const trySettingsModules = async (): Promise<string | null> => {
+  const trySettingsModules = async (): Promise<string[] | null> => {
     if (!allText) return null;
     const modules = findMuseSettingsModuleIds(allText).filter(
       (id) => !triedSettingsModules.has(id),
@@ -1534,9 +1709,9 @@ async function discoverMuseSubActionId(
         const bodies = await fetchChunkBatch(batch, {}); // static chunks: no cookies
         for (const body of bodies) {
           if (!body) continue;
-          const id = extractMuseSubActionIdFromScript(body);
-          if (id) return id;
+          collectCandidates(body);
         }
+        if (candidates.length) return candidates.slice();
       }
     }
     return null;
@@ -1552,18 +1727,38 @@ async function discoverMuseSubActionId(
     if (allText.length > 8 * 1024 * 1024) break;
     for (const body of bodies) {
       if (!body) continue;
-      const id = extractMuseSubActionIdFromScript(body);
-      if (id) return { actionId: id, identity, checkedChunks, totalChunks: allPaths.length };
+      collectCandidates(body);
+    }
+    if (candidates.length) {
+      return {
+        actionId: candidates[0],
+        actionIds: candidates.slice(),
+        identity,
+        checkedChunks,
+        totalChunks: allPaths.length,
+      };
     }
     const settingsHit = await trySettingsModules();
-    if (settingsHit) {
-      return { actionId: settingsHit, identity, checkedChunks, totalChunks: allPaths.length };
+    if (settingsHit && settingsHit.length) {
+      return {
+        actionId: settingsHit[0],
+        actionIds: settingsHit,
+        identity,
+        checkedChunks,
+        totalChunks: allPaths.length,
+      };
     }
   }
   // A settings hint in the last batch may only resolve once the map chunk is in.
   const finalSettingsHit = await trySettingsModules();
-  if (finalSettingsHit) {
-    return { actionId: finalSettingsHit, identity, checkedChunks, totalChunks: allPaths.length };
+  if (finalSettingsHit && finalSettingsHit.length) {
+    return {
+      actionId: finalSettingsHit[0],
+      actionIds: finalSettingsHit,
+      identity,
+      checkedChunks,
+      totalChunks: allPaths.length,
+    };
   }
 
   const checkedNote =
@@ -1652,9 +1847,16 @@ export async function readMuseQuotaAndIdentity(
   // 1) Try the cached / well-known action id first.
   let attempt = await postMuseSubscription(transport, firstId, auth);
   let firstPostDiag = "";
+  let saw409 = false;
   if (attempt.quota) {
     quota = attempt.quota;
   } else {
+    if (isMuseServerActionUnavailable(attempt.res)) {
+      // v0.14.7: Muse redeployed and rotated its Server Action hash — drop the
+      // dead cached id immediately so we never keep hammering it.
+      saw409 = true;
+      if (cached && cached === firstId) clearCachedMuseActionId();
+    }
     const f = classifyPostFailure(attempt.res);
     if (f.sessionExpired) {
       sessionExpired = true;
@@ -1684,51 +1886,81 @@ export async function readMuseQuotaAndIdentity(
       lastError = discovery.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
       lastErrorDetail = discovery.errorDetail ?? lastErrorDetail;
     } else if (discovery.actionId) {
-      if (discovery.actionId !== firstId) {
-        attempt = await postMuseSubscription(transport, discovery.actionId, auth);
+      // v0.14.7: try EVERY discovered candidate (renamed/changed action names)
+      // until one returns a valid quota payload, then cache that winner.
+      const candidateIds = (discovery.actionIds?.length ? discovery.actionIds : [discovery.actionId]).filter(
+        (id, i, arr) => Boolean(id) && arr.indexOf(id) === i && id !== firstId,
+      );
+      let lastCandidateDiag = "";
+      let tried = 0;
+      for (const candidateId of candidateIds) {
+        tried += 1;
+        attempt = await postMuseSubscription(transport, candidateId, auth);
         if (attempt.quota) {
           quota = attempt.quota;
-          writeCachedMuseActionId(discovery.actionId);
-        } else {
-          const f = classifyPostFailure(attempt.res);
-          if (f.sessionExpired) {
-            sessionExpired = true;
-            lastError = f.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
-            lastErrorDetail = f.errorDetail ?? "";
-          } else if (f.error) {
-            lastError = f.error;
-            lastErrorDetail = f.errorDetail ?? "";
-          } else if (attempt.res.status === 400 || attempt.res.status === 404 || attempt.res.status === 409) {
-            lastError = MUSE_QUOTA_ERR_COPY.generic;
-            lastErrorDetail = `Muse 额度接口已变更（${museResponseDetail(attempt.res)}）`;
-          } else {
-            lastError = MUSE_QUOTA_ERR_COPY.generic;
-            lastErrorDetail = `Muse 返回的额度格式已变化（${museResponseDetail(attempt.res)}）`;
-          }
+          writeCachedMuseActionId(candidateId);
+          lastError = "";
+          lastErrorDetail = "";
+          break;
         }
-      } else {
+        if (isMuseServerActionUnavailable(attempt.res)) {
+          saw409 = true;
+          lastCandidateDiag = museResponseDetail(attempt.res);
+          if (readCachedMuseActionId() === candidateId) clearCachedMuseActionId();
+          continue;
+        }
+        const f = classifyPostFailure(attempt.res);
+        if (f.sessionExpired) {
+          sessionExpired = true;
+          lastError = f.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
+          lastErrorDetail = f.errorDetail ?? "";
+          break;
+        } else if (f.error) {
+          lastError = f.error;
+          lastErrorDetail = f.errorDetail ?? "";
+          break;
+        }
+        lastCandidateDiag = museResponseDetail(attempt.res);
+        if (attempt.res.status === 400 || attempt.res.status === 404 || attempt.res.status === 409) {
+          lastErrorDetail = `Muse 额度接口已变更（${lastCandidateDiag}）`;
+        } else {
+          lastErrorDetail = `Muse 返回的额度格式已变化（${lastCandidateDiag}）`;
+        }
+      }
+      if (!quota && !sessionExpired) {
         lastError = MUSE_QUOTA_ERR_COPY.generic;
-        lastErrorDetail = `Muse 返回的额度格式已变化（${firstPostDiag || describeMuseHttpResponse(attempt.res)}）`;
+        if (saw409) {
+          lastErrorDetail =
+            "Muse 更新了额度接口（409 Server Action unavailable），请点「刷新额度」自动重新发现，或展开详情查看" +
+            (lastCandidateDiag ? `（候选 ${tried} 个：${lastCandidateDiag}）` : "");
+        } else if (!lastErrorDetail) {
+          lastErrorDetail = `Muse 返回的额度格式已变化（${firstPostDiag || describeMuseHttpResponse(attempt.res)}）`;
+        }
       }
     } else {
       lastError = discovery.error ?? MUSE_QUOTA_ERR_COPY.generic;
       lastErrorDetail = discovery.errorDetail ?? "未找到 Muse 额度接口（Muse 可能已更新）";
-      if (firstPostDiag && !lastErrorDetail.includes("HTTP")) {
+      if (saw409) {
+        lastErrorDetail =
+          "Muse 更新了额度接口（409 Server Action unavailable），请点「刷新额度」自动重新发现，或展开详情查看" +
+          (firstPostDiag ? `（接口首次返回：${firstPostDiag}）` : "");
+      } else if (firstPostDiag && !lastErrorDetail.includes("HTTP")) {
         lastErrorDetail = `${lastErrorDetail}（接口首次返回：${firstPostDiag}）`;
       }
     }
   }
 
-  // 3) Identity: only after a successful quota read (from the signed-in HTML
-  // prelude or the JSON endpoints) — never invent a name or email.
-  // v0.14.3: try /api/me, /api/profile, /api/user (same hatch backend) — and
-  // remember the email is the critical identity key for the pool title.
-  if (quota && !sessionExpired && opts?.fetchIdentity !== false && !identity.email) {
-    for (const path of ["/api/me", "/api/profile", "/api/user"] as const) {
+  // 3) Identity: probe REST endpoints (including when quota discovery failed!)
+  // — the account email must still be readable even if the quota action rotated.
+  // v0.14.7: adds /api/auth/session + /api/account + subscription/billing/quota/
+  // usage endpoints and also harvests a quota payload when one answers directly.
+  if (!sessionExpired && opts?.fetchIdentity !== false && (!identity.email || !quota)) {
+    for (const path of MUSE_IDENTITY_PATHS) {
       const me = await fetchMuseIdentityFromPath(transport, auth, path);
-      if (me.status === 200 && me.identity) {
-        identity = mergeIdentity(identity, me.identity);
-        if (identity.email) break;
+      if (me.status === 200) {
+        if (me.identity) identity = mergeIdentity(identity, me.identity);
+        if (!quota && me.quota) quota = me.quota;
+        if (identity.email && quota) break;
       }
     }
   }

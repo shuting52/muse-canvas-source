@@ -16,8 +16,10 @@
 //   • Real account identity (name / email) shown prominently; falls back to
 //     「账号 N」 only when Muse has not returned an identity yet.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useMuseBackHandler } from "./backNav";
 import museLogo from "./assets/muse-logo.png";
 import {
+  ACCOUNT_EMAIL_PLACEHOLDER,
   accountDisplayLabel,
   addPoolAccountFromPaste,
   clearAllAccounts,
@@ -44,9 +46,11 @@ import {
   type MusePoolAccount,
 } from "./standalone/museAccountPool";
 import {
+  conciseMuseQuotaError,
   formatMuseResetLabel,
   hasMuseQuotaData,
   isMuseQuotaExhausted,
+  museQuotaFailureNotice,
 } from "./standalone/museQuota";
 import { refreshMuseAuth } from "./standalone/museClient";
 import { IconChevronDown } from "./icons";
@@ -180,8 +184,8 @@ function quotaSummaryText(acc: MusePoolAccount, refreshing: boolean): string {
   }
   if (needsRelogin(acc)) return "登录已失效，点开重新登录";
   if (acc.exhaustedReason) return "额度不足，点开查看";
-  if (q?.error) return String(q.error);
-  return "暂未读到额度";
+  if (q?.error) return conciseMuseQuotaError(q.error, q.errorDetail);
+  return "暂未读到额度，点「刷新额度」重试";
 }
 
 function quotaBarColor(pct: number | null, exhausted: boolean): string {
@@ -342,7 +346,7 @@ export function MuseAccountPoolCard({
     try {
       const res = await refreshAccountQuota(acc.id, { allowBrowserFetch: true, manual: true });
       if (res.ok) show(`已刷新「${primaryName(acc)}」额度`, "ok");
-      else show(`「${primaryName(acc)}」暂未读取到额度：${res.error ?? "未知原因"}`, "err");
+      else show(museQuotaFailureNotice(primaryName(acc), res.error, res.errorDetail), "err");
     } finally {
       markRefreshing(acc.id, false);
     }
@@ -426,11 +430,25 @@ export function MuseAccountPoolCard({
 
   const saveRename = (id: string) => {
     if (renameAccount(id, editingLabel)) {
+      const wasEmail = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(editingLabel.trim());
       setEditingId(null);
       setEditingLabel("");
-      show("备注已更新", "ok");
+      show(wasEmail ? "登录邮箱已保存，点「刷新额度」读取额度" : "备注已更新", "ok");
     } else {
       show("备注不能为空", "err");
+    }
+  };
+
+  // v0.14.7: clicking 待读取邮箱 (or 改名) opens the inline editor so she can
+  // type the login email directly — never stuck on the placeholder.
+  const beginAccountEdit = (acc: MusePoolAccount, seed = "") => {
+    setEditingId(acc.id);
+    setEditingLabel(seed);
+    if (!expandedIds.includes(acc.id)) {
+      expandedTouched.current = true;
+      const next = [...expandedIds, acc.id];
+      setExpandedIds(next);
+      saveExpandedIds(next);
     }
   };
 
@@ -486,6 +504,17 @@ export function MuseAccountPoolCard({
       : messageTone === "err"
         ? "border-rose-300/30 bg-rose-400/10 text-rose-200"
         : "border-cyan-300/25 bg-cyan-300/10 text-cyan-200";
+
+  // v0.14.7: Android back closes this card's own confirm/paste/edit layer
+  // before the surrounding Settings modal closes.
+  useMuseBackHandler(() => {
+    if (confirmClearAll) { setConfirmClearAll(false); return true; }
+    if (confirmDeleteId) { setConfirmDeleteId(null); return true; }
+    if (pasteOpen) { setPasteOpen(false); return true; }
+    if (reloginMismatch) { setReloginMismatch(null); return true; }
+    if (editingId) { setEditingId(null); return true; }
+    return false;
+  });
 
   return (
     <section
@@ -702,9 +731,32 @@ export function MuseAccountPoolCard({
 
                       <span className="min-w-0 flex-1">
                         <span className="flex min-w-0 items-center gap-1.5">
-                          <span className="min-w-0 truncate text-[13px] font-bold text-white">
-                            {primaryName(acc)}
-                          </span>
+                          {primaryName(acc) === ACCOUNT_EMAIL_PLACEHOLDER && !editing ? (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              aria-label="待读取邮箱，点击填写登录邮箱"
+                              title="点此填写登录邮箱（或备注）"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                beginAccountEdit(acc);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  beginAccountEdit(acc);
+                                }
+                              }}
+                              className="min-w-0 truncate text-[13px] font-bold text-white underline decoration-dotted decoration-white/40 underline-offset-2"
+                            >
+                              {primaryName(acc)}
+                            </span>
+                          ) : (
+                            <span className="min-w-0 truncate text-[13px] font-bold text-white">
+                              {primaryName(acc)}
+                            </span>
+                          )}
                           {acc.isNew === true && (
                             <span className="muse-new-pill shrink-0" aria-label="新添加的账号">
                               NEW
@@ -901,10 +953,7 @@ export function MuseAccountPoolCard({
                             <button
                               type="button"
                               aria-label={`重命名账号 ${primaryName(acc)}`}
-                              onClick={() => {
-                                setEditingId(acc.id);
-                                setEditingLabel(acc.label);
-                              }}
+                              onClick={() => beginAccountEdit(acc, acc.label)}
                               className="muse-soft-btn min-h-[44px] shrink-0 whitespace-nowrap px-3 text-[12px]"
                             >
                               改名
@@ -927,10 +976,11 @@ export function MuseAccountPoolCard({
                             <input
                               aria-label="账号备注输入框"
                               value={editingLabel}
+                              placeholder={primaryName(acc) === ACCOUNT_EMAIL_PLACEHOLDER || !editingLabel ? "输入登录邮箱（或备注）" : ""}
                               onChange={(e) => setEditingLabel(e.target.value)}
                               maxLength={60}
                               autoComplete="off"
-                              className="min-h-[44px] min-w-0 flex-1 rounded-[14px] border border-white/15 bg-black/25 px-2.5 text-xs text-white outline-none focus:border-cyan-300"
+                              className="min-h-[44px] min-w-0 flex-1 rounded-[14px] border border-white/15 bg-black/25 px-2.5 text-xs text-white outline-none placeholder:text-white/35 focus:border-cyan-300"
                             />
                             <button
                               type="button"

@@ -1,3 +1,16 @@
+v0.14.7：🪟 画布单弹窗互斥 + 生成后自动收起 + 返回键逐层返回 + Muse Image 2 全站升级
+
+- 🪟 修复画布点节点时双弹窗重叠：点节点只开底部生成器抽屉，不再同时弹出节点详情弹窗；点「详情」/菜单打开节点详情时自动收起生成器，展开生成器时自动关闭节点详情，并在渲染层保证两者互斥（同一时刻最多一个窗口）。
+- ⚡ 点击「立即生成」后节点立刻进入「生成中…」并在画布上显示进度；生成器窗口立即自动收起，不再停在「生成中…」挡住画面，也不等待接口/生成结束，后台任务继续运行并自动回填。
+- ↩️ 修复安卓返回键直接退出 App：MainActivity 改用 OnBackPressedDispatcher（API 33+ 预测性返回安全）→ `window.__museHandleBack`，逐层关闭弹窗/菜单/面板→详情→生成器→画布返回首页→非首页 Tab 返回首页；只有首页且无任何弹层时，2 秒内再按一次才退出（首次提示「再按一次返回桌面」）。
+- 🖼️ 全站生图模型升级为 Meta 最新 Muse Image 2（muse-image-2.0），配对 Muse Video 2（muse-video-2.0，30s 音画同步）：短剧工作室 / 直连 / 首页热门模型 / Agent / 视频复刻 / 生成配置统一默认 muse-image-2.0；旧画布里的 Muse Image 自动兼容映射为 Muse Image 2，旧项目不坏。
+- 🏷️ 更新弹窗升级为「更新 / 修复 / 优化」动态彩色标签卡片：GlassDialogs.kt 自动解析【更新】/【修复】/【优化】（也兼容 新增:/修复:/优化:/✨/🐛/⚡ 及无标签行回退为更新），分组显示 ✨ 更新（#007AFF）/ 🐛 修复（#FF3B5C）/ ⚡ 优化（#10B981）玻璃胶囊 + 逐行滑入淡入 + 标签微光脉冲动画。
+- 📧 修复账号邮箱读取失败与额度接口 409：MuseAuthActivity 注入 fetch 监听实时捕获新的 Next-Action 哈希与邮箱（绝不解锁密码/验证码），登录前 1.8 秒内探测 /api/auth/session 等接口/NEXT_DATA/存储/DOM 邮箱并合并 muse.ai + www.muse.ai + auth.muse.ai Cookie；museQuota.ts 扩大动作发现（优先 settings/billing/quota 脚本、180 脚本上限、支持改名动作并逐个尝试后缓存胜出哈希、409 立即清除过期缓存、补充 /api/auth/session 与 /api/account 等 9 个接口）；账号池不再显示重复的「暂未读取到额度：暂未读取到额度」，点击「待读取邮箱」可直接填写登录邮箱兜底。
+- 🔑 修复卡密验证一次后反复弹窗：已激活且本机有效的卡密在重启/APK 升级/进入画布时不再要求重新绑定；无到期时间视为长期有效；仅当服务器明确返回过期/无效/封禁/解绑/禁用才重新弹出验证；网络错误/超时/429/5xx/空响应一律保持已激活状态（离线可用）。
+- 📲 三端下载弹窗：移除「检查应用内更新」按钮；安卓端「安卓 App」正确显示「使用中」、Windows 端显示在 Windows 行、纯网页才显示在「网页端」。
+- 🧩 完整保留 v0.14.6 的 KeepAliveService Android 13 前台服务超时崩溃修复、Desert Dunes 清透 CSS 液态玻璃主题、单行「↑ 发送生成」、视频复刻两行「上传换脸参考图（可选）」、131 技能库、账号池清空全部 / 严格邮箱锁重登。
+- 版本号 0.14.7（versionCode 66）；Windows 安装包同步升级到 v0.14.7。
+
 v0.14.6：🛡️ 修复 Android 13 前台服务超时崩溃（KeepAliveService ForegroundServiceDidNotStartInTimeException）
 
 - 🛡️ 修复切后台/生成中偶发闪退：`Context.startForegroundService() did not then call Service.startForeground()`（vivo V2219A / Android 13 实测崩溃）。根因是后台刷新保活通知时再次走 `startForegroundService()`（后台启动前台服务被系统拦截后异常被吞 → 5 秒定时器到期杀进程）、`ACTION_STOP` 分支未先 `startForeground()`、通知构建/晋升失败被静默忽略、通知小图标复用自适应启动图标。

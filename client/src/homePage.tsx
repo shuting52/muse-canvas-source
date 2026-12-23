@@ -50,6 +50,7 @@ import {
 } from "./LicenseGateModal";
 import { SettingsModal } from "./settingsModals";
 import { VideoReplicaModal } from "./VideoReplicaModal";
+import { useMuseBackHandler } from "./backNav";
 import shutingSkillsData from "../public/shuting-skills-index.json";
 import {
   buildReplicaNodeSpecs,
@@ -210,7 +211,7 @@ function makeHomeCanvasNode(
     episode: 0,
     genKind: type === "video" ? "video" : type === "image" ? "image" : "text",
     genModel:
-      type === "video" ? "muse-video-2.0" : type === "image" ? "Muse Image" : "Muse 文本",
+      type === "video" ? "muse-video-2.0" : type === "image" ? "muse-image-2.0" : "Muse 文本",
     sequenceIds: [],
     genStage: "none",
     sampleNodeId: "",
@@ -823,7 +824,7 @@ const HOT_MODELS: HotModel[] = [
   { id: "auto", name: "智能调度", desc: "全自动出片", badge: "一键出片" },
   { id: "muse-video-2.0", name: "Muse Video 2", desc: "30s 音画同步", badge: "30s 新", prefKind: "video", modelValue: "muse-video-2.0" },
   { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
-  { id: "image", name: "Muse Image", desc: "高质量生图", badge: "2K 高清", prefKind: "image" },
+  { id: "image", name: "Muse Image 2", desc: "高质量生图", badge: "2.0 新", prefKind: "image", modelValue: "muse-image-2.0" },
   { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
   // 外部视频模型
   { id: "kling", name: "Kling 可灵", desc: "运动镜头", badge: "动漫SOTA", prefKind: "video", external: true },
@@ -1087,7 +1088,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.6");
+  const [versionName, setVersionName] = useState("0.14.7");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1228,7 +1229,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.6");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.7");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1391,7 +1392,7 @@ export function HomePage({
         y: 0,
         aspect: "9:16",
         genKind: "image",
-        genModel: "Muse Image",
+        genModel: "muse-image-2.0",
       });
       const video = makeHomeCanvasNode("video", "热舞视频 · 锁脸 ref2v", videoPrompt, 2, {
         x: 460,
@@ -3843,6 +3844,51 @@ export function HomePage({
   };
 
 
+  // v0.14.7: detect the host so 三端下载 marks the ACTUAL platform as 使用中
+  // (Android bridge → 安卓 App; Windows bridge → Windows; only pure web → 网页端).
+  const nativeHost: "android" | "windows" | "web" =
+    typeof window !== "undefined" && window.MuseAndroid
+      ? "android"
+      : typeof window !== "undefined" && window.MuseDesktop
+        ? "windows"
+        : "web";
+
+  // v0.14.7: Android hardware / gesture back — close the top-most modal /
+  // drawer / menu first, then switch a non-Home tab (作品 / 技能 / 设置) back
+  // to 首页. On 首页 with nothing open we return false → Android gets "root"
+  // and waits for a second press before leaving the app.
+  useMuseBackHandler(() => {
+    if (menuOpen) { setMenuOpen(false); return true; }
+    if (menu) { setMenu(null); return true; }
+    if (replicaOpen) { setReplicaOpen(false); return true; }
+    if (librarySkill) { setLibrarySkill(null); return true; }
+    if (settingsModal) { setSettingsModal(null); return true; }
+    if (renameModalCanvas) {
+      if (!renameBusy) setRenameModalCanvas(null);
+      return true;
+    }
+    if (deleting) {
+      if (!deleteBusy) setDeleting(null);
+      return true;
+    }
+    if (manageOpen) {
+      if (manageConfirm && !manageBusy) { setManageConfirm(false); return true; }
+      if (!manageBusy) setManageOpen(false);
+      return true;
+    }
+    if (xPrompt) { setXPrompt(null); return true; }
+    if (detail) {
+      if (!applyingId) setDetail(null);
+      return true;
+    }
+    if (downloadsOpen) { setDownloadsOpen(false); return true; }
+    if (backendOpen) { setBackendOpen(false); return true; }
+    if (apiKeysOpen) { setApiKeysOpen(false); return true; }
+    if (composerOpen) { setComposerOpen(false); return true; }
+    if (tab !== "home") { switchTab("home"); return true; }
+    return false;
+  });
+
   return (
     <div
       className="home-minimal relative z-[1] h-dvh overflow-hidden text-[#111827]"
@@ -4836,18 +4882,12 @@ export function HomePage({
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">安卓 App · v{versionName}</span>
                 </span>
-                <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
+                {nativeHost === "android" ? (
+                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
+                ) : (
+                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
+                )}
               </a>
-              {canCheckUpdate && (
-                <button
-                  type="button"
-                  aria-label="检查应用内更新"
-                  onClick={() => window.MuseAndroid?.checkUpdate?.()}
-                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl border border-cyan-300/25 bg-cyan-300/10 px-4 py-2.5 text-[13px] font-semibold text-cyan-200 transition hover:bg-cyan-300/15 active:scale-[0.99]"
-                >
-                  <IconDownload size={16} /> 检查应用内更新
-                </button>
-              )}
               <a
                 href="https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe"
                 target="_blank"
@@ -4859,9 +4899,13 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.6</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.7</span>
                 </span>
-                <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
+                {nativeHost === "windows" ? (
+                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
+                ) : (
+                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
+                )}
               </a>
               <div className="flex min-h-14 items-center gap-3 rounded-2xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 py-3">
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-black">
@@ -4870,7 +4914,9 @@ export function HomePage({
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-bold">网页端 · 当前空间</span>
                 </span>
-                <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
+                {nativeHost === "web" ? (
+                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
+                ) : null}
               </div>
             </div>
           </div>

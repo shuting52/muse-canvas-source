@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
@@ -37,6 +38,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import java.io.BufferedReader
 import java.io.File
@@ -46,9 +49,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import kotlin.concurrent.thread
+import org.json.JSONArray
 import org.json.JSONObject
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
 
     companion object {
         // In-app update manifest. The primary URL is BuildConfig.UPDATE_URL
@@ -769,6 +773,10 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         setContentView(root)
+        // v0.14.7: layered hardware/gesture back via OnBackPressedDispatcher
+        // (predictive-back safe on API 33+) — JS closes the top-most sheet /
+        // returns canvas → 首页 / non-Home tab → 首页; "root" needs a double press.
+        setupBackNavigation()
         // v0.9.2 hotfix: only touch the system bars once the DecorView is
         // attached and laid out (root.post runs after setContentView), and
         // never let an OEM system-bar quirk crash launch.
@@ -779,6 +787,30 @@ class MainActivity : Activity() {
         }
         webView.loadUrl(entryUrl())
         checkUpdate(manual = false)
+    }
+
+    /** v0.14.7: forward the live fetch-spy captures (Next-Action id / email) to JS. */
+    private fun deliverAuthNetCapture(data: Intent?) {
+        try {
+            val idsRaw = data?.getStringExtra("capturedNextActionIds") ?: return
+            val ids = runCatching { JSONArray(idsRaw) }.getOrDefault(JSONArray())
+            val email = data?.getStringExtra("capturedEmail") ?: ""
+            if (ids.length() == 0 && email.isBlank()) return
+            val payload = JSONObject().apply {
+                put("actionIds", ids)
+                put("email", email)
+            }.toString()
+            webView.post {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "window.__museQuotaNetCapture && window.__museQuotaNetCapture(${JSONObject.quote(payload)})",
+                        null,
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            /* capture forwarding is best-effort */
+        }
     }
 
     /** Post an async JS-bridge result to the page on the UI thread (JSON-escaped). */
@@ -955,9 +987,61 @@ class MainActivity : Activity() {
         runOnUiThread { toast("已导出备份：$path") }
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+    /**
+     * v0.14.7: Android hardware / gesture back bridge.
+     * One OnBackPressedCallback registered on the dispatcher (never calls
+     * finish() directly). Every press asks the Web SPA first:
+     *   • "handled" → JS already closed the top-most modal / drawer / menu /
+     *     panel, returned from the canvas to 首页, or switched a non-Home tab
+     *     back to 首页.
+     *   • "root"    → user is on 首页 with nothing open: first press shows
+     *     「再按一次返回桌面」, a second press within 2 seconds backgrounds the app.
+     * webView.canGoBack() is only a fallback when the JS bridge is unavailable.
+     */
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleHardwareBack()
+            }
+        })
+    }
+
+    private var lastRootBackAt: Long = 0L
+    private var rootBackToast: Toast? = null
+
+    private fun handleHardwareBack() {
+        val probe = "window.__museHandleBack && window.__museHandleBack()"
+        try {
+            webView.evaluateJavascript(probe) { raw ->
+                val result = (raw ?: "").trim().trim('"')
+                when (result) {
+                    "handled" -> { /* JS closed one layer / navigated a level back */ }
+                    "root" -> onRootBack()
+                    else -> {
+                        // Page still loading / old bundle without the bridge:
+                        // never surprise-exit on the first press.
+                        if (webView.canGoBack()) webView.goBack() else onRootBack()
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            onRootBack()
+        }
+    }
+
+    private fun onRootBack() {
+        val now = SystemClock.elapsedRealtime()
+        if (lastRootBackAt > 0L && now - lastRootBackAt in 0..2000L) {
+            lastRootBackAt = 0L
+            rootBackToast?.cancel()
+            rootBackToast = null
+            if (!moveTaskToBack(true)) finish()
+        } else {
+            lastRootBackAt = now
+            rootBackToast?.cancel()
+            rootBackToast = Toast.makeText(this, "再按一次返回桌面", Toast.LENGTH_SHORT)
+            rootBackToast?.show()
+        }
     }
 
     override fun onDestroy() {
@@ -1002,6 +1086,8 @@ class MainActivity : Activity() {
                     data?.getStringExtra("spaceSlug")?.let { put("spaceSlug", it) }
                     if (isRelogin) put("reloginAccountId", reloginId)
                 }.toString()
+                // v0.14.7: hand the live-captured Next-Action hash / email to the SPA.
+                deliverAuthNetCapture(data)
                 webView.post {
                     webView.evaluateJavascript(
                         if (isRelogin) {
@@ -1040,6 +1126,7 @@ class MainActivity : Activity() {
                 data?.getStringExtra("spaceSlug")?.let { slug ->
                     if (MuseSpace.normalize(slug).isNotEmpty()) MuseSpace.setSlug(this, slug)
                 }
+                deliverAuthNetCapture(data)
                 toast("Muse.ai 已登录")
             }
             webView.post {
@@ -1186,20 +1273,15 @@ class MainActivity : Activity() {
         // Accept both `releaseNotes` (new manifest key) and `changelog` (v0.4–v0.6).
         val changelog = j.optString("releaseNotes", "").ifBlank { j.optString("changelog", "") }.trim()
         val sizeMb = j.optLong("size") / 1024.0 / 1024.0
-        val notes = buildString {
-            if (changelog.isNotEmpty()) {
-                append(changelog)
-                append("\n\n")
-            }
-            append("点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。")
-        }
-        // Clean flat light-blue/white update dialog (GlassDialogs.kt; Liquid Glass removed in v0.9.7).
+        // v0.14.7: pass the raw structured notes (【更新】/【修复】/【优化】 lines);
+        // GlassDialogs renders them as animated colored tag pills and appends
+        // the install hint itself.
         GlassDialogs.showUpdateDialog(
             context = this,
             versionName = name,
             currentVersion = currentVersionName(),
             sizeMb = sizeMb,
-            notes = notes,
+            notes = changelog,
             onUpdate = { downloadUpdate(j) },
             onLater = {},
         )

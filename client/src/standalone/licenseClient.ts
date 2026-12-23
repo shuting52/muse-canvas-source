@@ -351,10 +351,11 @@ export function isLicenseLocallyValid(
   if (lic.status !== "valid") return false;
   if (lic.machineId !== machineId) return false;
   if (lic.permanent) return true;
-  if (lic.expiresAt !== null) return lic.expiresAt > nowMs;
-  // Server gave no expiry and key isn't permanent: trust it only until the
-  // next scheduled re-verification interval.
-  return nowMs - lic.verifiedAt < LICENSE_REVERIFY_INTERVAL_MS;
+  // v0.14.7: once activated & saved on this device, a missing/0 expiry stays
+  // unlocked — only an explicit server expired/invalid/revoked/disabled/banned
+  // answer (or a stored status other than valid) may re-open the gate.
+  if (typeof lic.expiresAt === "number" && lic.expiresAt > 0) return lic.expiresAt > nowMs;
+  return true;
 }
 
 export function parseStoredLicenseJson(raw: string | null | undefined): StoredLicense | null {
@@ -1417,6 +1418,26 @@ export class LicenseManager {
       return false;
     }
     const json = res.json;
+    // v0.14.7: 429 / 5xx / empty / unparseable responses are transient — never
+    // an explicit revocation. Keep an already-activated license unlocked.
+    const transientHttp = res.status === 0 || res.status === 429 || res.status >= 500;
+    if (!json || transientHttp) {
+      this.lastError = this.redactMessage(
+        res.error || (res.status ? `卡密服务器暂时异常（HTTP ${res.status}）` : LICENSE_REASON.network),
+        [key],
+      );
+      if (this.license && isLicenseLocallyValid(this.license, this.machineId, now)) {
+        this.needsGate = false;
+        this.reason = "";
+        this.emit();
+        return true;
+      }
+      this.needsGate = true;
+      this.reason =
+        this.license?.status === "expired" ? LICENSE_REASON.expired : this.lastError;
+      this.emit();
+      return false;
+    }
     if (json && json.ok === true) {
       if (json.machine && String(json.machine) !== this.machineId) {
         this.failWith(key, "bound-other", LICENSE_REASON.boundOther);
@@ -1462,6 +1483,21 @@ export class LicenseManager {
     }
     const errorText = String(json?.error ?? res.error ?? "卡密验证失败");
     const classified = classifyLicenseError(errorText, json);
+    // v0.14.7: only an EXPLICIT license rejection may lock the gate. Unrecognized
+    // server/application errors keep a locally valid activation unlocked.
+    if (classified.kind === "unknown") {
+      this.lastError = this.redactMessage(classified.reason, [key]);
+      if (this.license && isLicenseLocallyValid(this.license, this.machineId, now)) {
+        this.needsGate = false;
+        this.reason = "";
+        this.emit();
+        return true;
+      }
+      this.needsGate = true;
+      this.reason = this.lastError;
+      this.emit();
+      return false;
+    }
     const status: LicenseStoredStatus =
       classified.kind === "expired"
         ? "expired"
@@ -1613,6 +1649,11 @@ export class LicenseManager {
     if (!this.license?.key) return this.getSnapshot();
     if (opts?.launch || this.reverifyDue()) return this.verifyNow();
     return this.getSnapshot();
+  }
+
+  /** Explicit re-bind is never automatic: activate() is only called by user action. */
+  boundKey(): string {
+    return this.license?.key ?? "";
   }
 }
 

@@ -734,7 +734,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.14.6",
+            "User-Agent": "MuseCanvasWindows/0.14.7",
           },
           timeout: 12000,
         },

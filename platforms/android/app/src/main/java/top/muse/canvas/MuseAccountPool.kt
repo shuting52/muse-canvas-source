@@ -143,6 +143,13 @@ object MuseAccountPool {
     private const val PREF_CHECKED_AT = "muse_checked_at"
     private const val PREF_BACKUP = "muse_pool_login_backup"
 
+    // v0.14.7: identity/profile + quota REST endpoints probed by the pool UI
+    // (js reads the chain; kept here as the single documented native list too).
+    val IDENTITY_ENDPOINTS = listOf(
+        "/api/auth/session", "/api/me", "/api/profile", "/api/user", "/api/account",
+        "/api/subscription", "/api/billing", "/api/quota", "/api/usage",
+    )
+
     // v0.9.9: bounded background executor (4 daemon threads) for ALL native
     // HTTP work triggered from JS. @JavascriptInterface methods must only
     // enqueue and return immediately — v0.9.8 froze the whole WebView because
@@ -184,9 +191,7 @@ object MuseAccountPool {
     fun snapshot(context: Context): JSONObject {
         return try {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val cookie = runCatching {
-                CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
-            }.getOrDefault("")
+            val cookie = mergedMuseCookies()
             val token = prefs.getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")?.trim().orEmpty()
             val hasCred = cookie.isNotBlank() || token.isNotEmpty()
             val savedLoggedIn = prefs.getBoolean(PREF_LOGGED_IN, false)
@@ -214,11 +219,53 @@ object MuseAccountPool {
         }
     }
 
+    /** v0.14.7: merge cookies across muse.ai / www.muse.ai / auth.muse.ai. */
+    private fun mergedMuseCookies(): String {
+        val cm = CookieManager.getInstance()
+        val jar = LinkedHashMap<String, String>()
+        for (origin in listOf("https://muse.ai/", "https://www.muse.ai/", "https://auth.muse.ai/")) {
+            val c = runCatching { cm.getCookie(origin) ?: "" }.getOrDefault("")
+            c.split(";").forEach { piece ->
+                val idx = piece.indexOf('=')
+                if (idx > 0) {
+                    val name = piece.substring(0, idx).trim()
+                    val value = piece.substring(idx + 1).trim()
+                    if (name.isNotEmpty()) jar[name] = value
+                }
+            }
+        }
+        return jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /** v0.14.7: deep-search a profile JSON for the account email (user/account/viewer/data/session). */
+    fun extractProfileEmail(raw: String): String {
+        if (raw.isBlank()) return ""
+        return try {
+            val o = JSONObject(raw)
+            fun find(obj: JSONObject, depth: Int): String {
+                if (depth > 5) return ""
+                for (k in listOf("email", "email_address", "emailAddress", "user_email", "userEmail")) {
+                    val v = obj.optString(k, "").trim().lowercase()
+                    if (v.contains("@") && v.length < 120) return v
+                }
+                for (nk in listOf("user", "account", "viewer", "data", "session", "profile", "me", "currentUser")) {
+                    val nested = obj.optJSONObject(nk) ?: continue
+                    val hit = find(nested, depth + 1)
+                    if (hit.isNotEmpty()) return hit
+                }
+                return ""
+            }
+            find(o, 0)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     /** Clear all muse.ai cookies + saved token/profile/auth prefs. */
     fun clearSession(context: Context): JSONObject {
         return try {
             val cm = CookieManager.getInstance()
-            for (url in listOf("https://muse.ai", "https://muse.ai/", "https://www.muse.ai")) {
+            for (url in listOf("https://muse.ai", "https://muse.ai/", "https://www.muse.ai", "https://auth.muse.ai")) {
                 val cookie = runCatching { cm.getCookie(url) ?: "" }.getOrDefault("")
                 cookie.split(";").forEach { piece ->
                     val name = piece.trim().substringBefore("=").trim()

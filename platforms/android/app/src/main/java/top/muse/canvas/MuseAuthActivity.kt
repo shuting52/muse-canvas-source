@@ -30,6 +30,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -92,11 +94,24 @@ class MuseAuthActivity : Activity() {
     // v0.14.3: the email the user typed into Muse's login form (email inputs
     // ONLY — never passwords / OTP codes). Used as an identity hint so the
     // pool shows the exact login email even before quota refresh finishes.
-    private var typedLoginEmail: String = ""
+    @Volatile private var typedLoginEmail: String = ""
+    // v0.14.7: live-fetch spy captures — real Next-Action hashes + email from
+    // the authenticated WebView (never passwords or OTP codes).
+    @Volatile private var capturedEmail: String = ""
+    private val capturedActionIds = ArrayList<String>()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var emailProbeToken = 0
+    private var pendingFinishProfile: JSONObject? = null
+    private var pendingFinishSpaceAccess = false
+    private var pendingFinishSlug: String? = null
     // v0.14.3: strict email-locked relogin — expected email prefilled into the
     // email field on the auth page (never passwords/OTPs).
     private var expectedEmail: String = ""
     private val emailRegex = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    private val systemEmailRegex = Regex(
+        "noreply|no-reply|support@|example\\.com|@muse\\.ai$|@auth\\.muse\\.ai$|@meta\\.com$|facebookmail|instagram",
+        RegexOption.IGNORE_CASE,
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,11 +140,39 @@ class MuseAuthActivity : Activity() {
             @JavascriptInterface
             fun onEmail(value: String) {
                 val v = value.trim()
-                if (v.length in 5..120 && emailRegex.matches(v)) {
+                if (isValidUserEmail(v)) {
                     runOnUiThread { typedLoginEmail = v }
                 }
             }
         }, "__museEmail")
+        // v0.14.7: quick post-login email probe reply (<= 1.8s timeout).
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onResult(json: String) {
+                runOnUiThread { handleEmailProbe(json) }
+            }
+        }, "__museEmailProbe")
+        // v0.14.7: live fetch spy — captures the REAL rotated Next-Action id +
+        // any email returned by Muse's own API calls (never passwords/OTPs).
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onAction(actionId: String) {
+                val id = actionId.trim().lowercase()
+                if (!Regex("^[0-9a-f]{32,64}$").matches(id)) return
+                runOnUiThread {
+                    if (!capturedActionIds.contains(id)) {
+                        capturedActionIds.add(0, id)
+                        while (capturedActionIds.size > 8) capturedActionIds.removeAt(capturedActionIds.size - 1)
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun onApi(url: String, body: String) {
+                val email = extractEmailDeep(body)
+                if (email != null) runOnUiThread { if (capturedEmail.isBlank()) capturedEmail = email }
+            }
+        }, "__museNetSpy")
         expectedEmail = intent?.getStringExtra("expectedEmail")?.trim().orEmpty()
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -144,11 +187,13 @@ class MuseAuthActivity : Activity() {
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 applyMusePageChrome(loaded = false)
+                injectNetSpy(view)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 applyMusePageChrome(loaded = true)
                 CookieManager.getInstance().flush()
+                injectNetSpy(view)
                 // Only probe once the user has actually left the login / OTP
                 // pages and landed on a normal muse.ai page (/, /s/...,
                 // /dashboard). Never fire /api/me or /actions while the OTP
@@ -179,6 +224,7 @@ class MuseAuthActivity : Activity() {
                 p.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(v: WebView, url: String) {
                         CookieManager.getInstance().flush()
+                        injectNetSpy(v)
                         if (isNonAuthPage(url)) {
                             captureSpaceSlug(url)
                             injectProbe(webView)
@@ -497,12 +543,122 @@ class MuseAuthActivity : Activity() {
         checkCookiesAndSpace(manual = true)
     }
 
+    private fun isValidUserEmail(v: String): Boolean {
+        val s = v.trim().lowercase()
+        if (s.length !in 5..120 || !emailRegex.matches(s)) return false
+        if (systemEmailRegex.containsMatchIn(s)) return false
+        return true
+    }
+
+    /** v0.14.7: deep-search JSON/text for a real user email (filters system senders). */
+    private fun extractEmailDeep(raw: String): String? {
+        if (raw.isBlank()) return null
+        try {
+            val o = JSONObject(raw)
+            val found = findString(
+                o,
+                listOf("email", "email_address", "emailAddress", "user_email", "userEmail", "contact_email", "login_email", "mail"),
+            )
+            if (found != null && isValidUserEmail(found)) return found.trim().lowercase()
+        } catch (_: Exception) {
+            /* not JSON: fall through to regex scan */
+        }
+        val re = Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}")
+        for (m in re.findAll(raw)) {
+            val e = m.value.trim()
+            if (isValidUserEmail(e)) return e.lowercase()
+        }
+        return null
+    }
+
+    /** v0.14.7: cookies merged across all three Muse hosts. */
+    private fun mergedMuseCookieHeader(): String {
+        val cm = CookieManager.getInstance()
+        val jar = LinkedHashMap<String, String>()
+        for (origin in listOf("https://muse.ai/", "https://www.muse.ai/", "https://auth.muse.ai/")) {
+            val c = runCatching { cm.getCookie(origin) ?: "" }.getOrDefault("")
+            c.split(";").forEach { piece ->
+                val idx = piece.indexOf('=')
+                if (idx > 0) {
+                    val name = piece.substring(0, idx).trim()
+                    val value = piece.substring(idx + 1).trim()
+                    if (name.isNotEmpty()) jar[name] = value
+                }
+            }
+        }
+        return jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    /** v0.14.7: lightweight window.fetch spy (never reads passwords / OTP codes). */
+    private fun injectNetSpy(view: WebView) {
+        val js = """
+            (function(){
+              try {
+                if (window.__museNetSpyInstalled) return;
+                window.__museNetSpyInstalled = true;
+                var origFetch = window.fetch;
+                if (typeof origFetch !== 'function') return;
+                window.fetch = function(input, init){
+                  var url = typeof input === 'string' ? input : ((input && input.url) || '');
+                  var actionId = '';
+                  try {
+                    var headers = (init && init.headers) || (input && input.headers) || null;
+                    if (headers) {
+                      if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+                        actionId = headers.get('Next-Action') || headers.get('next-action') || '';
+                      } else if (Array.isArray(headers)) {
+                        for (var i = 0; i < headers.length; i++) {
+                          if (String(headers[i][0] || '').toLowerCase() === 'next-action') actionId = String(headers[i][1] || '');
+                        }
+                      } else {
+                        for (var k in headers) {
+                          if (String(k).toLowerCase() === 'next-action') actionId = String(headers[k] || '');
+                        }
+                      }
+                    }
+                  } catch (e) {}
+                  var p = origFetch.apply(this, arguments);
+                  try {
+                    p.then(function(res){
+                      if (!res || !res.clone) return;
+                      var interesting = /\/(api\/(auth\/session|me|profile|user|account|subscription|billing|quota|usage))([?#]|$)/i.test(url);
+                      if (!actionId && !interesting) return;
+                      try {
+                        res.clone().text().then(function(t){
+                          if (!t) return;
+                          if (actionId && /[0-9a-f]{32,64}/i.test(actionId) && /(percentUsed|percent_used|quotaStatus|quota_status|subscriptionType|usageRowValueLabel|usage_row_value_label|topupBalance|topup_balance)/i.test(t)) {
+                            try { window.__museNetSpy && window.__museNetSpy.onAction(actionId); } catch (e) {}
+                          }
+                          if (interesting && (/@/.test(t) || /(percentUsed|quota|subscription|usage|email)/i.test(t))) {
+                            try { window.__museNetSpy && window.__museNetSpy.onApi(url, String(t).slice(0, 12000)); } catch (e) {}
+                          }
+                        }).catch(function(){});
+                      } catch (e) {}
+                    }).catch(function(){});
+                  } catch (e) {}
+                  return p;
+                };
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
     /** v0.14.3: attach ONLY to email inputs; reports the typed email string. */
     private fun injectEmailCapture(view: WebView) {
         val js = """
             (function(){
               try {
                 var sel = 'input[type="email"], input[name*="email" i], input[id*="email" i], input[autocomplete="email"], input[placeholder*="email" i], input[placeholder*="邮箱"]';
+                var reportAll = function(){
+                  try {
+                    var all = document.querySelectorAll(sel);
+                    for (var j = 0; j < all.length; j++) {
+                      var val = all[j].value || '';
+                      if (val) window.__museEmail && window.__museEmail.onEmail(val);
+                    }
+                  } catch (e) {}
+                };
                 var fields = document.querySelectorAll(sel);
                 for (var i = 0; i < fields.length; i++) {
                   var el = fields[i];
@@ -512,7 +668,15 @@ class MuseAuthActivity : Activity() {
                   el.addEventListener('input', report);
                   el.addEventListener('change', report);
                   el.addEventListener('blur', report);
+                  if (el.form && el.form.dataset.museEmailSubmit !== '1') {
+                    el.form.dataset.museEmailSubmit = '1';
+                    el.form.addEventListener('submit', reportAll, true);
+                  }
                   report();
+                }
+                if (!window.__museEmailDocSubmitBound) {
+                  window.__museEmailDocSubmitBound = true;
+                  document.addEventListener('submit', reportAll, true);
                 }
               } catch (e) {}
             })();
@@ -590,6 +754,10 @@ class MuseAuthActivity : Activity() {
                     .then(function(r){ return r.text().then(function(t){ out.profileBody = t.slice(0, 2000); }); }).catch(function(e){}));
                   tasks.push(fetch("/api/user", { credentials: "include", headers: { "accept": "application/json" } })
                     .then(function(r){ return r.text().then(function(t){ out.userBody = t.slice(0, 2000); }); }).catch(function(e){}));
+                  tasks.push(fetch("/api/auth/session", { credentials: "include", headers: { "accept": "application/json" } })
+                    .then(function(r){ return r.text().then(function(t){ out.sessionBody = t.slice(0, 2000); }); }).catch(function(e){}));
+                  tasks.push(fetch("/api/account", { credentials: "include", headers: { "accept": "application/json" } })
+                    .then(function(r){ return r.text().then(function(t){ out.accountBody = t.slice(0, 2000); }); }).catch(function(e){}));
                 } catch (e) {}
                 Promise.all(tasks).then(done, done);
               } catch (e) {}
@@ -618,8 +786,18 @@ class MuseAuthActivity : Activity() {
             mergeProfile(extractProfile(meBody))
             mergeProfile(extractProfile(o.optString("profileBody", "")))
             mergeProfile(extractProfile(o.optString("userBody", "")))
-            if (mergedProfile.optString("email", "").isBlank() && typedLoginEmail.isNotBlank()) {
+            mergeProfile(extractProfile(o.optString("sessionBody", "")))
+            mergeProfile(extractProfile(o.optString("accountBody", "")))
+            if (mergedProfile.optString("email", "").isBlank()) {
+                val deep = extractEmailDeep(meBody) ?: extractEmailDeep(o.optString("sessionBody", ""))
+                    ?: extractEmailDeep(o.optString("accountBody", "")) ?: extractEmailDeep(o.optString("profileBody", ""))
+                if (deep != null) mergedProfile.put("email", deep)
+            }
+            if (mergedProfile.optString("email", "").isBlank() && typedLoginEmail.isNotBlank() && isValidUserEmail(typedLoginEmail)) {
                 mergedProfile.put("email", typedLoginEmail)
+            }
+            if (mergedProfile.optString("email", "").isBlank() && capturedEmail.isNotBlank() && isValidUserEmail(capturedEmail)) {
+                mergedProfile.put("email", capturedEmail)
             }
             val results = o.optJSONArray("spaceResults")
             var winningSlug: String? = null
@@ -640,13 +818,13 @@ class MuseAuthActivity : Activity() {
             // actions endpoint with the page cookies.
             if (winningSlug != null) {
                 if (winningSlug != MuseSpace.getSlug(this)) MuseSpace.setSlug(this, winningSlug)
-                finishSuccess(mergedProfile, spaceAccess = true, spaceSlug = winningSlug)
+                captureEmailThenFinish(mergedProfile, spaceAccess = true, spaceSlug = winningSlug)
                 return
             }
             // Otherwise require a verified user identity from /api/me. A 200
             // with `{user:null}` (anonymous visitor) is NOT a login.
             if (meStatus == 200 && hasVerifiedMuseUser(meBody)) {
-                finishSuccess(mergedProfile, spaceAccess = false)
+                captureEmailThenFinish(mergedProfile, spaceAccess = false)
                 return
             }
         } catch (_: Exception) {
@@ -722,9 +900,7 @@ class MuseAuthActivity : Activity() {
         checking.set(true)
         thread {
             try {
-                val cookie = try {
-                    CookieManager.getInstance().getCookie("https://muse.ai") ?: ""
-                } catch (_: Exception) { "" }
+                val cookie = mergedMuseCookieHeader()
                 val bearer = try {
                     getSharedPreferences(MuseCredentials.PREFS, MODE_PRIVATE)
                         .getString(MuseCredentials.PREF_MUSE_BEARER_TOKEN, "")
@@ -772,9 +948,13 @@ class MuseAuthActivity : Activity() {
                         if (target != MuseSpace.getSlug(this@MuseAuthActivity)) {
                             MuseSpace.setSlug(this@MuseAuthActivity, target)
                         }
-                        finishSuccess(extractProfile(body), spaceAccess = true, spaceSlug = target)
+                        captureEmailThenFinish(extractProfile(body), spaceAccess = true, spaceSlug = target)
                     } else if (verifiedUser) {
-                        finishSuccess(extractProfile(meBody), spaceAccess = false)
+                        val prof = extractProfile(meBody)
+                        if (prof.optString("email", "").isBlank() && typedLoginEmail.isNotBlank() && isValidUserEmail(typedLoginEmail)) {
+                            prof.put("email", typedLoginEmail)
+                        }
+                        captureEmailThenFinish(prof, spaceAccess = false)
                     } else if (manual) {
                         Toast.makeText(
                             this@MuseAuthActivity,
@@ -825,13 +1005,16 @@ class MuseAuthActivity : Activity() {
     }
 
     private fun findString(o: JSONObject, keys: List<String>, depth: Int = 0): String? {
-        if (depth > 4) return null
+        if (depth > 5) return null
         for (k in keys) {
             val v = o.optString(k, "")
             if (v.isNotBlank() && v != "null") return v
         }
-        val nested = o.optJSONObject("user") ?: o.optJSONObject("profile") ?: o.optJSONObject("data") ?: o.optJSONObject("account")
-        if (nested != null) return findString(nested, keys, depth + 1)
+        for (nkey in listOf("user", "profile", "account", "data", "me", "viewer", "currentUser", "session")) {
+            val nested = o.optJSONObject(nkey) ?: continue
+            val hit = findString(nested, keys, depth + 1)
+            if (hit != null) return hit
+        }
         return null
     }
 
@@ -862,6 +1045,121 @@ class MuseAuthActivity : Activity() {
         }
     }
 
+    // v0.14.7: before auto-closing on login success, run a quick non-blocking
+    // JS probe (<= 1.8s) inside the live authenticated WebView for the email.
+    private fun captureEmailThenFinish(profile: JSONObject, spaceAccess: Boolean, spaceSlug: String? = null) {
+        if (finished.get()) return
+        pendingFinishProfile = profile
+        pendingFinishSpaceAccess = spaceAccess
+        pendingFinishSlug = spaceSlug
+        val token = ++emailProbeToken
+        uiHandler.postDelayed({
+            if (!finished.get() && emailProbeToken == token && pendingFinishProfile != null) {
+                finishPendingLogin(null, token)
+            }
+        }, 1800L)
+        val view = runCatching { currentWebView() }.getOrNull()
+        if (view == null) {
+            finishPendingLogin(null, token)
+            return
+        }
+        injectSessionEmailProbe(view, token)
+    }
+
+    private fun injectSessionEmailProbe(view: WebView, token: Int) {
+        val js = """
+            (function(){
+              try {
+                var token = $token;
+                var out = { token: token, bodies: [], nextData: "", storage: [], domText: "" };
+                function pushBody(kind, text) { if (text) out.bodies.push(kind + ":" + String(text).slice(0, 4000)); }
+                try {
+                  var nd = document.getElementById("__NEXT_DATA__");
+                  if (nd && nd.textContent) out.nextData = String(nd.textContent).slice(0, 6000);
+                } catch (e) {}
+                try { if (window.__NEXT_DATA__) out.nextData += "\n" + JSON.stringify(window.__NEXT_DATA__).slice(0, 6000); } catch (e) {}
+                try {
+                  for (var i = 0; i < localStorage.length && i < 40; i++) {
+                    var k = localStorage.key(i) || "";
+                    if (/pass|otp|code/i.test(k)) continue;
+                    var v = String(localStorage.getItem(k) || "");
+                    if (v && v.length < 5000) out.storage.push(k + ":" + v.slice(0, 1500));
+                  }
+                } catch (e) {}
+                try {
+                  for (var j = 0; j < sessionStorage.length && j < 40; j++) {
+                    var k2 = sessionStorage.key(j) || "";
+                    if (/pass|otp|code/i.test(k2)) continue;
+                    var v2 = String(sessionStorage.getItem(k2) || "");
+                    if (v2 && v2.length < 5000) out.storage.push("s:" + k2 + ":" + v2.slice(0, 1500));
+                  }
+                } catch (e) {}
+                try { out.domText = String((document.body && document.body.innerText) || "").slice(0, 12000); } catch (e) {}
+                var done = function(){ try { window.__museEmailProbe && window.__museEmailProbe.onResult(JSON.stringify(out)); } catch (e) {} };
+                var paths = ["/api/auth/session", "/api/me", "/api/profile", "/api/user", "/api/account"];
+                var tasks = paths.map(function(p){
+                  try {
+                    return fetch(p, { credentials: "include", headers: { "accept": "application/json" } })
+                      .then(function(r){ return r.text().then(function(t){ pushBody(p, t.slice(0, 4000)); }); })
+                      .catch(function(){});
+                  } catch (e) { return Promise.resolve(); }
+                });
+                Promise.all(tasks).then(done, done);
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
+    }
+
+    private fun handleEmailProbe(json: String) {
+        if (finished.get()) return
+        try {
+            val o = JSONObject(json)
+            val token = o.optInt("token", -1)
+            if (token != emailProbeToken || pendingFinishProfile == null) return
+            finishPendingLogin(o, token)
+        } catch (_: Exception) {
+            finishPendingLogin(null, emailProbeToken)
+        }
+    }
+
+    private fun finishPendingLogin(probe: JSONObject?, token: Int) {
+        if (token != emailProbeToken) return
+        emailProbeToken += 1 // invalidate timeout / duplicate replies
+        val profile = pendingFinishProfile ?: return
+        pendingFinishProfile = null
+        val spaceAccess = pendingFinishSpaceAccess
+        val slug = pendingFinishSlug
+        pendingFinishSlug = null
+        if (profile.optString("email", "").isBlank()) {
+            var email: String? = null
+            if (probe != null) {
+                val bodies = probe.optJSONArray("bodies")
+                if (bodies != null) {
+                    for (i in 0 until bodies.length()) {
+                        if (email != null) break
+                        email = extractEmailDeep(bodies.optString(i, ""))
+                    }
+                }
+                if (email == null) email = extractEmailDeep(probe.optString("nextData", ""))
+                if (email == null) {
+                    val storage = probe.optJSONArray("storage")
+                    if (storage != null) {
+                        for (i in 0 until storage.length()) {
+                            if (email != null) break
+                            email = extractEmailDeep(storage.optString(i, ""))
+                        }
+                    }
+                }
+                if (email == null) email = extractEmailDeep(probe.optString("domText", ""))
+            }
+            if (email == null && capturedEmail.isNotBlank() && isValidUserEmail(capturedEmail)) email = capturedEmail
+            if (email == null && typedLoginEmail.isNotBlank() && isValidUserEmail(typedLoginEmail)) email = typedLoginEmail
+            if (email != null) profile.put("email", email)
+        }
+        finishSuccess(profile, spaceAccess, slug)
+    }
+
     private fun finishSuccess(profile: JSONObject, spaceAccess: Boolean, spaceSlug: String? = null) {
         if (!finished.compareAndSet(false, true)) return
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
@@ -874,7 +1172,10 @@ class MuseAuthActivity : Activity() {
         }
         // v0.14.3: if neither /api/me nor the profile said an email, keep the
         // exact email the user typed into Muse's login form as the identity hint.
-        if (merged.optString("email", "").isBlank() && typedLoginEmail.isNotBlank() && emailRegex.matches(typedLoginEmail)) {
+        if (merged.optString("email", "").isBlank() && capturedEmail.isNotBlank() && isValidUserEmail(capturedEmail)) {
+            merged.put("email", capturedEmail)
+        }
+        if (merged.optString("email", "").isBlank() && typedLoginEmail.isNotBlank() && isValidUserEmail(typedLoginEmail)) {
             merged.put("email", typedLoginEmail)
         }
         prefs.edit()
@@ -893,6 +1194,10 @@ class MuseAuthActivity : Activity() {
             putExtra("spaceAccess", spaceAccess)
             putExtra("profile", merged.toString())
             if (!spaceSlug.isNullOrBlank()) putExtra("spaceSlug", spaceSlug)
+            // v0.14.7: hand live-captured Next-Action hashes + email + cookies back.
+            putExtra("capturedNextActionIds", JSONArray(capturedActionIds.toList()).toString())
+            if (merged.optString("email", "").isNotBlank()) putExtra("capturedEmail", merged.optString("email", ""))
+            putExtra("mergedCookies", mergedMuseCookieHeader())
             // v0.13.6: echo the pool account id for an in-place 「重新登录」.
             intent?.getStringExtra("reloginAccountId")?.takeIf { it.isNotBlank() }?.let {
                 putExtra("reloginAccountId", it)

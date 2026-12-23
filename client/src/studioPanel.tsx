@@ -7,7 +7,7 @@
 // pipeline end-to-end on the canvas （大纲 → 三视图/场景道具资产 →
 // 分镜表 → 逐镜分镜图 → 镜头视频 → 配音 → 自动合成整集 → 生成封面）
 // with zero manual generate clicks. Every step is forced onto Muse's latest
-// registered models (video/compose → muse-video-2.0, image → Muse Image,
+// registered models (video/compose → muse-video-2.0, image → muse-image-2.0,
 // audio → Muse Audio, script → Muse 脚本, text → Muse 文本). A clean
 // 「停止全自动」 button in the Agent panel cancels the run at any time.
 

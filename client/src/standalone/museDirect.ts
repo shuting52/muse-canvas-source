@@ -1511,7 +1511,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.14.6",
+          version: "0.14.7",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -4427,7 +4427,7 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
   if (nodeType === "image") {
     return (
       `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n` +
-      `图片模型：${STUDIO_LATEST_MODELS.image}（请务必用 Muse Image 生成，不要换其他模型）。\n画面要求：${prompt}\n` +
+      `图片模型：muse-image-2.0（请务必用 Muse Image 2 生成，不要换旧版或其它模型）。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；分辨率：${resolution}；数量：${count} 张。\n` +
       `生成好后请把图片作为图片卡片/附件直接发给我。${refNote}`
     );

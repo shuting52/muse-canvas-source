@@ -21,6 +21,7 @@ type ComponentType,
 import type { CanvasWorkspaceProps } from "./App";
 import { HomePage, type CanvasSummary } from "./homePage";
 import { LicenseGateModal, useLicenseLifecycle } from "./LicenseGateModal";
+import { useMuseBackHandler } from "./backNav";
 import {
 consumeReopenTarget,
 hardReopenCanvas,
@@ -214,6 +215,17 @@ export function App() {
     }
     return true;
   }, []);
+
+  // v0.14.7: layered Android back — CanvasWorkspace registers a closer handler
+  // (sheets → canvas → Home); this shell handler is the fallback for the
+  // Suspense loading screen while the workspace chunk is still mounting.
+  useMuseBackHandler(() => {
+    if (screenRef.current.kind === "canvas") {
+      void backHome();
+      return true;
+    }
+    return false;
+  });
 
   useEffect(() => {
     try {

@@ -8,7 +8,7 @@
 // Every generation step routes through the latest Muse models already
 // registered in this repo (App.tsx TYPE_META / GEN_KIND_META / museDirect):
 //   video / compose → muse-video-2.0 (Muse Video 2, 4–30s 音画同步)
-//   image           → Muse Image
+//   image           → muse-image-2.0 (Muse Image 2, up to 10 reference images)
 //   audio           → Muse Audio
 //   script          → Muse 脚本
 //   text            → Muse 文本
@@ -22,11 +22,11 @@ export const STUDIO_FULLAUTO_MODE = "fullauto" as const;
 export const STUDIO_LATEST_MODELS = {
   script: "Muse 脚本",
   text: "Muse 文本",
-  image: "Muse Image",
+  image: "muse-image-2.0",
   audio: "Muse Audio",
   video: "muse-video-2.0",
   compose: "muse-video-2.0",
-  config: "Muse Image",
+  config: "muse-image-2.0",
 } as const;
 
 export type StudioLatestNodeType = keyof typeof STUDIO_LATEST_MODELS;
@@ -60,7 +60,7 @@ export const STUDIO_BLUEPRINT_RULE =
   "。逐镜分镜图按角色三视图生成，逐镜镜头视频以对应分镜图为首帧；每一集都完整走完全链并自动合成整集、生成封面，直到全部自动生成完成。";
 
 export const STUDIO_FULLAUTO_MODEL_RULE =
-  "【统一使用 Muse 最新模型】所有视频/合成节点必须写 \"model\":\"muse-video-2.0\"（Muse Video 2，4–30 秒音画同步，最长 30 秒，按分镜时长设置 duration，整秒）；所有图片节点写 \"model\":\"Muse Image\"；所有配音/音频节点写 \"model\":\"Muse Audio\"；所有脚本/分镜节点写 \"model\":\"Muse 脚本\"；所有文本节点写 \"model\":\"Muse 文本\"；禁止使用旧版 Muse Video 或其他旧模型。";
+  "【统一使用 Muse 最新模型】所有视频/合成节点必须写 \"model\":\"muse-video-2.0\"（Muse Video 2，4–30 秒音画同步，最长 30 秒，按分镜时长设置 duration，整秒）；所有图片节点写 \"model\":\"muse-image-2.0\"（Muse Image 2，支持最多 10 张参考图编辑与组合，禁止使用旧版 Muse Image / muse-image-1.0）；所有配音/音频节点写 \"model\":\"Muse Audio\"；所有脚本/分镜节点写 \"model\":\"Muse 脚本\"；所有文本节点写 \"model\":\"Muse 文本\"；禁止使用旧版 Muse Video 或其他旧模型。";
 
 export function buildStudioAutoContent(args: {
   body: string;

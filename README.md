@@ -8,6 +8,8 @@
 
 
 
+> **v0.14.7（versionCode 66）更新**：🪟 画布单弹窗互斥（点节点只开底部生成器抽屉，详情与生成器严格互斥，不再双弹窗重叠）+ 点击「立即生成」后节点立刻「生成中…」且生成器自动收起 + 安卓返回键逐层返回（弹窗/菜单/详情/生成器→画布→首页，首页 2 秒内双击才退出）+ 全站生图模型升级 Muse Image 2（`muse-image-2.0`，旧版自动兼容）+ 更新弹窗改「更新 / 修复 / 优化」动态彩色标签卡片 + 账号邮箱/额度接口 409 自动重新发现（fetch 实时捕获 Next-Action，点击「待读取邮箱」可手填邮箱）+ 卡密激活一次后重启/升级/进画布不再重复弹验证 + 三端下载移除更新按钮并修正「使用中」平台标记。保留 v0.14.6 全部 KeepAliveService FGS 修复与界面功能。versionCode 66。
+
 > **v0.14.6（versionCode 65）更新**：🛡️ 修复 Android 13 前台服务超时崩溃（`ForegroundServiceDidNotStartInTimeException`，vivo V2219A 实测）：保活服务 `KeepAliveService` 的 `onStartCommand` 在**所有路径**（空 intent / `ACTION_STOP` / 缺 extra / 内部异常）都先无条件 `startForeground()`（`FOREGROUND_SERVICE_TYPE_DATA_SYNC`，与清单 `dataSync` 一致，失败即 `stopSelf()` 取消系统超时）；已运行时更新通知改用 `NotificationManager.notify` 原地刷新，不再重复 `startForegroundService()`；只有应用在前台（Activity 可见）才新启动前台服务，后台启动安全跳过；`startForegroundService` 全链路捕获 `ForegroundServiceStartNotAllowedException / IllegalStateException / SecurityException`；停止一律 `Context.stopService`（绝不用 `ACTION_STOP`）；新增 `IMPORTANCE_LOW` 通道 + 专用小图标 `ic_stat_muse` + 极简 `Notification.Builder` 兜底。v0.14.5 全部界面与功能（沙丘壁纸 + 清透亮色 CSS 液态玻璃、官网级底栏胶囊、2×2 瓦片、单行「↑ 发送生成」、视频复刻两行「上传换脸参考图（可选）」、131 技能库、账号池真实邮箱/清空全部/严格邮箱锁重登）保持不变。versionCode 65。
 
 ---
@@ -18,8 +20,8 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.6 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🏜️ 玻璃官网（glassapp.dev）沙漠沙丘 + 深色山脊实景壁纸 + 清透亮色 CSS 液态玻璃（半透明白 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边，正文 #111827 / 主色 #007AFF；纯 CSS，零 WebGL2）+ 官网级悬浮底栏胶囊（清透胶囊体 + 亮镜面 1px 描边 + 水晶滑动药丸 + 弹性滑行/手指拖动，无放大镜）+ 首页紧凑合并输入卡（空白画布 / 发送生成单行）+ 2×2 快捷创作瓦片（短剧工作室 / 视频复刻 / 热舞·锁脸 / 空白画布）+ 原生「视频复刻」工作流 + 131 技能库 + 设置分组 4 个独立弹窗 + 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登 + 启动 #D7DCE2 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.6 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.7 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🏜️ 玻璃官网（glassapp.dev）沙漠沙丘 + 深色山脊实景壁纸 + 清透亮色 CSS 液态玻璃（半透明白 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边，正文 #111827 / 主色 #007AFF；纯 CSS，零 WebGL2）+ 官网级悬浮底栏胶囊（清透胶囊体 + 亮镜面 1px 描边 + 水晶滑动药丸 + 弹性滑行/手指拖动，无放大镜）+ 首页紧凑合并输入卡（空白画布 / 发送生成单行）+ 2×2 快捷创作瓦片（短剧工作室 / 视频复刻 / 热舞·锁脸 / 空白画布）+ 原生「视频复刻」工作流 + 131 技能库 + 设置分组 4 个独立弹窗 + 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登 + 启动 #D7DCE2 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.7 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 

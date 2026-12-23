@@ -28,8 +28,8 @@ android {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 65
-        versionName = "0.14.6"
+        versionCode = 66
+        versionName = "0.14.7"
         buildConfigField(
             "String",
             "UPDATE_URL",
@@ -109,6 +109,9 @@ android {
 dependencies {
     // FileProvider for handing the downloaded update APK to the installer.
     implementation("androidx.core:core:1.13.1")
+    // v0.14.7: ComponentActivity + OnBackPressedDispatcher for layered
+    // hardware/gesture back navigation (predictive-back safe on API 33+).
+    implementation("androidx.activity:activity:1.9.3")
     // AndroidX WebKit: WebSettingsCompat.setRequestedWithHeaderOriginAllowList
     // stops Android WebView from sending `X-Requested-With: top.muse.canvas`
     // (which Muse.ai was rejecting).

@@ -648,7 +648,7 @@ export function materializeDirectNode(spec: DirectCanvasNodeSpec, fallbackIndex 
     // v0.11.6: new video nodes default to Muse Video 2 (muse-video-2.0, 30s 音画同步).
     // v0.13.8: 短剧工作室 runs (forceLatestMuseModel) lock every node type to
     // Muse's latest registered model: video/compose → muse-video-2.0,
-    // image → Muse Image, audio → Muse Audio, script → Muse 脚本, text → Muse 文本.
+    // image → muse-image-2.0 (Muse Image 2), audio → Muse Audio, script → Muse 脚本, text → Muse 文本.
     genModel: spec.forceLatestMuseModel
       ? forceStudioLatestModel(type)
       : type === "video"

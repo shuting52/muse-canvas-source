@@ -24,6 +24,7 @@ type PointerEvent as ReactPointerEvent,
 type ReactNode,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useMuseBackHandler } from "./backNav";
 import { actionFields } from "./standalone/fields";
 import { bytesToBase64, fileToBase64 } from "./standalone/client";
 import { ActionError, getMuseConnectionMode } from "./standalone/backend";
@@ -293,7 +294,8 @@ const TYPE_META: Record<
     defaultTitle: "图片",
     placeholder: "描述想要的画面：主体、场景、光线、风格…输入 @ 引用角色/参考图节点，输入 / 唤起九宫格、三视图等模板",
     media: true,
-    model: "Muse Image",
+    // v0.14.7: Meta's latest image model (Muse Image 2, up to 10 reference images).
+    model: "muse-image-2.0",
   },
   video: {
     label: "视频",
@@ -330,7 +332,7 @@ const TYPE_META: Record<
     defaultTitle: "生成配置",
     placeholder: "补充提示词（可不写）：和上游连入的提示词、参考图一起组装后生成…",
     media: false,
-    model: "Muse Image",
+    model: "muse-image-2.0",
   },
   sequence: {
     label: "序列",
@@ -347,7 +349,7 @@ const TYPE_META: Record<
 // with its real Muse model (never a third-party model name).
 type GenKind = CanvasNode["genKind"];
 const GEN_KIND_META: Record<GenKind, { label: string; model: string }> = {
-  image: { label: "生图", model: "Muse Image" },
+  image: { label: "生图", model: "muse-image-2.0" },
   text: { label: "文本", model: "Muse 文本" },
   video: { label: "视频", model: "muse-video-2.0" },
   audio: { label: "音频", model: "Muse Audio" },
@@ -358,6 +360,9 @@ const GEN_KINDS: GenKind[] = ["image", "text", "video", "audio"];
 // 720p / 24fps / H.264 + synchronized AAC audio; ratios 9:16 16:9 3:4 4:3 1:1 21:9.
 const MUSE_VIDEO2_MODEL_ID = "muse-video-2.0";
 const MUSE_VIDEO2_MODEL_LABEL = "Muse Video 2（30s 音画同步）";
+// v0.14.7: Meta's latest Dec 16, 2026 image model — Muse Image 2.
+const MUSE_IMAGE2_MODEL_ID = "muse-image-2.0";
+const MUSE_IMAGE2_MODEL_LABEL = "Muse Image 2";
 const VIDEO_DURATION_MIN = 4;
 const VIDEO_DURATION_MAX = 30;
 const VIDEO_DURATION_OPTIONS = [5, 10, 15, 20, 30];
@@ -366,6 +371,7 @@ const VIDEO_RATIOS = ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"] as const;
 /** Model choices for a node/card: video & compose offer Muse Video 2 first + classic Muse Video. */
 function modelChoicesFor(kind: string, fallbackModel: string): string[] {
   if (kind === "video" || kind === "compose") return ["智能模型", MUSE_VIDEO2_MODEL_ID, "Muse Video"];
+  if (kind === "image") return ["智能模型", MUSE_IMAGE2_MODEL_ID];
   return ["智能模型", fallbackModel];
 }
 
@@ -373,11 +379,19 @@ function modelChoicesFor(kind: string, fallbackModel: string): string[] {
 function modelLabelFor(value: string): string {
   if (value === MUSE_VIDEO2_MODEL_ID) return MUSE_VIDEO2_MODEL_LABEL;
   if (value === "Muse Video") return "Muse Video（经典）";
+  if (value === MUSE_IMAGE2_MODEL_ID || value === "Muse Image" || value === "muse-image-1.0") {
+    return MUSE_IMAGE2_MODEL_LABEL;
+  }
   return value;
 }
 
 /** Resolve a stored genModel to one of the offered choices (legacy values keep working). */
 function resolveGenModel(kind: string, raw: string | undefined, fallbackModel: string): string {
+  // v0.14.7: old saved canvases used "Muse Image" / muse-image-1.0 — treat as
+  // Muse Image 2 gracefully instead of breaking old projects.
+  if (kind === "image" && (raw === "Muse Image" || raw === "muse-image-1.0")) {
+    return MUSE_IMAGE2_MODEL_ID;
+  }
   const options = modelChoicesFor(kind, fallbackModel);
   return raw && options.includes(raw) ? raw : fallbackModel;
 }
@@ -6854,6 +6868,7 @@ export function CanvasWorkspace({
         setSelectedEdgeId(null);
         setSelectedGroupId(null);
         setGeneratorCollapsed(false);
+        setDetailNodeId(null);
       }
     },
     [markDirty],
@@ -8339,7 +8354,10 @@ export function CanvasWorkspace({
       override?: Partial<CanvasNode>,
       // v0.10.2: autopilot calls pass { auto: true } so the 生成前确认 gate
       // does not pop up — the whole point is hands-free downstream generation.
-      opts?: { auto?: boolean },
+      // v0.14.7: closeSheet closes the generator drawer / node detail sheet
+      // the moment generation actually starts (manual clicks from those
+      // sheets only); validation failures return before it ever closes.
+      opts?: { auto?: boolean; closeSheet?: boolean },
     ): Promise<boolean> => {
       const stored = stateRef.current.nodes.find((n) => n.id === node.id) ?? node;
       const current = override ? { ...stored, ...override } : stored;
@@ -8352,6 +8370,18 @@ export function CanvasWorkspace({
         sequenceToTimelineRef.current?.(current);
         return false;
       }
+      // v0.14.7: empty prompt validation for manual generation of media
+      // nodes (image / video / audio). Keeps the drawer open so the user
+      // can write the prompt; compose prompt is optional by design.
+      if (
+        !opts?.auto &&
+        (current.type === "image" || current.type === "video" || current.type === "audio") &&
+        current.studioRole !== "timeline" &&
+        !current.content.trim()
+      ) {
+        showToast(`「${current.title}」还没写提示词：先在生成器里写一句画面/镜头描述，再点「立即生成」`);
+        return false;
+      }
       // 权限：生成前确认 — one dialog per generate action. 全自动/自动模式
       // (direct autopilot) bypasses the manual gate.
       if (permissionRef.current === "confirm-generate" && gateBypassRef.current <= 0 && !opts?.auto) {
@@ -8361,7 +8391,7 @@ export function CanvasWorkspace({
           "确认生成",
           () => {
             gateBypassRef.current += 1;
-            void handleGenerate(current, extraRefs, override);
+            void handleGenerate(current, extraRefs, override, opts);
           },
         );
         return false;
@@ -8434,6 +8464,16 @@ export function CanvasWorkspace({
       setHistory((list) =>
         [{ id: uid(), at: startedAt, title: current.title, type: current.type, prompt: current.content.slice(0, 2000) }, ...list].slice(0, 100),
       );
+      // v0.14.7: the moment the node enters 生成中…, close the generator
+      // drawer / node detail sheet right away (before awaiting the API or
+      // the generation itself). The async task keeps running untouched and
+      // fills the node back; nothing re-opens a sheet while generating.
+      if (opts?.closeSheet) {
+        setDetailNodeId(null);
+        setSelectedIds([]);
+        setGeneratorCollapsed(false);
+        showToast(`已开始生成「${current.title}」，好了会自动填回节点`);
+      }
       try {
         const res = await api.enqueueGeneration({
           canvasId,
@@ -10507,7 +10547,7 @@ export function CanvasWorkspace({
     };
   }, [viewCenterWorld]);
 
-  // v0.14.3 — 「视频复刻」自动搭到当前画布: 原片拆解速览 + 干净首帧 Muse Image
+  // v0.14.3 — 「视频复刻」自动搭到当前画布: 原片拆解速览 + 干净首帧 Muse Image 2
   // (+ 换脸参考图) → Muse Video 2 复刻节点，已连线，草稿态等你点生成。
   const buildReplicaOnCanvas = useCallback(
     async (payload: ReplicaBuildPayload) => {
@@ -10541,7 +10581,7 @@ export function CanvasWorkspace({
         .filter((e): e is { id: string; from: string; to: string; kind: "" } => e !== null);
       addNodes(nodes, edges, true);
       showToast(
-        `视频复刻已建好 ${nodes.length} 个节点并连线（干净首帧 Muse Image → 复刻视频 muse-video-2.0），写好后点生成`,
+        `视频复刻已建好 ${nodes.length} 个节点并连线（干净首帧 Muse Image 2 → 复刻视频 muse-video-2.0），写好后点生成`,
       );
       setReplicaOpen(false);
     },
@@ -12090,6 +12130,7 @@ export function CanvasWorkspace({
       if (nodeId) {
         setSelectedIds([nodeId]);
         setGeneratorCollapsed(false);
+        setDetailNodeId(null);
         setDownstreamMenu(null);
         setCreateMenu(null);
         setContextMenu({
@@ -12256,6 +12297,7 @@ export function CanvasWorkspace({
       if (dragIds.length === 1) {
         setSelectedIds([nodeId]);
         setGeneratorCollapsed(false);
+        setDetailNodeId(null);
       }
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
@@ -12451,7 +12493,7 @@ export function CanvasWorkspace({
               ];
             });
             setSelectedIds([node.id]);
-            setDetailNodeId(node.id);
+            openNodeDetail(node.id);
             showToast(
               swap.kind === "person-swap"
                 ? `已连线换人物：「${from.title}」→「${node.title}」，生成时只换人物，场景/构图/动作/商品不变`
@@ -12459,10 +12501,12 @@ export function CanvasWorkspace({
             );
           }
         } else if (node) {
+          // v0.14.7: tapping a node opens ONLY the bottom generator drawer.
+          // Node detail is explicit (toolbar「详情」/ menu); never stack both.
           setSelectedIds([node.id]);
           setSelectedEdgeId(null);
           setGeneratorCollapsed(false);
-          setDetailNodeId(node.id);
+          setDetailNodeId(null);
         }
       }
     }
@@ -12599,6 +12643,7 @@ export function CanvasWorkspace({
       const nodeId = nodeEl.dataset.node;
       setSelectedIds([nodeId]);
       setGeneratorCollapsed(false);
+      setDetailNodeId(null);
       // Double-click title renames; double-click card focuses prompt.
       if ((e.target as HTMLElement).closest("span")?.textContent && e.clientY - (nodeEl.getBoundingClientRect().top) < TITLE_H * stateRef.current.viewport.k + 6) {
         setRenamingId(nodeId);
@@ -12739,6 +12784,13 @@ export function CanvasWorkspace({
 
   const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const selectedNode = selectedIds.length === 1 ? (nodeById.get(selectedIds[0] ?? "") ?? null) : null;
+  // v0.14.7: single-sheet rule — the canvas shows AT MOST ONE sheet at a
+  // time. Explicitly opening node detail collapses the bottom generator
+  // drawer; selecting a node / expanding the generator closes detail.
+  const openNodeDetail = useCallback((nodeId: string) => {
+    setGeneratorCollapsed(true);
+    setDetailNodeId(nodeId);
+  }, []);
   const selectedUpstream = useMemo(
     () => (selectedNode ? upstreamOf(selectedNode.id) : []),
     [selectedNode, upstreamOf, edges, nodes],
@@ -13193,9 +13245,9 @@ export function CanvasWorkspace({
           </>
         )}
         {!multi && (
-          <button type="button" aria-label={`打开节点详情：${node.title}`} title="打开节点详情（点节点也可以）"
+          <button type="button" aria-label={`打开节点详情：${node.title}`} title="打开节点详情"
             className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/8 px-2.5 text-xs font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
-            onClick={() => setDetailNodeId(node.id)}>
+            onClick={() => openNodeDetail(node.id)}>
             <IconExpand size={14} /> 详情
           </button>
         )}
@@ -13348,6 +13400,68 @@ export function CanvasWorkspace({
     [],
   );
 
+  // v0.14.7: Android hardware / gesture back — layered from the top-most
+  // modal / menu / panel / sheet down to the canvas, then back to 首页.
+  // Each press closes exactly ONE layer and answers "handled".
+  useMuseBackHandler(() => {
+    if (videoModalId) { setVideoModalId(null); return true; }
+    if (imageModalId) { setImageModalId(null); return true; }
+    if (confirmGate) {
+      setConfirmGate(null);
+      confirmActionRef.current = null;
+      gateRejectRef.current?.(new Error("已取消生成：节点已建好留在画布上，想生成时点节点「立即生成」就行。"));
+      gateRejectRef.current = null;
+      return true;
+    }
+    if (confirmClear) { setConfirmClear(false); return true; }
+    if (templatePickerOpen) { setTemplatePickerOpen(false); return true; }
+    if (neighborMenu) { setNeighborMenu(null); return true; }
+    if (reviewListOpen) { setReviewListOpen(null); return true; }
+    if (usageOpen) { setUsageOpen(false); return true; }
+    if (publishOpen) { setPublishOpen(false); return true; }
+    if (powerToolsKind) { setPowerToolsKind(null); return true; }
+    if (apiKeysOpen) { setApiKeysOpen(false); return true; }
+    if (skillCenterOpen) { setSkillCenterOpen(false); return true; }
+    if (artTextOpen) { setArtTextOpen(false); return true; }
+    if (planOpen) { setPlanOpen(false); return true; }
+    if (compareIds || comparePickerOpen || compareVersion) {
+      setCompareIds(null);
+      setComparePickerOpen(false);
+      setCompareVersion(null);
+      return true;
+    }
+    if (inspirationOpen) { setInspirationOpen(false); return true; }
+    if (musicMvOpen) { setMusicMvOpen(false); return true; }
+    if (ecommerceMasterOpen) { setEcommerceMasterOpen(false); return true; }
+    if (dramaMasterOpen) { setDramaMasterOpen(false); return true; }
+    if (replicaOpen) { setReplicaOpen(false); return true; }
+    if (studioOpen) { setStudioOpen(false); return true; }
+    if (agentOpen) { closeAgentPanel(); return true; }
+    if (startCardsOpen && nodes.length > 0) { setStartCardsOpen(false); return true; }
+    if (contextMenu) { setContextMenu(null); return true; }
+    if (createMenu) { setCreateMenu(null); return true; }
+    if (downstreamMenu) { setDownstreamMenu(null); return true; }
+    if (permissionMenuOpen) { setPermissionMenuOpen(false); return true; }
+    if (projectMenu) { setProjectMenu(false); return true; }
+    if (quickToolsOpen) { setQuickToolsOpen(false); return true; }
+    if (moreMenuOpen) { setMoreMenuOpen(false); return true; }
+    if (mobilePlusOpen) { setMobilePlusOpen(false); return true; }
+    if (mobileMoreOpen) { setMobileMoreOpen(false); return true; }
+    if (railPanel) { setRailPanel(null); return true; }
+    if (detailNodeId) { setDetailNodeId(null); return true; }
+    if (timelineOpen) { setTimelineOpen(false); return true; }
+    if (swapConnect) { setSwapConnect(null); return true; }
+    if (selectedIds.length > 0 || selectedEdgeId || selectedGroupId) {
+      setSelectedIds([]);
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      setGeneratorCollapsed(false);
+      return true;
+    }
+    // Canvas root: hardware back returns to 首页 instead of exiting the app.
+    void onBackHome();
+    return true;
+  });
   // Full-screen load states only before the first successful load.
   // Once the canvas is open, a failed background refetch keeps the
   // canvas on screen (one toast, see effect above) — it must never
@@ -13453,6 +13567,18 @@ export function CanvasWorkspace({
   const detailGroup = detailNode?.groupId
     ? (groups.find((g) => g.id === detailNode.groupId) ?? null)
     : null;
+  // v0.14.7: single-sheet mutual exclusion + render-level guard.
+  // detailOpen && composerExpanded must be impossible at render time.
+  const detailOpen = Boolean(detailNode);
+  const composerAvailable =
+    Boolean(selectedNode) &&
+    selectedNode?.type !== "config" &&
+    !dragActive &&
+    !connecting &&
+    !downstreamMenu;
+  const composerVisible = composerAvailable && !detailOpen;
+  const composerExpanded = composerVisible && !generatorCollapsed;
+
   const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
   return (
@@ -13858,8 +13984,7 @@ export function CanvasWorkspace({
                 onOpenDetail={(n) => {
                   setSelectedIds([n.id]);
                   setSelectedEdgeId(null);
-                  setGeneratorCollapsed(false);
-                  setDetailNodeId(n.id);
+                  openNodeDetail(n.id);
                 }}
               />
             ))}
@@ -14589,7 +14714,7 @@ export function CanvasWorkspace({
                         <button type="button" aria-label={`打开查看任务节点：${job.title}`}
                           onClick={() => {
                             const node = nodes.find((n) => n.id === job.nodeId);
-                            if (node) { locateNode(node); setDetailNodeId(node.id); setSelectedIds([node.id]); }
+                            if (node) { locateNode(node); openNodeDetail(node.id); setSelectedIds([node.id]); }
                             else showToast("这个任务的节点不在当前画布（可能已删除）");
                           }}
                           className="mt-1 rounded-full bg-cyan-400/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-400/25">
@@ -15185,20 +15310,24 @@ export function CanvasWorkspace({
         {/* ---- generator panel (生成配置 node carries its own card controls) ----
             Hidden for the whole node/connect drag and while the
             添加下游节点 menu is open; it pops up only after the
-            drag ends (pointerup) with a node still selected. */}
-        {selectedNode && selectedNode.type !== "config" && !dragActive && !connecting && !downstreamMenu && (
+            drag ends (pointerup) with a node still selected.
+            v0.14.7: never rendered while the node detail modal is open. */}
+        {composerVisible && selectedNode && (
           <GeneratorPanel
             node={selectedNode}
             allNodes={nodes}
             upstream={selectedUpstream}
             collapsed={generatorCollapsed}
             lifted={timelineOpen}
-            shifted={Boolean(detailNodeId)}
+            shifted={false}
             textareaRef={promptRef}
-            onToggleCollapse={() => setGeneratorCollapsed((cur) => !cur)}
+            onToggleCollapse={() => {
+              setDetailNodeId(null);
+              setGeneratorCollapsed((cur) => !cur);
+            }}
             onClose={() => setSelectedIds([])}
             onPatch={patchNode}
-            onGenerate={(n) => void handleGenerate(n)}
+            onGenerate={(n) => void handleGenerate(n, undefined, undefined, { closeSheet: true })}
             onUpload={(node) => {
               uploadTargetRef.current = node.id;
               mediaInputRef.current?.click();
@@ -15333,11 +15462,11 @@ export function CanvasWorkspace({
             )}
             {contextMenu.kind === "node" && contextNode && (
               <>
-                <MenuItem icon={<IconExpand size={15} />} label="打开节点详情" hint="点节点也可以"
+                <MenuItem icon={<IconExpand size={15} />} label="打开节点详情" hint="右侧面板"
                   onClick={() => {
                     setContextMenu(null);
                     setSelectedIds([contextNode.id]);
-                    setDetailNodeId(contextNode.id);
+                    openNodeDetail(contextNode.id);
                   }} />
                 {(contextNode.type === "video" || contextNode.type === "compose") && contextNode.mediaUrl && (
                   <MenuItem icon={<IconPlay size={15} />} label="放大播放" hint="双击画面"
@@ -16512,8 +16641,8 @@ export function CanvasWorkspace({
         </div>
       )}
 
-      {/* ---------- 节点详情 (tap a node) ---------- */}
-      {detailNode && (
+      {/* ---------- 节点详情 (explicit 详情 / menu only — single sheet) ---------- */}
+      {detailNode && !composerExpanded && (
         <aside
           role="dialog"
           aria-label={`节点详情：${detailNode.title}`}
@@ -16920,7 +17049,7 @@ export function CanvasWorkspace({
                       : `生成节点：${detailNode.title}`
                   }
                   disabled={detailNode.locked || detailNode.status === "generating"}
-                  onClick={() => void handleGenerate(detailNode)}
+                  onClick={() => void handleGenerate(detailNode, undefined, undefined, { closeSheet: true })}
                   className="flex min-h-10 items-center gap-1.5 rounded-full bg-white px-3.5 text-[13px] font-semibold text-black transition hover:brightness-90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <IconSparkles size={14} />

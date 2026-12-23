@@ -12,6 +12,8 @@
 package top.muse.canvas
 
 import android.app.Dialog
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -36,6 +38,87 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
+
+/** v0.14.7: structured update-note tag categories (更新 / 修复 / 优化). */
+internal enum class UpdateNoteKind(
+    val label: String,
+    val emoji: String,
+    val accent: Int,
+    val chipBg: Int,
+) {
+    UPDATE("更新", "✨", Color.parseColor("#007AFF"), Color.parseColor("#EAF4FF")),
+    FIX("修复", "🐛", Color.parseColor("#FF3B5C"), Color.parseColor("#FFECF0")),
+    OPTIMIZE("优化", "⚡", Color.parseColor("#10B981"), Color.parseColor("#E7F9F1")),
+}
+
+internal data class UpdateNoteItem(val kind: UpdateNoteKind, val text: String)
+
+/** Parse 【更新】/【修复】/【优化】 (plus 新增:/更新:/修复:/优化:/✨/🐛/⚡) prefixes; untagged lines fall back to 更新. */
+internal fun parseUpdateNotes(raw: String): List<UpdateNoteItem> {
+    val out = ArrayList<UpdateNoteItem>()
+    for (rawLine in raw.split('\n')) {
+        var line = rawLine.trim()
+        if (line.isEmpty()) continue
+        line = line.trimStart('-', '•', '*', '·').trim()
+        if (line.isEmpty()) continue
+        val lower = line.lowercase(Locale.ROOT)
+        val kind: UpdateNoteKind = when {
+            line.startsWith("【更新】") || line.startsWith("【新增】") ||
+                line.startsWith("新增:") || line.startsWith("新增：") ||
+                line.startsWith("更新:") || line.startsWith("更新：") ||
+                line.startsWith("✨") || lower.startsWith("update:") || lower.startsWith("new:") -> UpdateNoteKind.UPDATE
+            line.startsWith("【修复】") || line.startsWith("修复:") || line.startsWith("修复：") ||
+                line.startsWith("🐛") || lower.startsWith("fix:") -> UpdateNoteKind.FIX
+            line.startsWith("【优化】") || line.startsWith("优化:") || line.startsWith("优化：") ||
+                line.startsWith("⚡") || lower.startsWith("optimize:") || lower.startsWith("perf:") -> UpdateNoteKind.OPTIMIZE
+            else -> UpdateNoteKind.UPDATE
+        }
+        val body = if (kind == UpdateNoteKind.UPDATE && !hasKnownUpdatePrefix(line)) line else stripNotePrefix(line)
+        out.add(UpdateNoteItem(kind, body.ifBlank { line }))
+    }
+    return out
+}
+
+private fun hasKnownUpdatePrefix(line: String): Boolean {
+    val lower = line.lowercase(Locale.ROOT)
+    val brackets = listOf("【更新】", "【新增】", "【修复】", "【优化】")
+    val words = listOf("新增:", "新增：", "更新:", "更新：", "修复:", "修复：", "优化:", "优化：")
+    val emojis = listOf("✨", "🐛", "⚡")
+    val en = listOf("update:", "new:", "fix:", "optimize:", "perf:")
+    return brackets.any { line.startsWith(it) } || words.any { line.startsWith(it) } ||
+        emojis.any { line.startsWith(it) } || en.any { lower.startsWith(it) }
+}
+
+private fun stripNotePrefix(line: String): String {
+    var s = line.trim()
+    for (b in listOf("【更新】", "【新增】", "【修复】", "【优化】")) {
+        if (s.startsWith(b)) s = s.removePrefix(b).trim()
+    }
+    for (p in listOf("新增:", "新增：", "更新:", "更新：", "修复:", "修复：", "优化:", "优化：")) {
+        if (s.startsWith(p)) s = s.removePrefix(p).trim()
+    }
+    for (e in listOf("✨", "🐛", "⚡")) {
+        if (s.startsWith(e)) s = s.removePrefix(e).trim()
+    }
+    val lower = s.lowercase(Locale.ROOT)
+    for (p in listOf("update:", "new:", "fix:", "optimize:", "perf:")) {
+        if (lower.startsWith(p)) {
+            s = s.substring(p.length).trim()
+            break
+        }
+    }
+    return s
+}
+
+/** Group parsed items in the fixed 更新 → 修复 → 优化 order. */
+internal fun groupUpdateNotes(items: List<UpdateNoteItem>): List<Pair<UpdateNoteKind, List<UpdateNoteItem>>> {
+    val out = ArrayList<Pair<UpdateNoteKind, List<UpdateNoteItem>>>()
+    for (kind in listOf(UpdateNoteKind.UPDATE, UpdateNoteKind.FIX, UpdateNoteKind.OPTIMIZE)) {
+        val group = items.filter { it.kind == kind }
+        if (group.isNotEmpty()) out.add(kind to group)
+    }
+    return out
+}
 
 internal object GlassPalette {
     val INK = Color.parseColor("#111827")
@@ -526,23 +609,75 @@ object GlassDialogs {
             ).apply { topMargin = glassDpInt(context, 5f) },
         )
 
-        // Flat inset scroll area for the changelog (capped height).
-        val scroll = MaxHeightScrollView(context, glassDpInt(context, 230f))
-        val notesView = makeBodyText(context, notes.ifBlank { "更新内容以正式发布说明为准。" }).apply {
+        // v0.14.7: grouped 更新 / 修复 / 优化 animated tag-pill card.
+        val parsedNotes = parseUpdateNotes(notes)
+        val grouped = groupUpdateNotes(parsedNotes)
+        val scroll = MaxHeightScrollView(context, glassDpInt(context, 232f))
+        val listWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(
-                glassDpInt(context, 14f), glassDpInt(context, 12f),
-                glassDpInt(context, 14f), glassDpInt(context, 12f),
+                glassDpInt(context, 12f), glassDpInt(context, 12f),
+                glassDpInt(context, 12f), glassDpInt(context, 12f),
             )
-            val box = GradientDrawable().apply {
+            background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = glassDp(context, 16f)
+                cornerRadius = glassDp(context, 18f)
                 setColor(GlassPalette.INSET_BG)
                 setStroke(glassDpInt(context, 2f), GlassPalette.RIM)
             }
-            background = box
+        }
+        if (grouped.isEmpty()) {
+            val fallback = buildUpdateNoteRow(
+                context,
+                UpdateNoteItem(UpdateNoteKind.UPDATE, "更新内容以正式发布说明为准。"),
+                0,
+            )
+            listWrap.addView(
+                fallback,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        } else {
+            var rowIndex = 0
+            for ((kind, items) in grouped) {
+                val heading = TextView(context).apply {
+                    text = "${kind.emoji} ${kind.label} · ${items.size}"
+                    setTextColor(kind.accent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+                    includeFontPadding = false
+                    setPadding(
+                        glassDpInt(context, 4f), glassDpInt(context, 4f),
+                        glassDpInt(context, 4f), glassDpInt(context, 2f),
+                    )
+                    alpha = 0f
+                    translationY = glassDp(context, 10f)
+                }
+                listWrap.addView(
+                    heading,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { topMargin = if (rowIndex == 0) 0 else glassDpInt(context, 8f) },
+                )
+                rowIndex += 1
+                for (item in items) {
+                    val row = buildUpdateNoteRow(context, item, rowIndex)
+                    listWrap.addView(
+                        row,
+                        LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ).apply { topMargin = glassDpInt(context, 5f) },
+                    )
+                    rowIndex += 1
+                }
+            }
         }
         scroll.addView(
-            notesView,
+            listWrap,
             ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -556,6 +691,19 @@ object GlassDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = glassDpInt(context, 14f) },
         )
+        val installHint = TextView(context).apply {
+            text = "点「立即更新」在应用内下载，进度条满后直接安装替换，不跳浏览器，也不用卸载旧版。"
+            setTextColor(GlassPalette.SUBTLE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(glassDp(context, 2f), 1.12f)
+        }
+        card.addView(
+            installHint,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = glassDpInt(context, 8f) },
+        )
 
         val dialog = createDialog(context, card)
         val laterBtn = makePillButton(context, "稍后", primary = false) {
@@ -568,7 +716,92 @@ object GlassDialogs {
         }
         addButtonRow(card, context, laterBtn, updateBtn)
         dialog.show()
+        // Staggered slide-in + fade entrance for every heading / pill row.
+        for (i in 0 until listWrap.childCount) {
+            val child = listWrap.getChildAt(i)
+            child.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setStartDelay(i * 45L)
+                .setDuration(260L)
+                .start()
+        }
         return dialog
+    }
+
+    /** v0.14.7: one rounded colored tag pill row (tag chip + wrapping text). */
+    private fun buildUpdateNoteRow(context: Context, item: UpdateNoteItem, index: Int): LinearLayout {
+        val kind = item.kind
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            setPadding(
+                glassDpInt(context, 9f), glassDpInt(context, 7f),
+                glassDpInt(context, 10f), glassDpInt(context, 7f),
+            )
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = glassDp(context, 14f)
+                setColor(kind.chipBg)
+                setStroke(
+                    glassDpInt(context, 1f),
+                    Color.argb(70, Color.red(kind.accent), Color.green(kind.accent), Color.blue(kind.accent)),
+                )
+            }
+            alpha = 0f
+            translationY = glassDp(context, 10f)
+        }
+        val tag = TextView(context).apply {
+            text = "${kind.emoji} ${kind.label}"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setPadding(
+                glassDpInt(context, 8f), glassDpInt(context, 3f),
+                glassDpInt(context, 8f), glassDpInt(context, 3f),
+            )
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = glassDp(context, 999f)
+                setColor(kind.accent)
+            }
+        }
+        // Gentle sheen pulse on the tag chip (pure view alpha, no blur/WebGL).
+        val pulse = ObjectAnimator.ofFloat(tag, View.ALPHA, 0.84f, 1f).apply {
+            duration = 1200L
+            startDelay = 200L + index * 45L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+        }
+        tag.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                runCatching { pulse.start() }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                runCatching { pulse.cancel() }
+            }
+        })
+        row.addView(
+            tag,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginEnd = glassDpInt(context, 8f) },
+        )
+        val body = TextView(context).apply {
+            text = item.text
+            setTextColor(GlassPalette.INK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setLineSpacing(glassDp(context, 2f), 1.12f)
+        }
+        row.addView(
+            body,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        return row
     }
 
     // ---- 2. download progress dialog -------------------------------------

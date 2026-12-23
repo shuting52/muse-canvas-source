@@ -20,10 +20,12 @@ import {
   MUSE_AUTO_DISCOVERY_MAX_CHUNKS,
   MUSE_MANUAL_DISCOVERY_BUDGET_MS,
   MUSE_MANUAL_DISCOVERY_MAX_CHUNKS,
+  conciseMuseQuotaError,
   hasMuseQuotaData,
   hasNativeMuseQuotaBridge,
   isMuseQuotaAvailable,
   isMuseQuotaExhausted,
+  museQuotaFailureNotice,
   normalizeMuseQuotaSnapshot,
   readMuseQuotaAndIdentity,
   type MuseIdentity,
@@ -1131,6 +1133,19 @@ export function renameAccount(id: string, label: string): boolean {
   if (!acc) return false;
   const next = label.trim().slice(0, 60);
   if (!next) return false;
+  // v0.14.7: fallback email entry — if she types a real email into 待读取邮箱 /
+  // 改名, store it as the account's login email (not just a custom note).
+  if (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(next)) {
+    const email = next.toLowerCase();
+    acc.email = email;
+    acc.label = email;
+    acc.customLabel = false;
+    acc.profile = { ...(acc.profile ?? {}), email };
+    delete acc.isNew;
+    writePool(pool);
+    emitPoolChanged(pool);
+    return true;
+  }
   acc.label = next;
   acc.customLabel = true;
   // v0.13.7: renaming the newly added account clears its NEW badge.
@@ -1670,10 +1685,10 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
     refreshError = res.ok ? undefined : res.error;
     refreshErrorDetail = res.ok ? undefined : res.errorDetail;
     if (res.ok) emitPoolNotice(`已刷新「${label}」额度`);
-    else emitPoolNotice(`「${label}」暂未读取到额度：${res.error ?? "未知原因"}`);
+    else emitPoolNotice(museQuotaFailureNotice(label, res.error, res.errorDetail));
   } catch (e) {
     refreshError = e instanceof Error ? e.message : String(e);
-    emitPoolNotice(`「${label}」暂未读取到额度：${refreshError}`);
+    emitPoolNotice(museQuotaFailureNotice(label, refreshError));
   }
   return {
     ok: true,
@@ -1913,10 +1928,11 @@ export async function refreshAccountQuota(
         }
       }
     } else {
+      const conciseError = conciseMuseQuotaError(res.quota.error, res.quota.errorDetail);
       target.quota = {
         ...(prev ?? {}),
         readAt: prev?.readAt ?? 0,
-        error: res.quota.error ?? "暂未读取到额度",
+        error: conciseError,
         errorDetail: res.quota.errorDetail ?? prev?.errorDetail ?? null,
         sessionExpired: res.sessionExpired === true ? true : prev?.sessionExpired === true ? true : undefined,
       };
@@ -1932,7 +1948,9 @@ export async function refreshAccountQuota(
     if (autoWokeLabel) emitPoolNotice(`「${autoWokeLabel}」额度已恢复，已自动唤醒`);
     return {
       ok: res.ok,
-      error: res.ok ? undefined : (res.quota.error ?? undefined),
+      error: res.ok
+        ? undefined
+        : conciseMuseQuotaError(res.quota.error, res.quota.errorDetail),
       errorDetail: res.ok ? undefined : (res.quota.errorDetail ?? undefined),
     };
   })();
@@ -1966,7 +1984,7 @@ export async function refreshAllAccountQuotas(
     if (r.ok) ok += 1;
     else {
       failed += 1;
-      if (r.error) errors.push(`${acc.label}：${r.error}`);
+      if (r.error) errors.push(museQuotaFailureNotice(accountDisplayLabel(acc), r.error, r.errorDetail));
     }
     // Yield to the UI thread between accounts so taps/scroll stay responsive.
     await delay(30);

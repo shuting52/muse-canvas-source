@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.14.6（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.7（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,6 +37,7 @@
 
 ## 版本记录
 
+- **v0.14.7（2026-12-23）**：同步安卓 v0.14.7：画布单弹窗互斥 + 立即生成后自动收起生成器 + 安卓返回键逐层返回 + Muse Image 2（muse-image-2.0）全站默认 + 更新弹窗动态标签卡片 + 账号邮箱/额度接口 409 自动重新发现 + 卡密一次激活持久生效 + 三端下载平台标记修正；Windows UA 更新为 MuseCanvasWindows/0.14.7。
 - **v0.14.6（2026-12-23）**：同步安卓 v0.14.6：修复安卓 13 前台保活服务超时崩溃（`KeepAliveService` 所有路径先 `startForeground()`、已运行更新改原地刷新通知、仅前台启动 FGS、停止用 `stopService`、专用通知小图标 + 极简通知兜底）；界面与功能同 v0.14.5；Windows UA 更新为 MuseCanvasWindows/0.14.6。
 - **v0.14.5（2026-12-23）**：同步安卓 v0.14.5：修复首页输入卡「↑ 发送生成」按钮溢出（图标按钮 h-8 w-8、空白画布 h-9 去「+」、发送生成 h-9 ml-auto 单行，360px + 系统放大字体下也稳居卡片内）；视频复刻弹窗换脸参考图上传改为两行堆叠（全宽「换脸锁脸 · 方案 B」开关 + 全宽圆角虚线上传条「上传换脸参考图（可选）」，不再压成怪椭圆），弹窗内复制全部 / 自动搭到新画布 / 提示词包 / 返工区 nowrap 防挤；Windows UA 更新为 MuseCanvasWindows/0.14.5。
 - **v0.14.4（2026-12-23）**：同步安卓 v0.14.4：全站背景改回 glassapp.dev 玻璃官网的「沙漠沙丘 + 深色山脊」实景壁纸与清透亮色 CSS 液态玻璃（暗夜极光退场；半透明白 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边，正文 #111827 / 主色 #007AFF，启动 #D7DCE2）；底栏悬浮胶囊按官网质感重做（清透胶囊体 rgba(255,255,255,0.28–0.38) + blur(24px) saturate(190%) brightness(1.06) + 亮镜面 1px 描边 + 水晶滑动药丸 + #007AFF，保留弹性滑行/手指拖动，无放大镜）；修复 390px「发送生成」换行两行；v0.14.3 首页精排 / 2×2 瓦片 / 视频复刻 / 131 技能库 / 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登全部保留并改为清透亮色玻璃；Windows UA 更新为 MuseCanvasWindows/0.14.4。

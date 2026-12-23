@@ -1124,7 +1124,7 @@ export type ReplicaBuildPayload = {
   title: string;
 };
 
-/** Build the wired Canvas pipeline: 原片拆解 + 干净首帧 Muse Image (+换脸参考图) → Muse Video 2 复刻节点。 */
+/** Build the wired Canvas pipeline: 原片拆解 + 干净首帧 Muse Image 2 (+换脸参考图) → Muse Video 2 复刻节点。 */
 export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanvasSpecs {
   const { pack, analysis, mode, faceSwap, faceRefUrl, faceRefName } = payload;
   const aspect = canvasAspectFor(analysis);
@@ -1158,7 +1158,7 @@ export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanv
       content:
         "换脸锁脸参考图：严格保持参考图中人物的脸型、五官和长相一致，是同一个人；发型、妆容、服装、动作、场景和画质全部按提示词来画。",
       genKind: "image",
-      genModel: "Muse Image",
+      genModel: "muse-image-2.0",
       duration: 10,
       aspect,
       resolution: "2K",
@@ -1171,10 +1171,10 @@ export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanv
   const firstFrameIndex = nodes.length;
   nodes.push({
     kind: "image",
-    title: faceSwap && faceRefName ? `干净首帧 · 换脸锁脸` : "干净首帧 · Muse Image",
+    title: faceSwap && faceRefName ? `干净首帧 · 换脸锁脸` : "干净首帧 · Muse Image 2",
     content: pack.cleanFirstFramePrompt,
     genKind: "image",
-    genModel: "Muse Image",
+    genModel: "muse-image-2.0",
     duration: 10,
     aspect,
     resolution: "2K",

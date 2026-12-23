@@ -10,7 +10,13 @@ import {
   redactLicenseSecrets,
 } from "./standalone/licenseClient";
 import { initLiquidGlassRuntime } from "./standalone/liquidGlassRuntime";
+import { installMuseBackBridge } from "./backNav";
 import "./theme.css";
+
+// v0.14.7: expose window.__museHandleBack before React mounts so Android's
+// hardware / gesture back always reaches the layered JS navigation bridge
+// (during boot it safely answers "root").
+installMuseBackBridge();
 
 const rootEl = document.querySelector<HTMLElement>("[data-generated-space-root]");
 if (!rootEl) {
@@ -386,7 +392,7 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.6-keepalive-fgs-fix";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.7-sheets-back-image2-quota";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
   // v0.14.0: pure CSS Liquid Glass everywhere — the WebGL2 live engine is

@@ -151,11 +151,12 @@ const STYLES = ["", "电影感", "写实", "动漫", "广告大片", "治愈清�
 const MODELS: Record<Settings["mediaKind"], string[]> = {
   // v0.11.6: Muse Video 2 (muse-video-2.0) is the top/default video model option.
   video: ["智能模型", "muse-video-2.0", "Muse Video"],
-  image: ["智能模型", "Muse Image"],
-  "3d": ["智能模型", "Muse Image · 3D风格渲染"],
+  image: ["智能模型", "muse-image-2.0"],
+  "3d": ["智能模型", "muse-image-2.0 · 3D风格渲染"],
 };
 const MODEL_LABELS: Record<string, string> = {
   "muse-video-2.0": "Muse Video 2（30s 音画同步）",
+  "muse-image-2.0": "Muse Image 2",
   "Muse Video": "Muse Video（经典）",
 };
 function agentModelLabel(model: string): string {

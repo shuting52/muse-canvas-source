@@ -10,7 +10,7 @@
 // specs + cut points + audio presence + 10% composition-grid keyframes +
 // 4×3 contact sheet, three modes (微生理档 / 强动词档 / 拉片逐镜复刻),
 // optional face-swap reference, copyable prompts and auto-wired Canvas
-// pipeline (Muse Image 首帧 → muse-video-2.0 复刻节点), plus 定向返工.
+// pipeline (Muse Image 2 首帧 → muse-video-2.0 复刻节点), plus 定向返工.
 
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { api } from "./api";
@@ -653,7 +653,7 @@ export function VideoReplicaModal({
           )}
           {nodePreview && (
             <p className="-mt-1 px-0.5 text-[10px] leading-snug text-white/45">
-              将自动创建 {nodePreview.nodes.length} 个节点并连线：原片拆解速览 → 干净首帧（Muse Image）→{" "}
+              将自动创建 {nodePreview.nodes.length} 个节点并连线：原片拆解速览 → 干净首帧（Muse Image 2）→{" "}
               {nodePreview.videoIndices.length} 个 Muse Video 2 复刻节点
               {faceSwap && faceFile ? "（附换脸参考图）" : ""}
             </p>
@@ -674,7 +674,7 @@ export function VideoReplicaModal({
               </summary>
               <div className="mt-2 space-y-1.5">
                 {promptBlock("overview", "原片拆解速览", pack.overview, copied, doCopy)}
-                {promptBlock("clean", "干净首帧生图提示词（Muse Image）", pack.cleanFirstFramePrompt, copied, doCopy)}
+                {promptBlock("clean", "干净首帧生图提示词（Muse Image 2）", pack.cleanFirstFramePrompt, copied, doCopy)}
                 {promptBlock("planA", "方案 A · I2V 首帧驱动提示词", pack.planA, copied, doCopy)}
                 {promptBlock(
                   "planB",
