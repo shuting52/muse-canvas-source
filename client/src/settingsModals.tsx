@@ -1,7 +1,7 @@
 // v0.14.1 — independent Liquid Glass modal sheets for the grouped Settings rows
 // (直连模式 / Muse 账号池 / 授权状态 / 后台保活).
 //
-// Pure CSS Liquid Glass: soft backdrop scrim (rgba(15,23,42,0.22)) + rounded
+// Pure CSS Liquid Glass: soft backdrop scrim (rgba(0,0,0,0.37)) + rounded
 // frosted white sheet with a 1px specular rim + header title, close 「×」
 // button, smooth scale/fade enter animation and a scrollable body bounded by
 // max-height: 82vh so tall lists (Muse 账号池) scroll smoothly without clipping.

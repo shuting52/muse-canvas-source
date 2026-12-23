@@ -71,8 +71,8 @@ class MainActivity : Activity() {
         private const val PREF_MUSE_CHECKED_AT = "muse_checked_at"
     }
 
-    // v0.13.9: Liquid Glass soft neutral warm-sky launch surface (#D7DCE2, no flash).
-    private val cBg = Color.parseColor("#D7DCE2")
+    // v0.14.2: 「暗夜极光光斑」 deep aurora launch surface (#171437, ZERO white flash).
+    private val cBg = Color.parseColor("#171437")
     // v0.11.0: true while KeepAliveService is active — lifecycle hooks must
     // NEVER pause WebView timers / JS execution in that state.
     @Volatile private var keepAliveActive = false
@@ -105,10 +105,10 @@ class MainActivity : Activity() {
         return ASSET_ENTRY
     }
 
-    // v0.13.9: Liquid Glass soft neutral warm-sky launch surface (#D7DCE2) + dark system-bar icons so
-    // the hand-drawn sketchbook Home Page has no blue/dark flash and the clock/battery
-    // glyphs stay legible against cream. API 30+ uses WindowInsetsController, API 26–29
-    // falls back to the legacy LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
+    // v0.14.2: 「暗夜极光光斑」 dark aurora launch surface (#171437) + LIGHT system-bar icons so
+    // the clock/battery glyphs stay legible against the deep violet gradient. API 30+ uses
+    // WindowInsetsController (clear the LIGHT_* appearance), API 26–29 clears the legacy
+    // LIGHT_STATUS_BAR / LIGHT_NAVIGATION_BAR flags.
     //
     // v0.9.2 hotfix: NEVER call this before setContentView()! On v0.9.1 this
     // ran right after super.onCreate(), before the DecorView existed, and
@@ -125,7 +125,8 @@ class MainActivity : Activity() {
             val appliedViaController = runCatching {
                 val controller = window.insetsController
                 if (controller != null) {
-                    controller.setSystemBarsAppearance(lightBars, lightBars)
+                    // 0 = dark background → light (white) status/nav icons.
+                    controller.setSystemBarsAppearance(0, lightBars)
                     true
                 } else {
                     false
@@ -134,11 +135,11 @@ class MainActivity : Activity() {
             if (appliedViaController) return
         }
         // Legacy path (API 26–29) or fallback when an OEM insetsController
-        // is null / throws: use the DecorView systemUiVisibility flags.
+        // is null / throws: clear the LIGHT_* flags so icons render white.
         runCatching {
             var flags = window.decorView.systemUiVisibility
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+            flags = flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
             window.decorView.systemUiVisibility = flags
         }
     }
@@ -229,9 +230,9 @@ class MainActivity : Activity() {
                         <!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
                         <meta name="viewport" content="width=device-width,initial-scale=1">
                         <style>body{margin:0;min-height:100vh;display:grid;place-items:center;
-                        background:linear-gradient(170deg,#C3D0DE 0%,#D7DCE2 46%,#E7D6BC 100%);color:#111827;font-family:sans-serif;padding:24px;text-align:center}
-                        h1{font-size:20px;margin:0 0 10px;color:#111827}p{color:#5B6475;font-size:14px;line-height:1.8;margin:0}
-                        code{color:#1F5F87}</style></head><body><div>
+                        background:linear-gradient(180deg,#171437 0%,#2B1B55 52%,#151131 100%);color:#F5F3FF;font-family:sans-serif;padding:24px;text-align:center}
+                        h1{font-size:20px;margin:0 0 10px;color:#FFFFFF}p{color:rgba(235,232,255,0.7);font-size:14px;line-height:1.8;margin:0}
+                        code{color:#A9A3FF}</style></head><body><div>
                         <h1>还没有打包前端页面</h1>
                         <p>APK 里缺少 <code>assets/web/index.html</code>。<br>
                         请在源码仓库根目录运行 <code>bun run build:standalone:android</code> 后重新构建 APK。</p>

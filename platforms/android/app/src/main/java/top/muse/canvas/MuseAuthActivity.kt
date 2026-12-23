@@ -95,15 +95,15 @@ class MuseAuthActivity : Activity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // v0.13.9: full-screen Muse.ai login page. While the external site is
-        // still loading, the wrapper uses our own soft neutral warm-sky
-        // (#D7DCE2) with light system-bar icons — no dark flash from our UI.
+        // v0.14.2: full-screen Muse.ai login page. While the external site is
+        // still loading, the wrapper uses our 「暗夜极光光斑」 deep aurora surface
+        // (#171437) with light system-bar icons — no white flash from our UI.
         // Once Muse.ai's own dark login page lands (onPageFinished) the bars
         // and root tint switch to Muse's dark palette (#1B1C1E / #0D1424) so
         // the page chrome matches the external site, as before.
         applyMusePageChrome(loaded = false)
         root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#D7DCE2"))
+            setBackgroundColor(Color.parseColor("#171437"))
         }
         webView = WebView(this)
         configureWebView(webView)
@@ -224,7 +224,7 @@ class MuseAuthActivity : Activity() {
         webView.loadUrl(startUrl)
     }
 
-    /** v0.13.9: light wrapper chrome while loading, Muse.ai dark page chrome once loaded. */
+    /** v0.14.2: dark aurora wrapper chrome while loading, Muse.ai dark page chrome once loaded. */
     private fun applyMusePageChrome(loaded: Boolean) {
         runCatching {
             if (loaded) {
@@ -234,11 +234,11 @@ class MuseAuthActivity : Activity() {
                     window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
                 if (::root.isInitialized) root.setBackgroundColor(Color.parseColor("#1B1C1E"))
             } else {
-                window.statusBarColor = Color.parseColor("#D7DCE2")
-                window.navigationBarColor = Color.parseColor("#D7DCE2")
+                window.statusBarColor = Color.parseColor("#171437")
+                window.navigationBarColor = Color.parseColor("#171437")
                 window.decorView.systemUiVisibility =
-                    window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                if (::root.isInitialized) root.setBackgroundColor(Color.parseColor("#D7DCE2"))
+                    window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                if (::root.isInitialized) root.setBackgroundColor(Color.parseColor("#171437"))
             }
         }
     }

@@ -113,22 +113,18 @@ function CanvasChunkFallback({ onBackHome }: { onBackHome: () => void }) {
   );
 }
 
-// v0.13.9: fixed full-bleed scenic wallpaper behind EVERY screen (home, settings,
-// canvas workspace, modals, side panels) — pale blue sky → dark slate mountain
-// ridge → warm sunlit desert dunes, so the liquid glass always has real
-// contrast to refract (glassapp.dev/liquid-glass optics). Same-origin asset
-// copied from client/public/ to the bundle root (works on web, file:// and
-// Android assets with zero CORS). `data-lg-ignore` keeps it out of what the
-// glass engine samples as content.
+// v0.14.2 「暗夜极光光斑」: fixed full-bleed backdrop behind EVERY screen
+// (home, settings, canvas workspace, modals, side panels) — deep vertical
+// gradient #171437 → #2B1B55 → #151131 with 4 glowing colour blobs (pink
+// #FF5E9C, blue #5A7BFF, orange #FFA94D, cyan #2FE0C8) from
+// LiquidGlassScreen.kt LiquidBackdrop. Pure CSS, zero images, zero WebGL.
 function GlassWallpaper() {
   return (
     <div className="lg-wallpaper" aria-hidden="true">
-      <img
-        src="./liquid-glass-wallpaper.jpg"
-        alt=""
-        decoding="async"
-        draggable={false}
-      />
+      <span className="lg-blob lg-blob--pink" />
+      <span className="lg-blob lg-blob--blue" />
+      <span className="lg-blob lg-blob--orange" />
+      <span className="lg-blob lg-blob--cyan" />
     </div>
   );
 }

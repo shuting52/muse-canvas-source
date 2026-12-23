@@ -9,7 +9,7 @@
 //   • GlassSegmented / GlassSegmentedItem — flat white capsule, active item
 //     gets a sky-blue pill (no sliding pill, no drag, no snap bounce).
 //   • GlassTabBar / GlassTab — crisp white bottom tab bar, sky-blue active
-//     pill (#E6F2FF / #0F7AF5). Taps switch tabs; no drag / wobble / bounce.
+//     pill (rgba(255,255,255,0.14) / #0F7AF5). Taps switch tabs; no drag / wobble / bounce.
 //   • GlassMenu family — flat rounded menu card with keyboard navigation and
 //     outside-click close; no morph / slide highlight animation.
 //

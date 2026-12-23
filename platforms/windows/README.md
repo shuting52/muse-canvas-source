@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.14.1（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.2（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.14.2（2026-12-23）**：同步安卓 v0.14.2：「暗夜极光光斑」液态玻璃全局换肤（深紫渐变 #171437→#2B1B55→#151131 + 4 团发光光斑 粉/蓝/橙/青，白色 10–14% 玻璃面 + blur(28px) saturate(180%) + 上亮下暗镜面描边，纯 CSS 零 WebGL2；主色 #8B84FF / 辅色 #FF7AC6，正文白/薰衣草白，弹窗深紫玻璃 0.62–0.72）；启动/加载背景统一 #171437 零白屏；保留 v0.14.1 分组设置 + 4 个独立弹窗 + 底栏滑动镜头 + 短剧工作室全部功能。
 
 - **v0.14.1（2026-12-23）**：同步安卓 v0.14.1：设置页「直连模式 / Muse 账号池 / 授权状态 / 后台保活」合并为一张分组玻璃卡片，每行打开独立液态玻璃弹窗；底栏真实滑动镜头 + 手指拖动液态玻璃交互（纯 CSS + pointer 手势）、分段选项卡滑动指示条、弹性开关、按压反馈；Windows UA 更新为 MuseCanvasWindows/0.14.1。
 
