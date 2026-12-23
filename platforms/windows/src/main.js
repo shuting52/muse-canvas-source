@@ -193,6 +193,29 @@ async function museFetchJson(url, optionsJson) {
 // (reads standby accounts' quota + name without touching the active Electron
 // session partition cookies). Only https://muse.ai / *.muse.ai are allowed;
 // cookies are never logged.
+function normalizeMuseUrl(raw, base) {
+  try {
+    const u = new URL(String(raw == null ? "" : raw).trim(), base || "https://muse.ai/");
+    if (u.protocol !== "https:") return null;
+    u.hash = "";
+    if (!u.pathname) u.pathname = "/";
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function isAllowedMuseRedirectHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  if (!h) return false;
+  if (h === "auth.muse.ai" || h.endsWith(".auth.muse.ai")) return false;
+  return h === "muse.ai" || h.endsWith(".muse.ai");
+}
+
+// v0.13.5: safe redirect follower (same rules as the Android OkHttp loop and
+// client/src/standalone/museQuota.ts): 301/302/303/307/308 up to 5 hops,
+// relative Location + trailing-slash normalization, muse.ai-only allowlist,
+// cookies + Origin/Referer/UA preserved per hop, loop/limit reported honestly.
 function museFetchWithCookieJson(url, optionsJson) {
   return new Promise((resolve) => {
     let opts = {};
@@ -205,30 +228,36 @@ function museFetchWithCookieJson(url, optionsJson) {
     const timeoutMs = Math.min(Math.max(Number(opts.timeoutMs) || 20000, 3000), 60000);
     const cookieHeader = String(opts.cookieHeader || "").trim();
     const token = String(opts.token || "").trim();
-    const headers = { ...(opts.headers || {}) };
-    const lowerKeys = Object.keys(headers).map((k) => k.toLowerCase());
+    const baseHeaders = { ...(opts.headers || {}) };
+    const lowerKeys = Object.keys(baseHeaders).map((k) => k.toLowerCase());
     if (!lowerKeys.includes("user-agent")) {
-      headers["User-Agent"] =
+      baseHeaders["User-Agent"] =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
     }
-    if (!lowerKeys.includes("origin")) headers.Origin = "https://muse.ai";
-    if (!lowerKeys.includes("referer")) headers.Referer = "https://muse.ai/";
-    if (cookieHeader) headers.Cookie = cookieHeader;
-    if (token && !lowerKeys.includes("authorization")) headers.Authorization = `Bearer ${token}`;
+    if (!lowerKeys.includes("origin")) baseHeaders.Origin = "https://muse.ai";
+    if (!lowerKeys.includes("referer")) baseHeaders.Referer = "https://muse.ai/";
+    if (cookieHeader) baseHeaders.Cookie = cookieHeader;
+    if (token && !lowerKeys.includes("authorization")) baseHeaders.Authorization = `Bearer ${token}`;
 
-    const isValidHost = (h) => h === "muse.ai" || (h || "").endsWith(".muse.ai");
-    const isAuthHost = (h) => h === "auth.muse.ai" || (h || "").endsWith(".auth.muse.ai");
-    const bodyBuf =
+    const initialUrl = normalizeMuseUrl(url);
+    if (!initialUrl || !isAllowedMuseRedirectHost(new URL(initialUrl).hostname)) {
+      resolve(JSON.stringify({ ok: false, status: 0, body: "", error: "只允许请求 https://muse.ai 或 *.muse.ai" }));
+      return;
+    }
+    const initialBody =
       method === "GET" || method === "HEAD" || opts.body == null
         ? null
         : Buffer.from(String(opts.body), "utf8");
-    if (bodyBuf && !Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
-      headers["Content-Type"] = "text/plain;charset=UTF-8";
+    if (initialBody && !Object.keys(baseHeaders).some((k) => k.toLowerCase() === "content-type")) {
+      baseHeaders["Content-Type"] = "text/plain;charset=UTF-8";
     }
-    if (bodyBuf) headers["Content-Length"] = String(bodyBuf.length);
 
+    const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
+    const MAX_HOPS = 5;
+    const visited = new Set([initialUrl]);
     let redirects = 0;
-    const run = (targetUrl) => {
+
+    const run = (targetUrl, curMethod, curBody, headersIn) => {
       let u;
       try {
         u = new URL(targetUrl);
@@ -236,15 +265,18 @@ function museFetchWithCookieJson(url, optionsJson) {
         resolve(JSON.stringify({ ok: false, status: 0, body: "", error: "无效 URL" }));
         return;
       }
-      if (u.protocol !== "https:" || !isValidHost(u.hostname.toLowerCase())) {
+      if (u.protocol !== "https:" || !isAllowedMuseRedirectHost(u.hostname.toLowerCase())) {
         resolve(
           JSON.stringify({ ok: false, status: 0, body: "", error: "只允许请求 https://muse.ai 或 *.muse.ai" }),
         );
         return;
       }
+      const headers = { ...headersIn };
+      if (curBody) headers["Content-Length"] = String(curBody.length);
+      else delete headers["Content-Length"];
       const req = https.request(
         {
-          method,
+          method: curMethod,
           hostname: u.hostname,
           port: 443,
           path: `${u.pathname}${u.search}`,
@@ -257,20 +289,59 @@ function museFetchWithCookieJson(url, optionsJson) {
           res.on("end", () => {
             const status = res.statusCode || 0;
             const location = res.headers.location || "";
-            if (status >= 300 && status < 400 && location && redirects < 3) {
-              let next;
+            if (REDIRECT_STATUSES.includes(status) && location) {
+              let next = null;
               try {
-                next = new URL(location, targetUrl);
+                next = normalizeMuseUrl(location, targetUrl);
               } catch {
                 next = null;
               }
-              const nh = (next && next.hostname ? next.hostname : "").toLowerCase();
-              if (next && isValidHost(nh) && !isAuthHost(nh)) {
+              const nh = next ? new URL(next).hostname.toLowerCase() : "";
+              if (next && isAllowedMuseRedirectHost(nh)) {
+                if (visited.has(next) || next === targetUrl) {
+                  resolve(
+                    JSON.stringify({
+                      ok: false, status, body: "", finalUrl: targetUrl, location,
+                      redirectLoop: true, redirects,
+                    }),
+                  );
+                  return;
+                }
+                if (redirects >= MAX_HOPS) {
+                  resolve(
+                    JSON.stringify({
+                      ok: false, status, body: "", finalUrl: targetUrl, location,
+                      redirectLimitReached: true, redirects,
+                    }),
+                  );
+                  return;
+                }
+                // 303 (and 301/302 for non-GET/HEAD) → GET without body;
+                // 307/308 keep the original method and body.
+                let nextMethod = curMethod;
+                let nextBody = curBody;
+                const nextHeaders = { ...headers };
+                if (
+                  status === 303 ||
+                  ((status === 301 || status === 302) && curMethod !== "GET" && curMethod !== "HEAD")
+                ) {
+                  nextMethod = "GET";
+                  nextBody = null;
+                  for (const k of Object.keys(nextHeaders)) {
+                    if (/^(content-type|content-length|next-action)$/i.test(k)) delete nextHeaders[k];
+                  }
+                }
                 redirects += 1;
-                run(next.toString());
+                visited.add(next);
+                run(next, nextMethod, nextBody, nextHeaders);
                 return;
               }
-              resolve(JSON.stringify({ ok: false, status, body: "", finalUrl: targetUrl, location }));
+              // Auth host / off-domain / invalid target: never follow (no cookie leak).
+              resolve(
+                JSON.stringify({
+                  ok: false, status, body: "", finalUrl: targetUrl, location, redirects,
+                }),
+              );
               return;
             }
             const body = status >= 300 && status < 400 ? "" : Buffer.concat(chunks).toString("utf8");
@@ -281,6 +352,7 @@ function museFetchWithCookieJson(url, optionsJson) {
                 body,
                 finalUrl: targetUrl,
                 location,
+                redirects,
               }),
             );
           });
@@ -299,10 +371,10 @@ function museFetchWithCookieJson(url, optionsJson) {
           }),
         );
       });
-      if (bodyBuf) req.write(bodyBuf);
+      if (curBody) req.write(curBody);
       req.end();
     };
-    run(String(url));
+    run(initialUrl, method, initialBody, baseHeaders);
   });
 }
 
@@ -600,7 +672,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.13.4",
+            "User-Agent": "MuseCanvasWindows/0.13.5",
           },
           timeout: 12000,
         },

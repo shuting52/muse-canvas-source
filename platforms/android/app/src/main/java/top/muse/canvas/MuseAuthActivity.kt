@@ -8,8 +8,9 @@
 // do we inject a JS probe (document.cookie, localStorage hints, GET /api/me
 // and a real POST to the space actions endpoint) and do one native
 // CookieManager check. No timers or background polling run while the user is
-// on login / OTP pages; the toolbar 「我已登录」「粘贴凭证」「清除缓存」
-// 「刷新」「浏览器打开」 buttons provide manual fallbacks. AndroidX WebKit's
+// on login / OTP pages. v0.13.5: the bulky top header is removed — the
+// WebView is full-screen with just a tiny floating × close pill in the
+// top-right corner; manual credential paste lives in Settings. AndroidX WebKit's
 // REQUESTED_WITH_HEADER_ALLOW_LIST (empty set) suppresses `X-Requested-With`
 // so Muse.ai no longer sees an embedded-WebView request header. 「粘贴凭证」
 // accepts a Cookie-Editor JSON export / raw Cookie header / Bearer token and
@@ -27,11 +28,9 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
-import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -45,7 +44,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -87,7 +85,7 @@ class MuseAuthActivity : Activity() {
 
     private lateinit var webView: WebView
     private lateinit var root: FrameLayout
-    private var headerText: TextView? = null
+    private var closePill: TextView? = null
     private var popup: WebView? = null
     private val finished = AtomicBoolean(false)
     private val checking = AtomicBoolean(false)
@@ -97,171 +95,21 @@ class MuseAuthActivity : Activity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // v0.13.1: warm-cream hand-drawn sticker header (#FFFDF7 / #2D2A26)
-        // matching the rest of the app; the WebView below keeps its dark page.
-        window.statusBarColor = Color.parseColor("#FFFDF7")
+        // v0.13.5: full-screen Muse.ai login page — the bulky top header
+        // (title/subtitle/primary CTA/2×2 action grid) is gone. The WebView gets
+        // the whole screen with a dark status bar matching Muse.ai's dark
+        // login screen; only a tiny floating × pill sits in the top-right
+        // corner so the user can always exit. Login is still detected
+        // automatically and returns silently.
+        window.statusBarColor = Color.parseColor("#1B1C1E")
         window.navigationBarColor = Color.parseColor("#0D1424")
-
-        val column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0D1424"))
+        runCatching {
+            window.decorView.systemUiVisibility =
+                window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
         }
-
-        // Hand-drawn sticker background: rounded pastel face + ink stroke +
-        // hard offset shadow (#2D2A26), matching the WebView home/card style.
-        fun stickerBg(fill: String, radiusDp: Float, strokeDp: Float, shadowDp: Int): LayerDrawable {
-            val r = radiusDp * density
-            val shadow = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = r
-                setColor(Color.parseColor("#2D2A26"))
-            }
-            val face = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = r
-                setColor(Color.parseColor(fill))
-                setStroke((strokeDp * density).toInt().coerceAtLeast(1), Color.parseColor("#2D2A26"))
-            }
-            val layers = LayerDrawable(arrayOf(shadow, face))
-            val s = dp(shadowDp)
-            layers.setLayerInset(1, 0, 0, s, s)
-            return layers
-        }
-
-        // Header: title + subtitle chip + × 返回 pill, primary CTA, then a
-        // 2×2 grid of secondary actions — never clipped on a 360dp phone.
-        // Background polling is intentionally removed: muse.ai's security-code
-        // page must not be hammered with /api/me or /actions while the user
-        // types OTP.
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#FFFDF7"))
-            setPadding(dp(16), dp(14), dp(16), dp(14))
-        }
-
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val titleBlock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(0, 0, dp(8), 0)
-        }
-        val addAccountMode = intent?.getBooleanExtra("addAccount", false) == true
-        headerText = TextView(this).apply {
-            text = if (addAccountMode) "登录新账号" else "登录 Muse.ai"
-            setTextColor(Color.parseColor("#2D2A26"))
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val subtitleChip = TextView(this).apply {
-            text = if (addAccountMode) "加入账号池" else "完成登录后自动返回"
-            setTextColor(Color.parseColor("#2D2A26"))
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            maxLines = 1
-            includeFontPadding = false
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = 10f * density
-                setColor(Color.parseColor(if (addAccountMode) "#D9F0FF" else "#FFF0B3"))
-                setStroke((1.5f * density).toInt().coerceAtLeast(1), Color.parseColor("#2D2A26"))
-            }
-        }
-        titleBlock.addView(headerText)
-        titleBlock.addView(subtitleChip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(6)
-        })
-        val closeBtn = TextView(this).apply {
-            text = "× 返回"
-            textSize = 13.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#2D2A26"))
-            gravity = Gravity.CENTER
-            maxLines = 1
-            includeFontPadding = false
-            setPadding(dp(12), 0, dp(12) + dp(2), dp(2))
-            background = stickerBg("#FFFFFF", 15f, 1.8f, 2)
-            setOnClickListener { finishWithResult(false) }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)).apply { bottomMargin = dp(2) }
-        }
-        titleRow.addView(titleBlock)
-        titleRow.addView(closeBtn)
-        header.addView(titleRow)
-
-        val primaryBtn = TextView(this).apply {
-            text = "我已登录"
-            textSize = 14.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#2D2A26"))
-            gravity = Gravity.CENTER
-            maxLines = 1
-            includeFontPadding = false
-            setPadding(dp(12), 0, dp(12) + dp(3), dp(3))
-            background = stickerBg("#7CC4FA", 16f, 2f, 3)
-            setOnClickListener { manualCheck() }
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42)).apply {
-                topMargin = dp(14)
-                bottomMargin = dp(3)
-            }
-        }
-        header.addView(primaryBtn)
-
-        fun gridChip(label: String, fill: String, endMargin: Int, onClick: () -> Unit): TextView =
-            TextView(this).apply {
-                text = label
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Color.parseColor("#2D2A26"))
-                gravity = Gravity.CENTER
-                maxLines = 1
-                includeFontPadding = false
-                setPadding(dp(6), 0, dp(6) + dp(2), dp(2))
-                background = stickerBg(fill, 12f, 1.8f, 2)
-                setOnClickListener { onClick() }
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply {
-                    marginEnd = dp(endMargin)
-                    bottomMargin = dp(2)
-                }
-            }
-        val gridRow1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(10)
-            }
-        }
-        gridRow1.addView(gridChip("粘贴凭证", "#FFF0B3", 8) { showPasteCredentialsDialog() })
-        gridRow1.addView(gridChip("清除缓存", "#D1FADF", 0) { clearCacheAndRetry() })
-        val gridRow2 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(8)
-            }
-        }
-        gridRow2.addView(gridChip("刷新", "#D9F0FF", 8) { reloadCurrent() })
-        gridRow2.addView(gridChip("浏览器打开", "#FFE58F", 0) { openInSystemBrowser() })
-        header.addView(gridRow1)
-        header.addView(gridRow2)
-
-        column.addView(header, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        column.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#2D2A26"))
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)))
 
         root = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            setBackgroundColor(Color.parseColor("#1B1C1E"))
         }
         webView = WebView(this)
         configureWebView(webView)
@@ -325,6 +173,7 @@ class MuseAuthActivity : Activity() {
                 }
                 popup = p
                 root.addView(p)
+                closePill?.bringToFront()
                 transport.webView = p
                 resultMsg.sendToTarget()
                 return true
@@ -340,28 +189,40 @@ class MuseAuthActivity : Activity() {
         }
         root.addView(webView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        column.addView(root)
 
-        setContentView(column)
-        applyLightStatusBar()
+        // v0.13.5: tiny discreet floating × close pill (36dp touch target) in
+        // the top-right corner; it floats over the full-screen WebView (and
+        // above any OAuth popup WebView).
+        closePill = TextView(this).apply {
+            text = "×"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            contentDescription = "关闭登录"
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#B31B1C1E"))
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#40FFFFFF"))
+            }
+            setOnClickListener { finishWithResult(false) }
+            layoutParams = FrameLayout.LayoutParams(dp(36), dp(36)).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = dp(10)
+                marginEnd = dp(10)
+            }
+        }
+        root.addView(closePill)
+
+        setContentView(root)
         setResult(RESULT_CANCELED)
 
         val startUrl = intent?.getStringExtra("url")?.takeIf {
             it.startsWith("https://muse.ai")
         } ?: MUSE_ORIGIN
         webView.loadUrl(startUrl)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun applyLightStatusBar() {
-        // Cream status bar (#FFFDF7) needs dark clock/battery icons; only safe
-        // to touch the DecorView after setContentView() (see MainActivity).
-        runCatching {
-            window.statusBarColor = Color.parseColor("#FFFDF7")
-            var flags = window.decorView.systemUiVisibility
-            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            window.decorView.systemUiVisibility = flags
-        }
     }
 
     private fun configureWebView(view: WebView) {
@@ -497,10 +358,10 @@ class MuseAuthActivity : Activity() {
         }
     }
 
-    // Native「粘贴凭证」dialog: lets the user paste a Cookie-Editor JSON export,
-    // a raw Cookie header or a Bearer token without leaving the login sheet.
-    // Credentials are applied via MuseCredentials and immediately verified
-    // against Muse's /actions + /api/me — nothing is marked logged in blindly.
+    // v0.13.5: kept as an unused programmatic fallback (no UI button anymore;
+    // manual credential paste lives in Settings). Lets a caller paste a
+    // Cookie-Editor JSON export, raw Cookie header or Bearer token; credentials
+    // are verified against Muse's /actions + /api/me before being marked logged in.
     private fun showPasteCredentialsDialog() {
         if (finished.get()) return
         val density = resources.displayMetrics.density
@@ -744,7 +605,7 @@ class MuseAuthActivity : Activity() {
 
     // CookieManager is shared across WebViews (main app + login sheet +
     // popup). This is called only from onPageFinished on a non-auth page or
-    // from the toolbar 「我已登录」 button — never on a timer.
+    // from the old manual-check button (removed from the UI in v0.13.5) — never on a timer.
     private fun checkCookiesAndSpace(manual: Boolean = false) {
         if (finished.get() || checking.get()) return
         checking.set(true)

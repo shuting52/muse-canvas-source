@@ -1,4 +1,10 @@
-// v0.10.0 — Muse.ai live quota + account identity reader (on-device only).
+// v0.13.5 — Muse.ai live quota + account identity reader (on-device only).
+// v0.13.5: safe redirect follower (301/302/303/307/308, max 5 hops, relative
+// Location + trailing-slash normalization, muse.ai-only host allowlist with
+// cookies preserved per hop, self-redirect / A→B→A loop detection reported
+// honestly) mirrored in the Android OkHttp loop and Windows bridge; a redirect
+// to the exact same normalized URL never spins retries anymore.
+// v0.10.0 note:
 //
 // v0.9.9: Android quota reads go through the NON-BLOCKING
 // `fetchWithCookieAsync(reqId, url, optionsJson)` bridge + the
@@ -63,6 +69,40 @@ import {
 
 export const MUSE_QUOTA_ACTION_ID_CACHE_KEY = "muse-canvas-muse-sub-action-id";
 export const MUSE_ORIGIN = "https://muse.ai";
+
+/** Max redirect hops followed per Muse HTTP request (JS layer + native bridges). */
+export const MUSE_REDIRECT_MAX_HOPS = 5;
+const MUSE_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * v0.13.5: redirect host allowlist — only https://muse.ai and *.muse.ai,
+ * never Meta/Muse sign-in hosts (those mean the session is logged out) and
+ * never any external domain (so cookies are never leaked off-domain).
+ */
+export function isMuseRedirectHostAllowed(hostname: string): boolean {
+  const h = String(hostname ?? "").trim().toLowerCase();
+  if (!h) return false;
+  if (h === "auth.muse.ai" || h.endsWith(".auth.muse.ai")) return false;
+  return h === "muse.ai" || h.endsWith(".muse.ai");
+}
+
+/**
+ * v0.13.5: canonical Muse URL — requires https, drops the fragment, resolves
+ * relative references against the current request URL and turns an empty path
+ * into "/" so `https://muse.ai` and `https://muse.ai/` are the same URL
+ * (trailing-slash redirects no longer oscillate).
+ */
+export function normalizeMuseUrl(raw: string, base: string = `${MUSE_ORIGIN}/`): string | null {
+  try {
+    const u = new URL(String(raw ?? "").trim(), base);
+    if (u.protocol !== "https:") return null;
+    u.hash = "";
+    if (!u.pathname) u.pathname = "/";
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
 
 /** Background (automatic) discovery limits — non-blocking, batched, bounded. */
 export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 48;
@@ -138,6 +178,12 @@ export type MuseHttpResponse = {
   /** Response Content-Encoding header (diagnostics only). */
   contentEncoding?: string;
   error?: string;
+  /** v0.13.5: a redirect pointed back to an already-requested URL (loop). */
+  redirectLoop?: boolean;
+  /** v0.13.5: redirect hops already followed by the transport. */
+  redirects?: number;
+  /** v0.13.5: redirect hop limit reached before a final response. */
+  redirectLimitReached?: boolean;
 };
 
 export type MuseHttpAuth = {
@@ -785,6 +831,9 @@ function normalizeHttpResponse(raw: unknown): MuseHttpResponse {
     contentEncoding:
       typeof o.contentEncoding === "string" && o.contentEncoding ? o.contentEncoding : undefined,
     error: typeof o.error === "string" && o.error ? o.error : undefined,
+    redirectLoop: o.redirectLoop === true ? true : undefined,
+    redirects: typeof o.redirects === "number" && Number.isFinite(o.redirects) ? o.redirects : undefined,
+    redirectLimitReached: o.redirectLimitReached === true ? true : undefined,
   };
 }
 
@@ -890,15 +939,86 @@ export function hasNativeMuseQuotaBridge(): boolean {
   return Boolean(getNativeMuseQuotaBridge());
 }
 
+function withoutRedirectBodyHeaders(headers?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers ?? {})) {
+    if (/^(content-type|content-length|next-action)$/i.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * v0.13.5: follow Muse redirects safely at the JS layer too (defense in depth
+ * for bridges that return a 3xx):
+ *   • 301 / 302 / 303 / 307 / 308, max 5 hops
+ *   • relative Location, trailing-slash normalization (https://muse.ai → /)
+ *   • only https://muse.ai or *.muse.ai (never auth hosts / external domains,
+ *     so cookies can never leak off-domain)
+ *   • self-redirect / A→B→A loops are detected immediately and reported
+ *     honestly instead of retrying in a loop
+ *   • cookies + Origin/Referer/User-Agent travel with every hop
+ */
+export function withMuseRedirectFollow(transport: MuseHttpTransport): MuseHttpTransport {
+  return async (url, req, auth) => {
+    // Keep the caller's exact URL for the first request (only Location targets
+    // are normalized) so a trailing-slash redirect (https://muse.ai →
+    // https://muse.ai/) is followed once and then detected as a self-loop.
+    let currentUrl = String(url ?? "").trim();
+    let currentReq: MuseHttpRequest = { ...req, headers: { ...(req.headers ?? {}) } };
+    let hops = 0;
+    const visited = new Set<string>([currentUrl]);
+    for (;;) {
+      const res = await transport(currentUrl, currentReq, auth);
+      if (!MUSE_REDIRECT_STATUSES.has(res.status) || !res.location) return res;
+      if (isMuseAuthRedirect(res)) return res;
+      if (res.redirectLoop || res.redirectLimitReached) return res;
+      const nextUrl = normalizeMuseUrl(res.location, currentUrl);
+      if (!nextUrl) return res;
+      let nextHost = "";
+      try {
+        nextHost = new URL(nextUrl).hostname;
+      } catch {
+        return res;
+      }
+      if (!isMuseRedirectHostAllowed(nextHost)) return res;
+      if (visited.has(nextUrl) || nextUrl === currentUrl) {
+        return { ...res, redirectLoop: true, redirects: hops };
+      }
+      if (hops >= MUSE_REDIRECT_MAX_HOPS) {
+        return { ...res, redirectLimitReached: true, redirects: hops };
+      }
+      // 303 (and 301/302 for non-GET/HEAD) → GET without body; 307/308 keep
+      // the original method and body (Next.js Server Action POSTs rely on 307).
+      if (
+        res.status === 303 ||
+        ((res.status === 301 || res.status === 302) &&
+          currentReq.method !== "GET" &&
+          currentReq.method !== "HEAD")
+      ) {
+        currentReq = {
+          ...currentReq,
+          method: "GET",
+          body: null,
+          headers: withoutRedirectBodyHeaders(currentReq.headers),
+        };
+      }
+      visited.add(nextUrl);
+      currentUrl = nextUrl;
+      hops += 1;
+    }
+  };
+}
+
 export function resolveMuseQuotaTransport(opts?: {
   transport?: MuseHttpTransport;
   allowBrowserFetch?: boolean;
 }): { transport: MuseHttpTransport | null; kind: "native" | "browser" | "none" } {
-  if (opts?.transport) return { transport: opts.transport, kind: "native" };
+  if (opts?.transport) return { transport: withMuseRedirectFollow(opts.transport), kind: "native" };
   const native = getNativeMuseQuotaBridge();
-  if (native) return { transport: createNativeCookieTransport(native), kind: "native" };
+  if (native) return { transport: withMuseRedirectFollow(createNativeCookieTransport(native)), kind: "native" };
   if (opts?.allowBrowserFetch && typeof fetch === "function") {
-    return { transport: createBrowserFetchTransport(), kind: "browser" };
+    return { transport: withMuseRedirectFollow(createBrowserFetchTransport()), kind: "browser" };
   }
   return { transport: null, kind: "none" };
 }
@@ -977,6 +1097,10 @@ export function describeMuseHttpResponse(res: MuseHttpResponse): string {
   if (ct) parts.push(ct);
   parts.push(res.body ? `${res.body.length} 字节` : "空响应");
   if (res.location) parts.push(`跳转至 ${sanitizeMuseLocation(res.location)}`);
+  if (res.redirectLoop) parts.push("检测到循环跳转，已停止");
+  else if (res.redirectLimitReached) {
+    parts.push(`已跟随 ${res.redirects ?? MUSE_REDIRECT_MAX_HOPS} 次跳转仍未结束`);
+  }
   if (res.contentEncoding) parts.push(`编码 ${res.contentEncoding.split(",")[0]?.trim()}`);
   return parts.join(" / ");
 }

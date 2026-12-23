@@ -33,6 +33,43 @@ object MuseAccountPool {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    // v0.13.5: safe redirect handling (same rules as client/src/standalone/museQuota.ts)
+    private const val REDIRECT_MAX_HOPS = 5
+    private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+
+    /** Canonical Muse URL: https only, lowercase host, empty path -> "/", no fragment. */
+    private fun normalizeMuseUrl(raw: String): String? {
+        return try {
+            val u = URL(raw.trim())
+            if (u.protocol.lowercase() != "https") return null
+            val host = (u.host ?: "").lowercase()
+            if (host.isEmpty()) return null
+            val port = if (u.port == -1 || u.port == 443) "" else ":${u.port}"
+            val path = u.path?.takeIf { it.isNotEmpty() } ?: "/"
+            val query = u.query?.let { "?$it" } ?: ""
+            "https://$host$port$path$query"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Resolve a (possibly relative) Location header against the current URL. */
+    private fun resolveMuseRedirect(base: String, location: String): String? {
+        return try {
+            val resolved = URL(URL(base), location.trim()).toString()
+            normalizeMuseUrl(resolved)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Only muse.ai / *.muse.ai, never auth.muse.ai or any external host. */
+    private fun isMuseRedirectHostAllowed(host: String): Boolean {
+        val h = host.lowercase()
+        if (h == "auth.muse.ai" || h.endsWith(".auth.muse.ai")) return false
+        return h == "muse.ai" || h.endsWith(".muse.ai")
+    }
+
     private const val PREF_LOGGED_IN = "muse_logged_in"
     private const val PREF_SPACE_ACCESS = "muse_space_access"
     private const val PREF_PROFILE = "muse_profile_json"
@@ -309,13 +346,17 @@ object MuseAccountPool {
      * share the same 12s deadline).
      *
      * Input optionsJson: { method, headers, body, timeoutMs, cookieHeader, token }
-     * Returns JSON: { ok, status, body, finalUrl, location, error? }
+     * Returns JSON: { ok, status, body, finalUrl, location, redirects, redirectLoop?,
+     *                 redirectLimitReached?, error? }
      */
     private fun fetchWithCookieBlocking(url: String, optionsJson: String): JSONObject {
         return try {
-            val uri = Uri.parse(url)
+            val initialUrl = normalizeMuseUrl(url)
+            val uri = Uri.parse(initialUrl ?: url)
             val host = (uri.host ?: "").lowercase()
-            if (uri.scheme != "https" || (host != "muse.ai" && !host.endsWith(".muse.ai"))) {
+            if (initialUrl == null || uri.scheme != "https" ||
+                (host != "muse.ai" && !host.endsWith(".muse.ai"))
+            ) {
                 return JSONObject()
                     .put("ok", false).put("status", 0).put("body", "")
                     .put("error", "只允许请求 https://muse.ai 或 *.muse.ai")
@@ -362,8 +403,15 @@ object MuseAccountPool {
             if (cookieHeader.isNotEmpty()) extraHeaders["Cookie"] = cookieHeader
             if (token.isNotEmpty() && !hasAuth) extraHeaders["Authorization"] = "Bearer $token"
 
-            var currentUrl = url
+            // v0.13.5: active request state across redirect hops — cookies,
+            // Origin, Referer and User-Agent stay in activeHeaders on every hop.
+            var activeMethod = method
+            var activeBody = bodyText
+            val activeHeaders = LinkedHashMap(extraHeaders)
+            var currentUrl: String = initialUrl ?: url
             var redirects = 0
+            val visited = LinkedHashSet<String>()
+            visited.add(currentUrl)
             var result: JSONObject? = null
             val deadline = System.currentTimeMillis() + FETCH_CALL_TIMEOUT_MS
             while (result == null) {
@@ -375,21 +423,24 @@ object MuseAccountPool {
                     break
                 }
                 val builder = Request.Builder().url(currentUrl)
-                for ((k, v) in extraHeaders) builder.header(k, v)
-                val requestBody = if (method == "GET" || method == "HEAD") {
+                for ((k, v) in activeHeaders) builder.header(k, v)
+                val hasBody = activeBody != null && activeMethod != "GET" && activeMethod != "HEAD"
+                val requestBody = if (!hasBody) {
                     null
                 } else {
-                    val media = (headersObj?.optString("Content-Type", "")?.takeIf { it.isNotBlank() }
-                        ?: "text/plain;charset=UTF-8").toMediaType()
-                    (bodyText ?: "").toByteArray(Charsets.UTF_8).toRequestBody(media)
+                    val ct = activeHeaders.entries
+                        .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                        ?.value?.takeIf { it.isNotBlank() } ?: "text/plain;charset=UTF-8"
+                    activeBody!!.toByteArray(Charsets.UTF_8).toRequestBody(ct.toMediaType())
                 }
-                builder.method(method, requestBody)
+                builder.method(activeMethod, requestBody)
                 val client = asyncHttpClient.newBuilder()
                     .connectTimeout(minOf(FETCH_CONNECT_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
                     .readTimeout(minOf(requestedReadMs, FETCH_READ_TIMEOUT_MS, remaining), TimeUnit.MILLISECONDS)
                     .callTimeout(remaining, TimeUnit.MILLISECONDS)
                     .build()
                 var followTarget: String? = null
+                var followStatus = 0
                 client.newCall(builder.build()).execute().use { resp ->
                     val code = resp.code
                     val text = if (code in 300..399) "" else (resp.body?.string() ?: "")
@@ -397,20 +448,45 @@ object MuseAccountPool {
                     val contentType = resp.header("Content-Type") ?: ""
                     val contentEncoding = resp.header("Content-Encoding") ?: ""
                     val resolvedUrl = resp.request.url.toString()
-                    if (code in 300..399 && location.isNotBlank() && redirects < 3) {
-                        val target = runCatching { URL(URL(resolvedUrl), location).toString() }.getOrNull()
-                        val targetHost = runCatching { Uri.parse(target ?: "").host?.lowercase() ?: "" }.getOrDefault("")
-                        val isMuseHost = targetHost == "muse.ai" || targetHost.endsWith(".muse.ai")
-                        val isAuthHost = targetHost == "auth.muse.ai" || targetHost.endsWith(".auth.muse.ai")
-                        if (target != null && isMuseHost && !isAuthHost) {
-                            followTarget = target
+                    if (code in REDIRECT_STATUSES && location.isNotBlank()) {
+                        val target = resolveMuseRedirect(resolvedUrl, location)
+                        val targetHost = runCatching {
+                            URL(target ?: "https://invalid.local").host?.lowercase() ?: ""
+                        }.getOrDefault("")
+                        if (target != null && isMuseRedirectHostAllowed(targetHost)) {
+                            if (visited.contains(target) || target == currentUrl) {
+                                // Self-redirect / A→B→A cycle: stop and report honestly.
+                                result = JSONObject()
+                                    .put("ok", false).put("status", code).put("body", "")
+                                    .put("finalUrl", resolvedUrl)
+                                    .put("location", location)
+                                    .put("contentType", contentType)
+                                    .put("contentEncoding", contentEncoding)
+                                    .put("redirectLoop", true)
+                                    .put("redirects", redirects)
+                            } else if (redirects >= REDIRECT_MAX_HOPS) {
+                                result = JSONObject()
+                                    .put("ok", false).put("status", code).put("body", "")
+                                    .put("finalUrl", resolvedUrl)
+                                    .put("location", location)
+                                    .put("contentType", contentType)
+                                    .put("contentEncoding", contentEncoding)
+                                    .put("redirectLimitReached", true)
+                                    .put("redirects", redirects)
+                            } else {
+                                followTarget = target
+                                followStatus = code
+                            }
                         } else {
+                            // Auth host / off-domain / invalid target: never follow
+                            // (cookies are never sent off-domain).
                             result = JSONObject()
                                 .put("ok", false).put("status", code).put("body", "")
                                 .put("finalUrl", resolvedUrl)
                                 .put("location", location)
                                 .put("contentType", contentType)
                                 .put("contentEncoding", contentEncoding)
+                                .put("redirects", redirects)
                         }
                     } else {
                         result = JSONObject()
@@ -421,12 +497,30 @@ object MuseAccountPool {
                             .put("location", location)
                             .put("contentType", contentType)
                             .put("contentEncoding", contentEncoding)
+                            .put("redirects", redirects)
                     }
                 }
                 val next = followTarget
                 if (result == null) {
                     if (next != null) {
+                        // 303 (and 301/302 for non-GET/HEAD) → GET without body;
+                        // 307/308 keep the original method and body (Next.js
+                        // Server Action POSTs rely on 307).
+                        if (followStatus == 303 ||
+                            ((followStatus == 301 || followStatus == 302) &&
+                                activeMethod != "GET" && activeMethod != "HEAD")
+                        ) {
+                            activeMethod = "GET"
+                            activeBody = null
+                            val drops = activeHeaders.keys.filter {
+                                it.equals("Content-Type", ignoreCase = true) ||
+                                    it.equals("Content-Length", ignoreCase = true) ||
+                                    it.equals("Next-Action", ignoreCase = true)
+                            }
+                            drops.forEach { activeHeaders.remove(it) }
+                        }
                         currentUrl = next
+                        visited.add(next)
                         redirects += 1
                     } else {
                         result = JSONObject()

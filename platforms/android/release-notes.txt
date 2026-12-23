@@ -1,6 +1,6 @@
-v0.13.4：⏱️ 彻底去掉防爆破冷却倒计时（不再「请等待 XXs 后重试」）
+v0.13.5：🔧 修复读取额度 307 跳转循环 + 登录页去掉大顶栏（全屏网页）
 
-- ⏱️ 彻底移除客户端防爆破冷却：LICENSE_BACKOFF_SECONDS = []、LICENSE_COOLDOWN_ENABLED = false；computeBackoffSeconds 恒为 0、recordActivateFailure 永不锁定、writeCooldownState 为空操作；「验证并激活本机」按钮只在一次网络请求进行中短暂禁用并显示「正在验证卡密…」，卡密无效可立即重试，不再出现「请等待 XXs 后重试」。
-- 🧹 启动自动清理旧冷却记录：LicenseManager 构造时 purgeLegacyCooldown；AndroidKeyStore 加密信封里的 cooldown 字段自动剥离（保留卡密授权记录本身）；本地存储 muse-canvas-license-cooldown-v1 与旧明文冷却记录一并删除；旧版遗留的 20~300s 倒计时升级后不再生效。
-- 🔌 保留 v0.13.0/v0.13.3 的卡密连接与全部功能：主服务器 https://license.chengshuting.eu.cc + 备用服务器 https://1550807331-be0wfgadnb.ap-guangzhou.tencentscf.com 双线回退；LICENSE_REQUIRE_ED25519_TOKEN = false，内置旧 Ed25519 公钥（响应带 token 字段时仍严格验签）；暖奶油手绘贴纸主题、「登录新账号」新顶栏、Muse Video 2、NOAHVISUALSX 24 张创作精选、画布「+」菜单修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、后台保活、直连全自动搭画布、多账号池、**** 脱敏、AndroidKeyStore AES-256-GCM 加密存储、APK 签名固定、R8 混淆；永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
-- 版本号 0.13.4（versionCode 53）；Windows 安装包同步升级到 v0.13.4。
+- 🔁 修复账号池读取额度报「Muse 首页发生跳转（HTTP 307 … 跳转至 https://muse.ai/）」：安卓 OkHttp / Windows / JS 传输层统一安全跟随 301/302/303/307/308 跳转（最多 5 跳），逐跳保留 Cookie + Origin/Referer + User-Agent，只允许 https://muse.ai 与 *.muse.ai（绝不把 Cookie 发给外部域名或 auth 登录域）；支持相对 Location（/、/home）与尾斜杠规范化（https://muse.ai → https://muse.ai/），并立即识别「跳回同一规范化地址」的自跳转/循环（检测到即停止并如实报告「检测到循环跳转」，不再空转或死循环）；307/308 保持原 POST 方法与 Next-Action 请求体；303 转为 GET。
+- 🪟 登录 Muse.ai 页面去掉占屏的顶部大顶栏（标题/完成登录后自动返回/我已登录/粘贴凭证/清除缓存/刷新/浏览器打开 2×2 按钮网格）：WebView 全屏显示 Muse.ai 登录页，状态栏改为与 Muse 深色登录页一致的深色；仅保留右上角一个 36dp 的小巧悬浮 × 关闭按钮；登录成功仍自动识别并静默返回，手动粘贴凭证保留在设置页。
+- 📌 保留 v0.13.4 全部内容：无防爆破冷却（不再出现「请等待」）、双卡密服务器（license.chengshuting.eu.cc 主 + 腾讯云备）、LICENSE_REQUIRE_ED25519_TOKEN = false、手绘贴纸主题、Muse Video 2、NOAHVISUALSX 24 prompts、+ 菜单触摸修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、KeepAliveService、直连全自动搭画布、多账号池、**** 脱敏、AndroidKeyStore、R8、APK 签名固定（证书 SHA-256 255c9fd4…96d6）。
+- 版本号 0.13.5（versionCode 54）；Windows 安装包同步升级到 v0.13.5。
