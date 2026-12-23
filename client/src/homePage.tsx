@@ -911,6 +911,11 @@ export function HomePage({
   const [renameError, setRenameError] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
   const [deleting, setDeleting] = useState<CanvasSummary | null>(null);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [manageSelected, setManageSelected] = useState<string[]>([]);
+  const [manageBusy, setManageBusy] = useState(false);
+  const [manageError, setManageError] = useState("");
+  const [manageConfirm, setManageConfirm] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -937,7 +942,6 @@ export function HomePage({
   const [composerOpen, setComposerOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState("");
-  const [wishList, setWishList] = useState<{ title: string; canvas: CanvasSummary }[]>([]);
   const [skillCategory, setSkillCategory] = useState<string>("全部");
   // v0.11.4: 创作精选 = prompt cards only (全部 / 视频 / 图片); skills live in 技能模板.
   const [promptCategory, setPromptCategory] = useState<string>("全部");
@@ -1320,6 +1324,20 @@ export function HomePage({
       setDeleteBusy(false);
     }
   }, [deleteBusy, deleting]);
+
+  const batchDeleteManaged = useCallback(async () => {
+    if (!manageSelected.length || manageBusy) return;
+    setManageBusy(true); setManageError("");
+    const failed: string[] = []; const done: string[] = [];
+    for (const id of manageSelected) {
+      try { await api.deleteCanvas({ canvasId: id }); done.push(id); }
+      catch { failed.push(id); }
+    }
+    if (done.length) setCanvases((list) => { const next = list ? list.filter((i) => !done.includes(i.id)) : list; if (next) writeHomeCache(next); return next; });
+    setManageSelected(failed); setManageConfirm(false); setManageBusy(false);
+    if (failed.length) setManageError(`有 ${failed.length} 张没删掉，已保留选中，可重试。`);
+    else setManageOpen(false);
+  }, [manageBusy, manageSelected]);
 
   // 画布库导入导出备份： whole-library backup download + restore
   // as new canvases (never overwrites), per-canvas export too.
@@ -1742,42 +1760,6 @@ export function HomePage({
     }
     setSending(true);
     setComposerError("");
-    // 许愿池多条：输入框一行一条愿望（最多 8 条），连着建画布派单，
-    // 全部后台继续做；你可以回主页、打开别的画布，原画布不受影响。
-    const wishes = text.split("\n").map((line) => line.trim()).filter(Boolean);
-    if (wishes.length > 1 && !files.length) {
-      try {
-        const made: { title: string; canvas: CanvasSummary }[] = [];
-        for (const wish of wishes.slice(0, 8)) {
-          const created = await api.createCanvas({ title: wish.slice(0, 24) });
-          await api.sendAgentMessage({
-            canvasId: created.canvas.id,
-            sessionId: null,
-            content: skill ? `/${skill} ${wish}` : wish,
-            skillName: skill,
-            skillTemplate: "",
-            settings: { mode: "fullauto", mediaKind: "video", aspect, voice: voice === "智能音色" ? "" : voice },
-            attachments: [],
-            references: [],
-          });
-          made.push({ title: wish, canvas: created.canvas });
-          setWishList([...made]);
-        }
-        setPrompt("");
-        setComposerOpen(true);
-        setComposerError(
-          `许愿池已连着派出 ${made.length} 条，全部在后台做；回主页或打开别的画布都不影响它们。点下面「打开查看」进任意一条。${
-            wishes.length > 8 ? `你写了 ${wishes.length} 条，超出上限的 ${wishes.length - 8} 条没派，下一批再发。` : ""
-          }`,
-        );
-      } catch (e) {
-        setComposerOpen(true);
-        setComposerError(e instanceof Error ? `许愿池派单失败：${e.message}` : "许愿池派单失败，再试一次。");
-      } finally {
-        setSending(false);
-      }
-      return;
-    }
     try {
       const title =
         (text.replace(/\s+/g, " ").slice(0, 24) || skill || "新创作").trim() ||
@@ -1839,22 +1821,6 @@ export function HomePage({
       : null;
 
   /* ---------------- shared pieces ---------------- */
-
-  const wishListBlock = wishList.length > 0 ? (
-    <div className="mt-3 space-y-1.5" aria-label="许愿池任务记录">
-      {wishList.map((wish) => (
-        <div key={wish.canvas.id} className="flex items-center gap-2 rounded-2xl bg-white/[0.06] px-3.5 py-2 text-sm ring-1 ring-white/[0.08]">
-          <span className="min-w-0 flex-1 truncate">{wish.title}</span>
-          <span className="shrink-0 text-xs text-white/50">后台生成中</span>
-          <button type="button" aria-label={`打开查看许愿：${wish.title}`}
-            onClick={() => onOpenCanvas(wish.canvas)}
-            className="shrink-0 rounded-full bg-cyan-300 px-3 py-1 text-xs font-bold text-black hover:brightness-110">
-            打开查看
-          </button>
-        </div>
-      ))}
-    </div>
-  ) : null;
 
   const composerErrorBlock = composerError ? (
     <div
@@ -2405,7 +2371,7 @@ export function HomePage({
                 rows={3}
                 placeholder={
                   featuredSkill?.placeholder ??
-                  "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行；许愿池一行写一条、连写多行发送（一次最多 8 条，不带附件）"
+                  "说说你想做什么：口播、知识动画、短剧、电商套图……一句话就行"
                 }
                 className="min-h-[92px] w-full resize-none rounded-2xl bg-transparent px-1.5 py-1 text-base leading-relaxed text-white outline-none placeholder:text-white/30"
               />
@@ -2430,7 +2396,6 @@ export function HomePage({
                 </ul>
               )}
               {composerErrorBlock}
-              {wishListBlock}
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
@@ -2642,6 +2607,9 @@ export function HomePage({
       <section className="home-defer mt-5" aria-label="最近项目">
         <div className="flex items-end justify-between gap-2">
           <h2 className="text-[17px] font-bold tracking-tight text-white">最近项目</h2>
+          {(canvases?.length ?? 0) > 0 && (
+            <button type="button" aria-label="管理项目" onClick={() => { setManageSelected([]); setManageError(""); setManageConfirm(false); setManageOpen(true); }} className="min-h-8 rounded-full px-2 text-xs font-medium text-white/45 transition hover:text-white">管理项目</button>
+          )}
           {(canvases?.length ?? 0) > 0 && (
             <button
               type="button"
@@ -4051,6 +4019,39 @@ export function HomePage({
                 {renameBusy ? "正在保存…" : "保存"}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {manageOpen && (
+        <div className="fixed inset-0 z-[60] grid place-items-center bg-black/70 p-4" onClick={() => { if (!manageBusy) setManageOpen(false); }}>
+          <div className="glass-strong sheet-up flex max-h-[85vh] w-full max-w-md flex-col space-y-3 rounded-[28px] p-5" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="管理项目">
+            <h2 className="text-base font-semibold">管理项目（已选 {manageSelected.length} / {sortedCanvases.length}）</h2>
+            <div className="flex gap-2">
+              <button type="button" aria-label="全选项目" disabled={manageBusy} onClick={() => setManageSelected(sortedCanvases.map((c) => c.id))} className="min-h-9 rounded-full border border-white/10 px-3 text-sm disabled:opacity-60">全选</button>
+              <button type="button" aria-label="取消全选项目" disabled={manageBusy} onClick={() => setManageSelected([])} className="min-h-9 rounded-full border border-white/10 px-3 text-sm disabled:opacity-60">取消全选</button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+              {sortedCanvases.map((c) => (
+                <label key={c.id} className="flex cursor-pointer items-center gap-2.5 rounded-2xl bg-white/[0.05] px-3.5 py-2.5 text-sm">
+                  <input type="checkbox" aria-label={`选择项目：${c.title}`} checked={manageSelected.includes(c.id)} disabled={manageBusy} onChange={(e) => setManageSelected((list) => e.target.checked ? [...list, c.id] : list.filter((id) => id !== c.id))} />
+                  <span className="min-w-0 flex-1 truncate">{c.title}</span>
+                  <span className="shrink-0 text-xs text-white/45">{c.nodeCount} 节点</span>
+                </label>
+              ))}
+            </div>
+            {manageError && <p role="alert" className="rounded-2xl border border-rose-300/25 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-200">{manageError}</p>}
+            {manageConfirm ? (
+              <div className="flex gap-2">
+                <button type="button" aria-label="取消批量删除" disabled={manageBusy} onClick={() => setManageConfirm(false)} className="min-h-11 flex-1 rounded-full border border-white/10 px-4 text-sm disabled:opacity-60">取消</button>
+                <button type="button" aria-label="确认批量删除项目" disabled={manageBusy} onClick={() => void batchDeleteManaged()} className="min-h-11 flex-1 rounded-full bg-rose-500 px-4 text-sm font-semibold text-white disabled:opacity-60">{manageBusy ? "正在删除…" : `确认删除 ${manageSelected.length} 张`}</button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <button type="button" aria-label="关闭管理项目" disabled={manageBusy} onClick={() => setManageOpen(false)} className="min-h-11 flex-1 rounded-full border border-white/10 px-4 text-sm disabled:opacity-60">关闭</button>
+                <button type="button" aria-label="批量删除所选项目" disabled={!manageSelected.length || manageBusy} onClick={() => setManageConfirm(true)} className="min-h-11 flex-1 rounded-full bg-rose-500 px-4 text-sm font-semibold text-white disabled:opacity-60">批量删除（{manageSelected.length}）</button>
+              </div>
+            )}
           </div>
         </div>
       )}

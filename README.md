@@ -1,8 +1,8 @@
 # Muse无限画布（公开源码 · 安卓 / Windows / 网页三端）
 
-无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，**2026-12-20 同步空间当前最新源码**：创作台首页（打字机标语「淑婷画布」只要你有想法，我都能帮你搞定）、Skill 中心 **218 个技能**（全带预览图）、电商大师 / 短剧大师、艺术字助手（锁头图批量）、英语启蒙动画（默认 3D 萌宠森林故事）、电商工坊、工具箱、短剧工作室、Agent 全自动、待发布中心。**2026-12-22 起三端直接运行 `client/` 独立构建（原项目独立架构：不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击，后端/流量池地址可配置）**。此后画布每次更新同步本仓库。
+无限画布 AI 创作工作台的完整原代码：React 前端 + 服务端 typed actions + Drizzle 数据模型与迁移 + 构建配置。这是私有版画布（Muse 空间 slug：`libtvshi-wu-xian-hua-bu`）的源码快照，**2026-12-20 同步空间当前最新源码**：创作台首页（手绘卡通贴纸主题、最近项目横向滑动 +「管理项目」窗口多选/全选批量删除、额度管家）、Skill 中心 **218 个技能**（全带预览图）、电商大师 / 短剧大师、艺术字助手（锁头图批量）、英语启蒙动画（默认 3D 萌宠森林故事）、电商工坊、工具箱、短剧工作室、Agent 全自动、待发布中心。**2026-12-22 起三端直接运行 `client/` 独立构建（原项目独立架构：不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击，后端/流量池地址可配置）**。此后画布每次更新同步本仓库。
 
-本页预览图均为 **2026-12-20 从运行中的私有画布真实截取**（桌面 1440 宽压缩至 1280，手机图为真实手机视口），存放在 [`docs/preview/`](docs/preview/)，并嵌入下方对应功能章节。
+本页预览图为 **2026-12-20 从运行中的私有画布截取的旧界面**（桌面 1440 宽压缩至 1280，手机图为真实手机视口），当前界面已更新，预览图仅作功能示意、以实际运行界面为准，存放在 [`docs/preview/`](docs/preview/)，并嵌入下方对应功能章节。
 
 > 本仓库只包含代码与界面预览图，不包含任何用户数据：没有数据库（`app.db`）、没有生成的图片/视频/音频媒体原文件（blobs）、没有账号信息、没有密钥/token/密码/卡密。预览图里出现的画布内容是机主自己的项目画面，仅作界面展示。
 
@@ -14,7 +14,7 @@
 
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
-| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.13.5 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**手绘卡通贴纸主题首页 + 44 个题材 + Muse.ai 登录自动识别直连生成 + 全新 SVG 图标**；创作台、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
+| 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.13.5 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**手绘卡通贴纸主题首页 + 67 个题材（可自定义输入） + Muse.ai 登录自动识别直连生成 + 全新 SVG 图标**；创作台、Skill 中心 218 技能、无限画布、短剧工作室、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
 | 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.13.5 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 
@@ -29,7 +29,7 @@
 4. **进画布后**：顶栏一行——返回主页 / 工具 / 艺术字助手 / 短剧工作室 / Agent / Skill / 待发布 / 更多。选中节点用底部生成器写提示词点「立即生成」，就在画布里直接生成并回填该节点（没有复制提示词去聊天的流程）；`@` 引用角色/参考图节点，`/` 唤起模板。
 5. **Agent 全自动（默认）**：顶栏「Agent」或画布空白处按 `a` 唤出面板，一句话下单后自动跑完整链：规划 → 建节点连线 → 分批生成 → 失败重试 → 合成成片 → 封面；额度受阻会暂停并报告，点「继续全自动」复用已完成节点续跑；执行中可插话补充，排队按序执行。
 6. **Skill 中心**：顶栏「Skill」打开，218 个技能全带预览图，可搜索、按分类筛选，点「一键运行」直接发给 Agent；也可导入自定义技能（粘贴/上传 .md）。
-7. **成片后**：「待发布」中心把成片+封面+文案排队到抖音/小红书/快手/视频号，填好标题话题后发布。
+7. **成片后**：「待发布」中心把成片+封面+文案排队到抖音/小红书/快手/视频号/抖店，填好标题话题后发布。
 
 ![创作台首页 · 打字机标语 + 一句话输入 + 精选技能](docs/preview/home.jpg)
 
@@ -101,7 +101,7 @@
 
 ## 8. 待发布中心
 
-成片+封面+文案统一排队：按平台（抖音/小红书/快手/视频号）填标题、话题、活动信息后发布；首页与画布顶栏「待发布」徽标显示待发数量。
+成片+封面+文案统一排队：按平台（抖音/小红书/快手/视频号/抖店）填标题、话题、活动信息后发布；首页与画布顶栏「待发布」徽标显示待发数量。
 
 ![待发布中心](docs/preview/publish-center.jpg)
 
@@ -167,4 +167,4 @@ bun run typecheck                 # client + server 类型检查
 
 ![三端预览图](docs/preview/three-ends-grouping.jpg)
 
-网页空间、安卓 v0.6.0、Windows v0.9.0 三端统一：都直接运行原项目 `client/` 独立构建，不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击；后端/流量池地址可配置（默认 `./actions` 兼容 Muse 空间）。「科幻导演台」「Nana导演台」入口已删除。
+网页空间、安卓 v0.13.5、Windows v0.13.5 三端统一：都直接运行原项目 `client/` 独立构建，不再套壳打开 muse.ai、不再注入 `PROBE` 脚本自动点击；后端/流量池地址可配置（默认 `./actions` 兼容 Muse 空间）。「科幻导演台」「Nana导演台」入口已删除。

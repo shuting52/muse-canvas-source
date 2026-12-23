@@ -139,3 +139,9 @@ Toolbox tab-strip horizontal slide (2026-12-19, user screenshot of the toolbox t
 - 进出画布不再显示正在连接/重新连接提示；删除节点直接删直接保存不再询问。
 - 任务记录每条带「打开查看」定位节点。
 - 仓库合并同步（2026-12-22）：空间增量已合并进 muse-canvas-source（保留 standalone）：App.tsx 连线点按/删除不询问/额度管家/失败原话+打开查看适配 standalone 版，homePage.tsx 许愿池多条派单适配 standalone 首页（保留离线本地模式拦截），publishCenter.tsx 新增抖店平台，server/src/actions.ts 失败原话/抖店规则/usedSeconds7d，构建标记更新。package.json/bun.lock/homePage 其余 standalone 演进保留仓库版，未覆盖。
+
+## 2026-12-23 删许愿池 + 项目管理窗口（以仓库新 head 为基底合并）
+- 许愿池多条派单/任务记录从首页删除，首页输入恢复单条发送；额度管家保留（画布额度面板）。
+- 最近项目横向滑动保留，新增「管理项目」独立窗口：多选/全选/取消全选/批量删除（二次确认，批量部分失败保留失败项选中可重试）。
+- README 对齐：安卓/Windows 版本统一 v0.13.5、题材 67 个+自定义、待发布补抖店、首页描述更新（手绘主题/最近项目横滑管理/额度管家）、预览图标明为 2026-12-20 旧界面示意。
+- 合并以仓库当前 head 为基底适配 standalone 最新版，未覆盖昨夜独立构建演进。

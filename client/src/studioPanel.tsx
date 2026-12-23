@@ -25,7 +25,7 @@ const SOURCE_TABS: Array<{ kind: StudioSourceKind; label: string; hint: string }
   { kind: "ecommerce", label: "电商短剧", hint: "商品植入剧情带货" },
 ];
 
-// 热门短剧 / AI 视频题材库（44 个，可多选最多 6 个）
+// 热门短剧 / AI 视频题材库（67 个，可多选最多 6 个，没有合适的可自定义输入）
 const GENRES = [
   "重生", "逆袭", "霸总", "甜宠", "悬疑", "年代", "都市", "古风",
   "科幻", "搞笑", "家庭", "职场", "玄幻", "乡村", "穿越", "系统",
