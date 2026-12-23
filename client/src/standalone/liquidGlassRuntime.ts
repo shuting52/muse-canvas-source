@@ -1,57 +1,41 @@
-// v0.13.8 — Glass-HQ/liquid-glass runtime with a safe CSS fallback.
+// v0.14.0 — Pure CSS Liquid Glass. The @glass-hq/liquid-glass WebGL2 /
+// OffscreenCanvas live engine is PERMANENTLY DISABLED.
 //
-// The app theme uses @glass-hq/liquid-glass (MIT) for real WebGL2 liquid
-// glass refraction on the key surfaces (header, composer pill, tab bar, hero
-// card, account pool card, modals, license gate). That engine needs WebGL2,
-// OffscreenCanvas, popovers and CSS light-dark() (Chrome 123+ / Safari 17.5+
-// / Firefox 128+). Older Android WebViews (e.g. vivo V2219A Android 13) may
-// not support it or may lose the WebGL context — this module detects that
-// BEFORE calling glass(), catches every runtime error (including
-// webglcontextlost), and flips the page to the crisp CSS Liquid Glass
-// fallback (html.lg-fallback) so there are never white boxes, crashes or
-// stalls.
+// History: v0.13.9 turned the @glass-hq/liquid-glass "live" refraction engine
+// on whenever a capability probe passed (WebGL2 + OffscreenCanvas + popover +
+// light-dark). On the user's vivo Android 13 WebView (V2219A) that engine's
+// multi-pass GPU snapshot compositor broke catastrophically inside scrollable
+// pages:
+//   • giant solid-black WebGL tile bands across the account pool card,
+//   • horizontally sliced glass cards leaking text outside their box
+//     (授权状态 / 后台保活),
+//   • a collapsed bottom tab capsule that only painted two round buttons.
 //
-// Elements opt in with `data-liquid-glass="capsule|card|hero|modal|panel|<px>"`.
-// On the live engine path glass() draws the refraction layer behind the
-// element; theme.css makes the host transparent while `html.lg-live` and
-// `[data-lg-surface]` are present. On fallback the same opt-in selector gets
-// the CSS backdrop-filter frosted glass recipe.
-
-import {
-  glass,
-  refreshGlass,
-  setGlassBackdrop,
-  type Glass,
-  type GlassOptions,
-} from "@glass-hq/liquid-glass";
+// Pure CSS Liquid Glass (translucent fill + backdrop-filter blur(24px)
+// saturate(175%) brightness(1.05) + crisp 1px top-left specular border +
+// inset rim + layered shadow in theme.css) renders rock-solid at 60fps on the
+// same device with zero black bands, zero clipped cards and a complete tab bar.
+//
+// So this runtime NEVER calls glass(), NEVER creates a WebGL2 context or
+// OffscreenCanvas, and ALWAYS marks the document `html.lg-fallback`. Elements
+// keep their `data-liquid-glass="..."` opt-in attribute — CSS styles them and
+// nothing is mounted behind them. Zero WebGL2 canvas / backdrop snapshots can
+// ever touch cards, modals or the bottom tab bar.
 
 export type LiquidGlassEngineProbe = {
+  /** Always false: the WebGL2 live engine is disabled app-wide (v0.14.0). */
   webgl2: boolean;
   offscreenCanvas: boolean;
   popover: boolean;
   lightDark: boolean;
 };
 
-export type LiquidGlassEngineMode = "live" | "fallback";
+export type LiquidGlassEngineMode = "fallback";
+
+/** The only engine mode in v0.14.0: the pure CSS Liquid Glass recipe. */
+export const LIQUID_GLASS_ENGINE_MODE: LiquidGlassEngineMode = "fallback";
 
 export const LIQUID_GLASS_LAUNCH_BACKDROP = "#eef6ff";
-
-function canCreateWebGL2(doc: Document): boolean {
-  try {
-    const canvas = doc.createElement("canvas");
-    const gl = canvas.getContext("webgl2");
-    if (!gl) return false;
-    try {
-      const ext = gl.getExtension("WEBGL_lose_context");
-      ext?.loseContext();
-    } catch {
-      /* losing the probe context is best-effort */
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 function hasPopover(): boolean {
   try {
@@ -75,37 +59,46 @@ function hasLightDark(): boolean {
   }
 }
 
-/** Runtime capability check performed before glass() is ever called. */
+/**
+ * Informational capability report only. It deliberately does NOT create a
+ * WebGL2 context: probing the GPU driver can itself allocate/crash a context
+ * on buggy Android WebViews, and the live engine is disabled everywhere
+ * regardless of the answer. `webgl2` is therefore always `false`.
+ */
 export function probeLiquidGlassEngine(
-  doc: Document = document,
-  win: Window = window,
+  _doc?: Document,
+  win: Window = typeof window !== "undefined" ? window : ({} as Window),
 ): LiquidGlassEngineProbe {
   return {
-    webgl2: canCreateWebGL2(doc),
+    webgl2: false,
     offscreenCanvas:
       typeof (win as unknown as { OffscreenCanvas?: unknown }).OffscreenCanvas !== "undefined" ||
-      typeof OffscreenCanvas !== "undefined",
+      (typeof OffscreenCanvas !== "undefined"),
     popover: hasPopover(),
     lightDark: hasLightDark(),
   };
 }
 
+/** The WebGL2 live engine is permanently off — CSS Liquid Glass is the only mode. */
 export function supportsLiquidGlassEngine(
-  doc: Document = document,
-  win: Window = window,
+  _doc?: Document,
+  _win?: Window,
 ): boolean {
-  try {
-    const probe = probeLiquidGlassEngine(doc, win);
-    return probe.webgl2 && probe.offscreenCanvas && probe.popover && probe.lightDark;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
-/** Options derived from the `data-liquid-glass` preset attribute. */
-export function glassOptionsFromAttr(value: string | null): GlassOptions {
+export type GlassPresetOptions = {
+  material: "regular" | "clear";
+  appearance: "light" | "auto";
+  tint?: string;
+  radius?: number | "capsule";
+};
+
+/** Options derived from the `data-liquid-glass` preset attribute (kept for API
+ *  compatibility + diagnostics; the CSS rules read the attribute directly). */
+export function glassOptionsFromAttr(value: string | null): GlassPresetOptions {
   const preset = String(value ?? "").trim();
-  const base: GlassOptions = {
+  const base: GlassPresetOptions = {
     material: "regular",
     appearance: "light",
     tint: "rgba(255,255,255,0.14)",
@@ -118,200 +111,35 @@ export function glassOptionsFromAttr(value: string | null): GlassOptions {
   return base;
 }
 
-const instances = new Map<HTMLElement, Glass>();
-let observer: MutationObserver | null = null;
-let scanRaf = 0;
-let refreshRaf = 0;
-let live = false;
-let disposed = false;
-let onLost: ((event: Event) => void) | null = null;
-let onScrollResize: (() => void) | null = null;
-
-function scheduleScan(): void {
-  if (!live || disposed || scanRaf) return;
-  scanRaf = requestAnimationFrame(() => {
-    scanRaf = 0;
-    if (!live || disposed) return;
-    attachAll();
-    scheduleRefresh();
-  });
-}
-
-function scheduleRefresh(): void {
-  if (!live || disposed || refreshRaf) return;
-  refreshRaf = requestAnimationFrame(() => {
-    refreshRaf = 0;
-    if (!live || disposed) return;
-    try {
-      refreshGlass();
-    } catch {
-      deactivate();
-    }
-  });
-}
-
-function attachOne(el: HTMLElement): void {
-  if (!live || instances.has(el) || el.hasAttribute("data-lg-surface")) return;
-  try {
-    const g = glass(el, glassOptionsFromAttr(el.getAttribute("data-liquid-glass")));
-    instances.set(el, g);
-  } catch {
-    // Any engine failure → seamless CSS fallback, never a white box.
-    deactivate();
-  }
-}
-
-function attachAll(): void {
-  if (!live) return;
-  const root = document.body ?? document.documentElement;
-  if (!root) return;
-  const hosts = root.querySelectorAll<HTMLElement>("[data-liquid-glass]");
-  hosts.forEach((el) => attachOne(el));
-}
-
-function detachAll(): void {
-  for (const [el, g] of instances) {
-    try {
-      g.remove();
-    } catch {
-      /* already gone */
-    }
-    try {
-      el.removeAttribute("data-lg-surface");
-      el.removeAttribute("data-lg-tone");
-      el.removeAttribute("data-lg-flipped");
-    } catch {
-      /* ignore */
-    }
-  }
-  instances.clear();
-}
-
-function markFallback(): void {
+function markCssMode(): void {
+  if (typeof document === "undefined") return;
   const html = document.documentElement;
   if (!html) return;
   html.classList.remove("lg-live");
   html.classList.add("lg-fallback");
   html.dataset.lgEngine = "fallback";
-}
-
-function deactivate(): void {
-  if (!live) {
-    markFallback();
-    return;
-  }
-  live = false;
-  detachAll();
-  markFallback();
-  if (observer) {
-    observer.disconnect();
-    observer = null;
-  }
-  if (onLost) {
-    document.removeEventListener("webglcontextlost", onLost, true);
-    onLost = null;
-  }
-  if (onScrollResize) {
-    window.removeEventListener("scroll", onScrollResize, true);
-    window.removeEventListener("resize", onScrollResize);
-    onScrollResize = null;
+  // Defensive: strip any leftover live-engine host hooks (e.g. from a cached
+  // older render) so a host can never be left transparent without a surface.
+  try {
+    document
+      .querySelectorAll("[data-lg-surface], [data-lg-tone], [data-lg-flipped]")
+      .forEach((el) => {
+        el.removeAttribute("data-lg-surface");
+        el.removeAttribute("data-lg-tone");
+        el.removeAttribute("data-lg-flipped");
+      });
+  } catch {
+    /* ignore: no DOM query support in this shell */
   }
 }
 
 /**
- * Boot the liquid glass runtime. Returns a disposer. When the engine is not
- * supported the page stays on the CSS Liquid Glass fallback (html.lg-fallback).
+ * Boot the liquid glass runtime. Always selects the pure CSS Liquid Glass
+ * mode (`html.lg-fallback`) — no WebGL2 engine, no OffscreenCanvas, no
+ * snapshot canvases, no scroll/resize listeners. Returns a no-op disposer.
  */
 export function initLiquidGlassRuntime(): () => void {
-  if (typeof document === "undefined" || typeof window === "undefined") {
-    return () => {};
-  }
-  const html = document.documentElement;
-  disposed = false;
-
-  if (!supportsLiquidGlassEngine(document, window)) {
-    live = false;
-    markFallback();
-    return () => {};
-  }
-
-  try {
-    setGlassBackdrop(LIQUID_GLASS_LAUNCH_BACKDROP);
-  } catch {
-    /* backdrop colour is optional */
-  }
-
-  live = true;
-  html.classList.remove("lg-fallback");
-  html.classList.add("lg-live");
-  html.dataset.lgEngine = "live";
-
-  try {
-    attachAll();
-  } catch {
-    deactivate();
-    return () => {};
-  }
-
-  if (document.body) {
-    observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
-        if (m.type === "childList" && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-          scheduleScan();
-          return;
-        }
-        if (m.type === "attributes") {
-          scheduleRefresh();
-          return;
-        }
-      }
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-liquid-glass"],
-    });
-  }
-
-  onLost = (event: Event) => {
-    const target = event.target as Element | null;
-    if (target && target.tagName === "CANVAS") {
-      try {
-        event.preventDefault();
-      } catch {
-        /* ignore */
-      }
-      // WebGL2 context lost: stop using refraction and let the crisp CSS
-      // liquid glass fallback take over immediately.
-      deactivate();
-    }
-  };
-  document.addEventListener("webglcontextlost", onLost, true);
-
-  onScrollResize = () => scheduleRefresh();
-  window.addEventListener("scroll", onScrollResize, true);
-  window.addEventListener("resize", onScrollResize, { passive: true });
-
-  return () => {
-    disposed = true;
-    if (live) {
-      live = false;
-      detachAll();
-      if (observer) {
-        observer.disconnect();
-        observer = null;
-      }
-      if (onLost) {
-        document.removeEventListener("webglcontextlost", onLost, true);
-        onLost = null;
-      }
-      if (onScrollResize) {
-        window.removeEventListener("scroll", onScrollResize, true);
-        window.removeEventListener("resize", onScrollResize);
-        onScrollResize = null;
-      }
-      html.classList.remove("lg-live");
-    }
-  };
+  if (typeof document === "undefined") return () => {};
+  markCssMode();
+  return () => {};
 }

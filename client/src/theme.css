@@ -1,18 +1,21 @@
-/* Liquid Glass (v0.13.9 — glassapp.dev/liquid-glass optics, unified light app).
+/* Liquid Glass (v0.14.0 — PURE CSS Liquid Glass, unified light app).
    One fixed full-bleed scenic wallpaper (pale blue sky → dark slate mountain
    ridge → warm sunlit desert dunes, client/public/liquid-glass-wallpaper.jpg)
    sits behind EVERY screen (home, settings, canvas workspace, modals, panels,
    menus) so the glass always has real contrast to bend.
-   Glass recipe mirrors https://glassapp.dev/liquid-glass:
-     · crystal-clear center — rgba(255,255,255,0.16–0.26) fallback, never a
-       milky opaque white fill;
-     · crisp 1px bright specular rim + soft ambient shadow;
-     · real @glass-hq/liquid-glass refraction engine (html.lg-live /
-       [data-lg-surface]) on supported browsers — material "regular" for dense
-       text cards/modals, "clear" for floating capsules, round bubbles, pills;
-     · clean CSS fallback (backdrop-filter blur + saturate + brightness,
-       translucent tint, white rim) for older vivo Android WebViews — never
-       white boxes, crashes or stalls;
+   v0.14.0: the @glass-hq/liquid-glass WebGL2 / OffscreenCanvas live engine is
+   PERMANENTLY DISABLED — on vivo Android 13 WebView its GPU snapshot
+   compositor produced giant black bands, sliced glass cards and a collapsed
+   tab bar. Every surface is now styled by one rock-solid pure CSS recipe:
+     · translucent glass fill rgba(255,255,255,0.34–0.52) that lets the dunes
+       and mountain ridge glow through while keeping #111827 crisp;
+     · backdrop-filter: blur(24px) saturate(175%) brightness(1.05) (plus
+       -webkit-backdrop-filter for older WebViews);
+     · crisp 1px top/left specular border rgba(255,255,255,0.78) fading to
+       rgba(255,255,255,0.38) bottom/right, inset top rim 0.85, inset bottom
+       shade rgba(15,23,42,0.06), soft layered outer shadow;
+     · material "regular" (0.42–0.52) for dense text cards/modals, "clear"
+       (0.34–0.44) for floating capsules, bubbles, pills, tab bar;
      · monochrome Apple typography, slate ink #111827 / #1C1C1E, hairline
        dividers, iOS blue #007AFF / #0088FF accent.
    NO dark black/navy slabs remain anywhere: canvas workspace, 短剧工作室,
@@ -68,25 +71,30 @@
   --lg-rose: #ffe9f1;
   --lg-mint: #e1f8ef;
   --lg-butter: #fff3d6;
-  --lg-glass-border: rgba(255, 255, 255, 0.62);
+  /* v0.14.0 pure CSS Liquid Glass: crisp top/left specular rim 0.78 →
+     bottom/right 0.38, inset top highlight 0.85 + inset bottom shade 0.06. */
+  --lg-glass-border: rgba(255, 255, 255, 0.78);
+  --lg-glass-border-br: rgba(255, 255, 255, 0.38);
+  --lg-glass-blur: blur(24px) saturate(175%) brightness(1.05);
   --lg-glass-shadow:
-    0 18px 42px rgba(15, 23, 42, 0.18),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.22);
-  /* crystal-clear center — lets the wallpaper breathe through (glassapp.dev) */
+    0 20px 44px rgba(15, 23, 42, 0.2),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  /* clear material — luminous translucent fill (0.34–0.44), dunes glow through */
   --lg-glass-fill: linear-gradient(
     145deg,
-    rgba(255, 255, 255, 0.26) 0%,
-    rgba(255, 255, 255, 0.16) 52%,
-    rgba(255, 255, 255, 0.22) 100%
+    rgba(255, 255, 255, 0.44) 0%,
+    rgba(255, 255, 255, 0.34) 52%,
+    rgba(255, 255, 255, 0.4) 100%
   );
-  /* material: regular — a touch more frost for dense text cards/modals */
+  /* material: regular — denser frost (0.42–0.52) for dense text cards/modals */
   --lg-glass-fill-regular: linear-gradient(
     145deg,
-    rgba(255, 255, 255, 0.34) 0%,
-    rgba(255, 255, 255, 0.24) 55%,
-    rgba(255, 255, 255, 0.3) 100%
+    rgba(255, 255, 255, 0.52) 0%,
+    rgba(255, 255, 255, 0.42) 55%,
+    rgba(255, 255, 255, 0.48) 100%
   );
 }
 
@@ -147,26 +155,20 @@ button {
    v0.13.8 Liquid Glass materials
    ========================================================================== */
 
-/* Base fallback glass recipe for opt-in real-glass hosts. When the WebGL2
-   engine is active the live rule below clears the host surface so the glass
-   layer drawn behind it shows through. */
+/* v0.14.0 pure CSS Liquid Glass: the single shared recipe for every
+   `data-liquid-glass` host (header, hero, cards, capsules, modals). The
+   WebGL2 live engine is gone — there is no `html.lg-live` / `data-lg-surface`
+   surface anymore, so the host ALWAYS keeps its own CSS glass and nothing is
+   ever mounted behind it. */
 [data-liquid-glass] {
   position: relative;
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow: var(--lg-glass-shadow);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-}
-
-html.lg-live [data-liquid-glass][data-lg-surface] {
-  background: transparent !important;
-  background-image: none !important;
-  border-color: transparent !important;
-  box-shadow: none !important;
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  overflow: visible !important;
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 
 
@@ -178,47 +180,59 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
 .glass {
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow: var(--lg-glass-shadow);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
   color: #111827;
 }
 
-/* material: regular — denser frost for sheets/menus/modals with lots of text. */
+/* material: regular — denser frost (0.42–0.52) for sheets/menus/modals with
+   lots of text. */
 .glass-strong {
   background: var(--lg-glass-fill-regular);
-  border: 1px solid rgba(255, 255, 255, 0.68);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow:
-    0 22px 52px rgba(15, 23, 42, 0.22),
-    0 6px 16px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.26);
-  -webkit-backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
-  backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
+    0 24px 54px rgba(15, 23, 42, 0.22),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
   color: #111827;
 }
 
 /* Node cards / in-canvas surfaces. */
 .glass-soft {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.14) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.3) 100%);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow:
     0 10px 26px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
-  -webkit-backdrop-filter: blur(18px) saturate(160%) brightness(1.08);
-  backdrop-filter: blur(18px) saturate(160%) brightness(1.08);
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(24px) saturate(175%) brightness(1.05);
+  backdrop-filter: blur(24px) saturate(175%) brightness(1.05);
   color: #111827;
 }
 
 /* Round icon bubble (the big + and friends): clear glass, bends the scene. */
 .glass-circle {
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.34) 100%);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow:
     0 10px 22px rgba(15, 23, 42, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.85);
-  -webkit-backdrop-filter: blur(18px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(18px) saturate(170%) brightness(1.1);
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(24px) saturate(175%) brightness(1.05);
+  backdrop-filter: blur(24px) saturate(175%) brightness(1.05);
   color: #111827;
   transition: transform 0.12s ease, background-color 0.12s ease;
 }
@@ -234,13 +248,15 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
   color: #111827;
 }
 
-/* Cards on the home page (Liquid Glass fallback). */
+/* Cards on the home page — the same pure CSS Liquid Glass recipe. */
 .lg-card {
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow: var(--lg-glass-shadow);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 
 /* ---------- v0.13.9 fixed full-bleed scenic wallpaper backdrop ---------- */
@@ -279,13 +295,13 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
   box-sizing: border-box;
   transform-origin: 0 0;
   will-change: transform, border-radius;
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0.22) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.66);
-  box-shadow:
-    0 20px 46px rgba(15, 23, 42, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.86);
-  -webkit-backdrop-filter: blur(26px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(26px) saturate(170%) brightness(1.1);
+  background: var(--lg-glass-fill-regular);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
+  box-shadow: var(--lg-glass-shadow);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 .lg-menu-popup {
   box-sizing: border-box;
@@ -480,16 +496,19 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
    specular white rim and soft sky shadow, sky-tinted hover, rose-tinted
    destructive rows, slate ink #111827. */
 .lg-menu-layer[data-appearance="light"] .lg-menu-surface {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.8) 0%, rgba(247, 251, 255, 0.62) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.88);
+  background: var(--lg-glass-fill-regular);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 24px;
   box-shadow:
-    0 18px 46px rgba(31, 77, 130, 0.18),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.4);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  backdrop-filter: blur(26px) saturate(180%);
+    0 20px 44px rgba(15, 23, 42, 0.2),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 .lg-menu-popup[data-appearance="light"] {
   color: #111827;
@@ -641,14 +660,13 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
 .lg-tabbar {
   padding: 5px;
   border-radius: 999px;
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.76) 0%, rgba(247, 251, 255, 0.58) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.85);
-  box-shadow:
-    0 18px 40px rgba(31, 77, 130, 0.18),
-    0 4px 12px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  backdrop-filter: blur(24px) saturate(180%);
+  background: var(--lg-glass-fill);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
+  box-shadow: var(--lg-glass-shadow);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
   touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;
@@ -981,57 +999,70 @@ html.lg-live [data-liquid-glass][data-lg-surface] {
   padding: 6px 8px;
   margin: 0 -4px;
 }
-html.lg-live header.home-header-glass[data-lg-surface] {
-  padding: 6px 8px;
-  margin: 0 -4px;
-}
 
-/* Liquid Glass cards (glassapp.dev optics): crystal-clear center, crisp 1px
-   bright specular rim, soft ambient shadow — never a milky opaque fill. */
+/* Liquid Glass cards (v0.14.0 pure CSS recipe): translucent fill 0.34–0.52,
+   backdrop-filter blur(24px) saturate(175%) brightness(1.05), crisp 1px
+   top/left specular rim → 0.38 bottom/right, inset top highlight + soft
+   bottom shade, layered outer shadow — never a milky flat fill, never clipped. */
 .lg-app .lg-card,
 .lg-app .glass {
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 24px;
   box-shadow: var(--lg-glass-shadow);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 /* Compact cards on the home grid stay lightweight (no per-card backdrop
    blur) so scrolling on vivo stays at 60fps. */
 .lg-app article {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.16) 60%, rgba(255, 255, 255, 0.22) 100%);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.34) 60%, rgba(255, 255, 255, 0.4) 100%);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 22px;
   box-shadow:
     0 10px 26px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
 }
 
 .lg-app .glass,
 .lg-app .glass-strong,
 .lg-app .glass-soft {
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 
 .lg-app .glass-strong {
   background: var(--lg-glass-fill-regular);
-  border: 1px solid rgba(255, 255, 255, 0.68);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 28px;
   box-shadow:
-    0 22px 52px rgba(15, 23, 42, 0.22),
-    0 6px 16px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.88),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.26);
+    0 24px 54px rgba(15, 23, 42, 0.22),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
   color: #111827;
-  -webkit-backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
-  backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 
 .lg-app .glass-soft {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.14) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.38) 0%, rgba(255, 255, 255, 0.3) 100%);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 20px;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.74);
+  box-shadow:
+    0 8px 20px rgba(15, 23, 42, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
   color: #111827;
 }
 
@@ -1044,26 +1075,39 @@ html.lg-live header.home-header-glass[data-lg-surface] {
   color: #111827;
 }
 
-/* The real-glass hosts: live engine clears the host fill via
-   html.lg-live [data-liquid-glass][data-lg-surface]. */
+/* Every `data-liquid-glass` host (header, hero, setting cards, pool card,
+   modals, capsule tab bar): always pure CSS glass, nothing mounted behind. */
 .lg-app [data-liquid-glass] {
   position: relative;
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow: var(--lg-glass-shadow);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
+}
+
+/* Modals / dense-text cards use the regular material (0.42–0.52). */
+.lg-app [data-liquid-glass="modal"],
+.lg-app [data-liquid-glass="hero"] {
+  background: var(--lg-glass-fill-regular);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 
 /* Segmented/category track: clear glass capsule + Apple-blue active lens. */
 .lg-app .lg-glass {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.16) 100%);
+  background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow:
     0 8px 18px rgba(15, 23, 42, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
-  -webkit-backdrop-filter: blur(18px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(18px) saturate(170%) brightness(1.1);
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
   color: #3f4756;
 }
 .lg-app .lg-item {
@@ -1071,7 +1115,7 @@ html.lg-live header.home-header-glass[data-lg-surface] {
 }
 .lg-app .lg-item.lg-active,
 .lg-app .lg-segmented .lg-segment-item.lg-active {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(214, 233, 255, 0.34) 100%);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(214, 233, 255, 0.42) 100%);
   border: 1px solid rgba(255, 255, 255, 0.8);
   color: #007aff;
   box-shadow:
@@ -1080,34 +1124,29 @@ html.lg-live header.home-header-glass[data-lg-surface] {
 }
 
 .lg-app .lg-chip-scroll .lg-glass {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.16) 100%);
+  background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   box-shadow: 0 6px 16px rgba(15, 23, 42, 0.14);
   margin-right: 2px;
 }
 
-/* Bottom tab bar (glassapp.dev/liquid-glass §Tab bar): sleek floating rounded
-   capsule with a translucent Apple-blue active lens pill + detached circular
-   glass button right beside it. */
+/* Bottom tab bar (v0.14.0): ONE sleek centered floating capsule with the
+   translucent Apple-blue active lens pill (#007aff). The detached round
+   magnifying-glass search bubble was removed per user request. */
 .lg-app .app-tabbar {
   color: #111827;
 }
-.lg-app .lg-tabbar-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
 .lg-app .lg-tabbar {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.62);
+  background: var(--lg-glass-fill);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 999px;
-  box-shadow:
-    0 18px 40px rgba(15, 23, 42, 0.2),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.2);
-  -webkit-backdrop-filter: blur(24px) saturate(170%) brightness(1.08);
-  backdrop-filter: blur(24px) saturate(170%) brightness(1.08);
+  box-shadow: var(--lg-glass-shadow);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 .lg-app .lg-tabbar .lg-tab-item {
   color: #3f4756;
@@ -1115,7 +1154,7 @@ html.lg-live header.home-header-glass[data-lg-surface] {
   border-radius: 999px;
 }
 .lg-app .lg-tabbar .lg-tab-item.lg-active {
-  background: linear-gradient(180deg, rgba(0, 122, 255, 0.24) 0%, rgba(0, 122, 255, 0.14) 100%);
+  background: linear-gradient(180deg, rgba(0, 122, 255, 0.28) 0%, rgba(0, 122, 255, 0.16) 100%);
   color: #007aff;
   border-color: rgba(255, 255, 255, 0.72);
   box-shadow:
@@ -1124,29 +1163,6 @@ html.lg-live header.home-header-glass[data-lg-surface] {
 }
 .lg-app .lg-tabbar .lg-tab-item:active {
   background: rgba(0, 122, 255, 0.14);
-}
-.lg-app .lg-tab-search {
-  display: grid;
-  place-items: center;
-  width: 58px;
-  height: 58px;
-  flex: none;
-  border-radius: 999px;
-  color: #1c1c1e;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.3) 0%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.66);
-  box-shadow:
-    0 18px 40px rgba(15, 23, 42, 0.2),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.84);
-  -webkit-backdrop-filter: blur(24px) saturate(170%) brightness(1.08);
-  backdrop-filter: blur(24px) saturate(170%) brightness(1.08);
-  touch-action: manipulation;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.lg-app .lg-tab-search:active {
-  background: rgba(0, 122, 255, 0.16);
 }
 
 /* ---------- Typography: slate ink #111827 → #374151 muted #5B6475 ---------- */
@@ -1487,15 +1503,19 @@ html.lg-live header.home-header-glass[data-lg-surface] {
 .lg-app [class~="bg-[#141824]/95"],
 .lg-app [class~="bg-[#141b2c]/90"] {
   background: var(--lg-glass-fill-regular);
-  border: 1px solid rgba(255, 255, 255, 0.66);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 28px;
   color: #111827;
   box-shadow:
-    0 22px 52px rgba(15, 23, 42, 0.22),
-    0 6px 16px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.86);
-  -webkit-backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
-  backdrop-filter: blur(26px) saturate(170%) brightness(1.12);
+    0 24px 54px rgba(15, 23, 42, 0.22),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 /* Gradient header strips inside those panels (from-[#0c111d]/95 …) become a
    clear frosted top fade instead of a dark navy bar. */
@@ -1518,46 +1538,55 @@ html.lg-live header.home-header-glass[data-lg-surface] {
   box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16);
 }
 
-/* Hero card + account/settings sections — crystal-clear glass over the dunes. */
+/* Hero card + account/settings sections — pure CSS clear glass over the dunes. */
 .lg-app section[aria-label="新建画布创作"] {
   background: var(--lg-glass-fill);
   border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 28px;
-  box-shadow:
-    0 20px 46px rgba(15, 23, 42, 0.18),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  -webkit-backdrop-filter: blur(24px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(24px) saturate(170%) brightness(1.1);
+  box-shadow: var(--lg-glass-shadow);
+  -webkit-backdrop-filter: var(--lg-glass-blur);
+  backdrop-filter: var(--lg-glass-blur);
 }
 .lg-app section[aria-label="新建画布创作"] > button {
-  background: linear-gradient(150deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0.16) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.6);
+  background: linear-gradient(150deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.34) 100%);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 22px;
-  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 .lg-app section[aria-label="Muse.ai 账号"] {
   background: var(--lg-glass-fill-regular);
-  border: 1px solid rgba(255, 255, 255, 0.64);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 26px;
   background-image: var(--lg-glass-fill-regular) !important;
   box-shadow:
-    0 18px 42px rgba(15, 23, 42, 0.16),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+    0 20px 44px rgba(15, 23, 42, 0.2),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 .lg-app section[aria-label="连接与设置"] {
   background: var(--lg-glass-fill-regular);
-  border: 1px solid rgba(255, 255, 255, 0.64);
+  border: 1px solid var(--lg-glass-border);
+  border-right-color: var(--lg-glass-border-br);
+  border-bottom-color: var(--lg-glass-border-br);
   border-radius: 26px;
   box-shadow:
-    0 18px 42px rgba(15, 23, 42, 0.16),
-    0 4px 12px rgba(15, 23, 42, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
-  -webkit-backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(22px) saturate(170%) brightness(1.1);
+    0 20px 44px rgba(15, 23, 42, 0.2),
+    0 6px 16px rgba(15, 23, 42, 0.1),
+    0 1px 2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 
 /* ---------- Restore media overlays and colored pills ----------
@@ -2098,12 +2127,13 @@ html.lg-live header.home-header-glass[data-lg-surface] {
 .studio-panel {
   color: #111827;
   background: var(--lg-glass-fill-regular);
-  border-left: 1px solid rgba(255, 255, 255, 0.66);
+  border-left: 1px solid rgba(255, 255, 255, 0.78);
   box-shadow:
     -18px 0 48px rgba(15, 23, 42, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.84);
-  -webkit-backdrop-filter: blur(26px) saturate(170%) brightness(1.1);
-  backdrop-filter: blur(26px) saturate(170%) brightness(1.1);
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+  -webkit-backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
+  backdrop-filter: blur(28px) saturate(175%) brightness(1.06);
 }
 .studio-panel .studio-tabbar {
   background: rgba(255, 255, 255, 0.22);

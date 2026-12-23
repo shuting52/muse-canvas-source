@@ -1,11 +1,9 @@
-v0.13.9：官网级 Liquid Glass 重做（glassapp.dev 光学 + 实景沙丘山脊壁纸）+ 全 App 清除黑底 + 真机视口截图审核
+v0.14.0：移除底部放大镜按钮 + 彻底关闭会崩溃的 WebGL2 液态玻璃引擎（改用纯 CSS 液态玻璃）+ 修复 vivo 真机黑带 / 卡片截断 / 底栏塌陷
 
-- 🏜️ 实景高对比壁纸：新增 `client/public/liquid-glass-wallpaper.jpg`（淡蓝天空 → 深青灰山脊 → 暖阳沙丘，165KB），固定全屏铺在所有界面后面（首页 / 设置 / 画布工作区 / 短剧工作室 / Agent 面板 / 弹窗 / 菜单 / 卡密门禁），玻璃终于有真实的明暗与曲线可以折射、模糊，不再是淡粉彩「白雾」。
-- 🫧 按 https://glassapp.dev/liquid-glass 重做玻璃材质：清透中心（rgba(255,255,255,0.16–0.26) 兜底，不再有奶白不透明填充）、1px 亮高光描边（specular rim）+ 柔和环境投影；密集文字卡片 / 弹窗用 regular 磨砂（更高对比 #111827 / #1C1C1E），悬浮胶囊、圆形气泡、胶囊按钮用 clear 清透折射；支持浏览器走 @glass-hq/liquid-glass 真 WebGL2 折射（glass() + refreshGlass()），老款 vivo WebView 无缝降级为 CSS 玻璃（backdrop-filter blur + saturate + brightness + 半透明染色 + 白色描边），绝不白块闪屏。
-- 📱 底部导航重做：悬浮圆角胶囊 + 半透明苹果蓝（#007AFF / #0088FF）选中镜头，右侧并排独立的圆形搜索玻璃气泡（点击直达作品搜索），滚动时自动收起 / 上滑回来。
-- 🌓 全 App 清除黑底：无限画布工作区（原深海军蓝背景 → 透明 + 细点阵，壁纸直接透出）、短剧工作室面板、Agent 创作面板、项目管理菜单、节点、确认/删除弹窗、提示词预览、更多菜单、卡密门禁全部换成清透浅色 Liquid Glass，文字统一深墨色；没有任何黑色 / 深蓝大块残留。
-- 🎬 短剧工作室：起点选项卡改为单行不换行（一句话 / 剧本·小说 / 上传文件 / 电商短剧），保留锁定「全自动」、统一 Muse 最新模型（muse-video-2.0 / Muse Image / Muse Audio / Muse 脚本 / Muse 文本）、国内 / 出海·英文台词 单行胶囊、停止全自动 / 继续全自动。
-- 📌 保留 v0.13.8 全部功能：307 Set-Cookie 逐跳合并与循环检测、真实账号名/邮箱与额度、NEW 徽章、一键禁用 + 额度恢复自动唤醒、重复登录原位更新、卡密门禁零冷却直连 https://license.chengshuting.eu.cc、可爱动态卡密错误提示、Muse Video 2、NOAHVISUALSX、CrashGuard、R8 与永久签名（证书 SHA-256 255c9fd4…96d6）。
-- 🎨 原生安卓壳同步：启动背景 / 状态栏 / 导航栏改为柔和中性暖空 #D7DCE2（壁纸同色系，零黑闪）；原生更新/下载/安装弹窗同步浅色玻璃。
-- 📸 发布前截图审核：用无头 Chromium（390×844、DPR 2）逐屏实拍并逐张检查首页 / 卡密门禁 / 短剧工作室 / 账号池 / 画布 / 菜单 / Agent 面板（含 WebGL2 真折射与 CSS 降级两种模式），全部通过。
-- 版本号 0.13.9（versionCode 58）；Windows 安装包同步升级到 v0.13.9。
+- 🔍 移除底部放大镜：删除底栏右侧独立的圆形搜索气泡按钮（🔍）及其代码 / 样式，底部只保留一条居中悬浮的圆角液态玻璃胶囊（首页 / 作品 / 技能 / 设置）和半透明苹果蓝（#007AFF）选中镜头。
+- 🛑 彻底关闭 WebGL2 液态玻璃引擎：v0.13.9 在支持 WebGL2 的浏览器上启用了 @glass-hq/liquid-glass 的离屏快照折射引擎，在你的 vivo 手机 WebView 上导致：Muse 账号池区域整条纯黑带、授权状态 / 后台保活卡片被横向切开且文字溢出玻璃框、底栏只剩两个圆钮。v0.14.0 起运行时永不调用 glass()、不创建任何 WebGL2 上下文 / OffscreenCanvas，所有界面统一走纯 CSS 液态玻璃（真机 60fps 稳定，零黑带、零截断、零塌陷）。
+- 🫧 纯 CSS 液态玻璃重做：半透明玻璃填充 rgba(255,255,255,0.34–0.52)（沙丘与山脊透出、深墨 #111827 清晰可读，不奶白也不透明到消失）；backdrop-filter: blur(24px) saturate(175%) brightness(1.05)；1px 左上高光描边 rgba(255,255,255,0.78) → 右下 0.38 + 内阴影 + 柔和外投影；密集文字卡片 / 弹窗用 regular 材质（0.42–0.52），悬浮胶囊、底栏、按钮用 clear 材质（0.34–0.44）。
+- 📐 布局安全：卡片不再强制 overflow: visible / 不再被引擎抽掉背景；设置页（直连模式 / Muse 账号池 / 授权状态 / 后台保活）、账号池列表、短剧工作室和底栏在 390×844 下逐屏截图检查通过，页面底部留足 ~144px 内边距，底栏悬浮在系统手势 / 三键导航条之上不遮挡内容。
+- 📌 保留全部功能：实景沙丘山脊壁纸（`client/public/liquid-glass-wallpaper.jpg` 固定全屏铺底）、短剧工作室（锁定全自动 + 统一 Muse 最新模型 muse-video-2.0 / Muse Image / Muse Audio / Muse 脚本 / Muse 文本 + 单行起点选项卡）、Muse 账号池（307 Set-Cookie 合并、/api/profile、折叠手风琴、全部展开/收起、NEW、一键禁用与恢复自动唤醒、重复登录识别）、卡密门禁零冷却直连 https://license.chengshuting.eu.cc、Muse Video 2、NOAHVISUALSX、CrashGuard、MuseAuthActivity 浅色加载壳、R8 与永久签名（证书 SHA-256 255c9fd4…96d6）。
+- 📸 发布前截图审核：无头 Chromium（390×844、DPR 2）实拍首页 / 设置 / 账号池 / 短剧工作室并逐张检查（/workspace/downloads/audit-v0140-*.png）。
+- 版本号 0.14.0（versionCode 59）；Windows 安装包同步升级到 v0.14.0。

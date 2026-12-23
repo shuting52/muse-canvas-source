@@ -1,7 +1,7 @@
-// Home page = Liquid Glass luminous creation desk (v0.13.9).
-// v0.13.9: airy pearl-cool sky backdrop (#EEF6FF → #F7FBFF → #F1EDFF), translucent
-// Liquid Glass surfaces (real @glass-hq/liquid-glass refraction on supported
-// browsers, crisp CSS backdrop-filter fallback otherwise), iOS blue #0A84FF
+// Home page = Liquid Glass luminous creation desk (v0.14.0).
+// v0.14.0: PURE CSS Liquid Glass over the fixed scenic dunes/mountain
+// wallpaper (no WebGL2 live engine — disabled app-wide after the vivo Android
+// 13 WebView black-band / sliced-card crashes in v0.13.9), iOS blue #007AFF
 // accent, slate ink #111827 / #374151. (prev v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
 // white #FFFFFF cards with soft glossy layered shadows (zero ink borders or
 // hard offset blocks), cocoa text #35313E / muted #766F85, juicy macaron
@@ -975,7 +975,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.13.9");
+  const [versionName, setVersionName] = useState("0.14.0");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1116,7 +1116,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.13.9");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.0");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1207,21 +1207,6 @@ export function HomePage({
       scrollRef.current?.scrollTo({ top: 0 });
     }, 0);
   }, []);
-
-  // v0.13.9: detached round Search bubble beside the capsule tab bar
-  // (glassapp.dev/liquid-glass §Tab bar). Opens the works search box.
-  const openSearchBubble = useCallback(() => {
-    if (tab === "works") {
-      searchRef.current?.focus();
-      searchRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-      return;
-    }
-    switchTab("works");
-    window.setTimeout(() => {
-      searchRef.current?.focus();
-      searchRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 140);
-  }, [tab, switchTab]);
 
   const startMuseLogin = useCallback(() => {
     if (museBusy) return;
@@ -3571,41 +3556,29 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Liquid Glass floating capsule bottom tab bar (v0.13.9): sleek rounded
-          capsule with translucent Apple-blue active lens pill + detached round
-          Search bubble right beside it (glassapp.dev/liquid-glass §Tab bar).
-          Real @glass-hq/liquid-glass refraction on supported browsers (CSS
-          glass fallback otherwise); docks away while scrolling down. */}
+      {/* v0.14.0: ONE sleek centered floating capsule tab bar (首页 / 作品 /
+          技能 / 设置) with the translucent Apple-blue active lens pill.
+          Pure CSS Liquid Glass — no WebGL2 engine. The detached round
+          magnifying-glass search bubble was removed per user request. */}
       <div
         className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
         <div className="app-tabbar pointer-events-auto">
-          <div className="lg-tabbar-group">
-            <GlassTabBar
-              data-liquid-glass="capsule"
-              value={tab}
-              onValueChange={(v) => {
-                if (v === "home" || v === "works" || v === "skills" || v === "me") {
-                  switchTab(v);
-                }
-              }}
-              aria-label="主导航"
-            >
-              <GlassTab value="home" icon={<IconHome size={24} />} label="首页" />
-              <GlassTab value="works" icon={<IconCanvasTab size={24} />} label="作品" />
-              <GlassTab value="skills" icon={<IconWand size={24} />} label="技能" />
-              <GlassTab value="me" icon={<IconSettings size={24} />} label="设置" />
-            </GlassTabBar>
-            <button
-              type="button"
-              aria-label="搜索作品与提示词"
-              data-liquid-glass="capsule"
-              onClick={openSearchBubble}
-              className="lg-tab-search pointer-events-auto"
-            >
-              <IconSearch size={22} />
-            </button>
-          </div>
+          <GlassTabBar
+            data-liquid-glass="capsule"
+            value={tab}
+            onValueChange={(v) => {
+              if (v === "home" || v === "works" || v === "skills" || v === "me") {
+                switchTab(v);
+              }
+            }}
+            aria-label="主导航"
+          >
+            <GlassTab value="home" icon={<IconHome size={24} />} label="首页" />
+            <GlassTab value="works" icon={<IconCanvasTab size={24} />} label="作品" />
+            <GlassTab value="skills" icon={<IconWand size={24} />} label="技能" />
+            <GlassTab value="me" icon={<IconSettings size={24} />} label="设置" />
+          </GlassTabBar>
         </div>
       </div>
 
@@ -4216,7 +4189,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.13.9</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.0</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

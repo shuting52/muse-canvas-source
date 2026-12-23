@@ -228,12 +228,14 @@ class CanvasErrorBoundary extends Component<{ children: ReactNode }, CanvasError
             maxWidth: 460,
             padding: "24px 20px 20px",
             textAlign: "left",
-            background: "linear-gradient(150deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.24) 55%, rgba(255,255,255,0.3) 100%)",
-            border: "1px solid rgba(255,255,255,0.66)",
+            background: "linear-gradient(145deg, rgba(255,255,255,0.52) 0%, rgba(255,255,255,0.42) 55%, rgba(255,255,255,0.48) 100%)",
+            border: "1px solid rgba(255,255,255,0.78)",
+            borderRightColor: "rgba(255,255,255,0.38)",
+            borderBottomColor: "rgba(255,255,255,0.38)",
             borderRadius: 28,
-            boxShadow: "0 22px 52px rgba(15,23,42,0.24), 0 8px 18px rgba(15,23,42,0.08), inset 0 1px 0 rgba(255,255,255,0.86)",
-            backdropFilter: "blur(24px) saturate(170%) brightness(1.1)",
-            WebkitBackdropFilter: "blur(24px) saturate(170%) brightness(1.1)",
+            boxShadow: "0 24px 54px rgba(15,23,42,0.22), 0 8px 18px rgba(15,23,42,0.1), 0 1px 2px rgba(15,23,42,0.06), inset 0 1px 0 rgba(255,255,255,0.85), inset 0 -1px 0 rgba(15,23,42,0.06)",
+            backdropFilter: "blur(28px) saturate(175%) brightness(1.06)",
+            WebkitBackdropFilter: "blur(28px) saturate(175%) brightness(1.06)",
             boxSizing: "border-box",
           }}
         >
@@ -384,11 +386,11 @@ function waitForStylesheet(): Promise<void> {
 // select on `.hatch-space-root[data-hatch-space-root]` to apply mobile
 // safe-area insets (notches, gesture bars, etc.), correct viewport sizing, and
 // the hosting header/chrome offsets — dropping either breaks layout silently.
-(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.13.9-glassapp-liquid-glass-wallpaper-audit";
+(window as unknown as Record<string, unknown>).__canvasBuild = "2026-12-23-v0.14.0-css-liquid-glass-no-search";
 void waitForStylesheet().then(() => {
   document.getElementById("boot-overlay")?.remove();
-  // v0.13.8: Glass-HQ/liquid-glass real refraction on supported browsers,
-  // seamless CSS Liquid Glass fallback on older Android WebViews.
+  // v0.14.0: pure CSS Liquid Glass everywhere — the WebGL2 live engine is
+  // permanently disabled (it black-banded / sliced cards on vivo Android 13).
   initLiquidGlassRuntime();
   createRoot(rootEl).render(
     <StrictMode>

@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.13.9（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.0（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -36,6 +36,8 @@
 三端总览：https://github.com/shuting52/muse-canvas-source/blob/main/platforms/README.md
 
 ## 版本记录
+
+- **v0.14.0（2026-12-23）**：同步安卓 v0.14.0：关闭会崩溃的 WebGL2 液态玻璃引擎（改纯 CSS 液态玻璃，修复 vivo 真机黑带 / 卡片截断 / 底栏塌陷）、移除底部放大镜（🔍）搜索气泡按钮只保留居中胶囊底栏、实景沙丘山脊壁纸保留；Windows UA 更新为 MuseCanvasWindows/0.14.0。
 
 - **v0.13.9（2026-12-23）**：同步安卓 v0.13.9：Glass-HQ/liquid-glass 全站 Liquid Glass 换肤（真 WebGL2 折射 + CSS 降级）、短剧工作室锁定全自动并统一 Muse 最新模型（muse-video-2.0 / Muse Image / Muse Audio / Muse 脚本 / Muse 文本）、短剧工作室 Liquid Glass 界面与选项胶囊防换行修复；Windows UA 更新为 MuseCanvasWindows/0.13.9。
 
