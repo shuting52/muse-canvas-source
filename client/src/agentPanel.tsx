@@ -134,7 +134,7 @@ const DEFAULT_SETTINGS: Settings = {
   voice: "",
 };
 
-const PILLS = ["口播包装", "手绘知识动画", "资讯快报", "万物定格动画", "舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布"];
+const PILLS = ["音乐MV", "口播包装", "手绘知识动画", "资讯快报", "万物定格动画", "舞蹈复刻", "热舞导演", "短剧工作室", "艺术字助手", "整理画布"];
 
 const MODE_LABEL: Record<Settings["mode"], string> = {
   fullauto: "全自动",
@@ -225,6 +225,7 @@ export function AgentPanel({
   onRunActiveChange,
   onLocateNode,
   onOpenStudio,
+  onOpenMusicMv,
   showToast,
 }: {
   canvasId: string;
@@ -245,6 +246,7 @@ export function AgentPanel({
   onRunActiveChange: (active: boolean, activeRunId?: string | null) => void;
   onLocateNode: (nodeId: string) => void;
   onOpenStudio: () => void;
+  onOpenMusicMv: () => void;
   showToast: (msg: string) => void;
 }) {
   const [sessionId, setSessionId] = useState<string | null | undefined>(undefined);
@@ -451,11 +453,17 @@ export function AgentPanel({
 
   const pickSkill = useCallback(
     (name: string, template = "") => {
-      // 短剧工作室 has its own structured settings panel.
+      // 短剧工作室 / 音乐MV have their own structured settings panels.
       if (name === "短剧工作室") {
         setMenu(null);
         setInlineMenu(null);
         onOpenStudio();
+        return;
+      }
+      if (name === "音乐MV") {
+        setMenu(null);
+        setInlineMenu(null);
+        onOpenMusicMv();
         return;
       }
       setSkillName(name);
@@ -472,7 +480,7 @@ export function AgentPanel({
       });
       window.setTimeout(() => textareaRef.current?.focus(), 30);
     },
-    [onOpenStudio],
+    [onOpenStudio, onOpenMusicMv],
   );
 
   const addReference = useCallback((node: CanvasNode) => {

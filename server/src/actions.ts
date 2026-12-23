@@ -1462,6 +1462,36 @@ const studioSettingsSchema = z.object({
   durationBand: z.string().max(10).default(""),
 });
 
+// 音乐MV structured settings from the music MV panel (musicMv.tsx).
+// Null for ordinary Agent messages. The lyrics themselves travel in
+// the message content; this carries the structured choices the
+// pipeline guide branches on （段落/形式/主角/镜数上限/字幕）.
+const musicMvSettingsSchema = z.object({
+  songTitle: z.string().max(80).default(""),
+  artist: z.string().max(60).default(""),
+  // True when the user pasted/uploaded lyrics; false = song name
+  // only, the agent must verify the lyrics before writing the
+  // script and must never invent them.
+  hasLyrics: z.boolean().default(false),
+  // chorus = 副歌高光段； verse-chorus = 主歌+副歌； full = 全曲逐句.
+  scope: z.enum(["chorus", "verse-chorus", "full"]).default("chorus"),
+  // story = 剧情演绎歌词； singer = 演唱特写+应景空镜穿插；
+  // scenery = 纯风景应景（无人物或背影剪影）.
+  form: z.enum(["story", "singer", "scenery"]).default("story"),
+  protagonist: z
+    .enum(["female", "male", "duo", "none", "custom"])
+    .default("female"),
+  protagonistDesc: z.string().max(200).default(""),
+  // 一句一镜 hard cap for this run; lines past the cap are listed
+  // as 待续 in the script node instead of silently dropped.
+  maxShots: z.number().int().min(4).max(40).default(16),
+  subtitles: z.boolean().default(true),
+  // User uploaded their own song audio / protagonist photo as
+  // attachments: reuse them instead of generating replacements.
+  hasSongAudio: z.boolean().default(false),
+  hasProtagonistImage: z.boolean().default(false),
+});
+
 const agentSettingsSchema = z.object({
   // fullauto = 全自动 (whole chain, batched, retry, compose, cover);
   // auto = first batch only; confirm = nodes only, user generates.
@@ -1483,6 +1513,7 @@ const agentSettingsSchema = z.object({
     .enum(["auto", "confirm-generate", "confirm-delete"])
     .default("auto"),
   studio: studioSettingsSchema.nullable().default(null),
+  musicMv: musicMvSettingsSchema.nullable().default(null),
   // 首页创作台/口播类技能选的配音音色（描述性，如 沉稳男声/亲切女声），
   // Agent 生成配音/旁白节点时照此写声线；空=智能音色。
   voice: z.string().max(40).default(""),
@@ -1625,6 +1656,8 @@ const SKILL_GUIDES: Record<string, string> = {
     "从夯到拉：梯队排行锐评视频。列齐参评对象并先声明排名标准（性能/颜值/性价比等）建榜单文本节点；分夯/顶级/人上人/NPC/拉胯五档逐个归位每档一句理由；榜单视觉定版（asset=true，梯队表版式+对象小图风格统一）；逐档揭晓从拉胯往夯倒序制造悬念，分镜图→视频 aspect=9:16，锐评配音逐个点名；完整梯队表定格收尾，compose 合成，封面榜单图+争议钩子大字。声明主观视角不冒充官方评测；对物不对人不人身攻击；参数价格不编造；榜单文字逐字准确、对象小图与名称对应。",
   爆款带货营销:
     "爆款带货营销：爆款带货短视频全案。商品图定版（asset=true，多参 referenceMedia 全部真传；纯文字先按描述建商品定版图），卖点按痛点强度排序建商品信息文本节点；脚本节点爆款分镜表（0–3秒痛点/反差钩子→场景演示→卖点逐条爆破每条配画面证据→价格锚点→行动号召，台词口语化每句≤15字）；逐镜分镜图引用商品定版→逐镜视频 aspect=9:16，口播配音带劲儿，卖点大字卡点；compose 强节奏合成，封面商品大图+价格/卖点大字。卖点价格只用用户给的真实信息，不编造功效销量库存原价，不用绝对化违禁词，食品美妆保健不写功效承诺，商品外观全程锁定，演示真实不夸张。",
+  音乐MV:
+    "音乐MV（歌词逐句应景）：输入歌名/歌词，按歌词写剧本，一句歌词一个画面、每个画面应景对应那句歌词的景。详细流水线见下方「音乐MV流水线」一节，严格按它执行：先核歌词（用户给了逐字照用；只给歌名先查证，查不到/不确定停下请用户粘贴歌词，绝不编造歌词冒充原词）→ 逐句剧本（每句标意象关键词+应景画面）→ 主角三视图/场景定版锁脸 → 逐句分镜表（一句一镜）→ 每句应景分镜图节点（MV·句01分镜图）→ 每句镜头视频（MV·句01，以分镜图为首帧）→ 歌曲音频 → 合成成片+封面。应景铁律：歌词写什么景画面就拍什么景，画面元素逐项对上歌词里的名词/动词/情绪，禁止拿通用氛围空镜糊弄任何一句；抽象句用象征物+主角反应具象化。",
   单人K歌MV:
     "单人K歌MV：单人演唱 MV。提取歌名/歌词选副歌高光段逐句标情绪与镜头建歌词文本节点（没给歌词只用歌名做氛围版并在汇报标明，不编造歌词冒充原词）；歌手形象定版（用户人像图优先锁定，没有按人设生成，不复刻真实歌手长相）+舞台/氛围场景定版（asset=true）；脚本分镜主歌中景叙事→副歌特写爆发→间奏氛围空镜，运镜随旋律呼吸；逐段演唱视频口型跟歌词+演唱音频，歌词字幕逐句卡点逐字准确；compose 按歌曲结构合成，封面歌手特写+歌名大字。形象全程同一人同一服装，不冒充原唱录音。",
   双人K歌MV:
@@ -2057,6 +2090,83 @@ function studioPipelineGuide(settings: AgentSettings): string {
   ].join("\n");
 }
 
+// 音乐MV pipeline. Injected into the agent task when the user starts
+// from the music MV panel (settings.musicMv) or picks /音乐MV.
+// Core contract (user 2026-12-23): 输入歌名/歌词，根据歌词写剧本，
+// 每个画面应景对应每个歌词的景 — one lyric line = one shot, and
+// the shot's scenery must literally match that line's imagery.
+function musicMvPipelineGuide(settings: AgentSettings): string {
+  const mv = settings.musicMv ?? {
+    songTitle: "",
+    artist: "",
+    hasLyrics: false,
+    scope: "chorus" as const,
+    form: "story" as const,
+    protagonist: "female" as const,
+    protagonistDesc: "",
+    maxShots: 16,
+    subtitles: true,
+    hasSongAudio: false,
+    hasProtagonistImage: false,
+  };
+  const aspect =
+    settings.aspect === "9:16" || settings.aspect === "1:1" || settings.aspect === "3:4"
+      ? settings.aspect
+      : "16:9";
+  const scopeLabel =
+    mv.scope === "full"
+      ? "全曲逐句"
+      : mv.scope === "verse-chorus"
+        ? "主歌+副歌"
+        : "副歌高光段";
+  const formLabel =
+    mv.form === "singer"
+      ? "演唱+应景穿插（主角演唱特写与应景剧情/空镜交替，副歌演唱爆发、口型跟词）"
+      : mv.form === "scenery"
+        ? "纯风景应景（无人物正脸，最多背影/剪影，每句一景）"
+        : "剧情演绎（主角把歌词演成故事，不对口型演唱）";
+  const protagonistLabel =
+    mv.protagonist === "none" || mv.form === "scenery"
+      ? "无主角（纯景/背影剪影）"
+      : mv.protagonist === "duo"
+        ? "双人主角"
+        : mv.protagonist === "male"
+          ? "男主角"
+          : mv.protagonist === "custom"
+            ? `自定义主角${mv.protagonistDesc ? `：${mv.protagonistDesc}` : ""}`
+            : "女主角";
+  const hasProtagonist = !(mv.protagonist === "none" || mv.form === "scenery");
+  const songLabel = mv.songTitle
+    ? `《${mv.songTitle}》${mv.artist ? `（${mv.artist}）` : ""}`
+    : "（歌名未填，按用户给的歌词做）";
+  return [
+    `【音乐MV流水线 — 本次运行按这个执行】`,
+    `参数：歌曲=${songLabel}；歌词=${mv.hasLyrics ? "用户已提供（在需求里，逐字照用）" : "用户只给了歌名（先查证歌词，见阶段一）"}；段落=${scopeLabel}；形式=${formLabel}；主角=${protagonistLabel}${mv.protagonistDesc && mv.protagonist !== "custom" ? `（${mv.protagonistDesc}）` : ""}；风格=${settings.style || "电影感"}；画幅=${aspect}；一句一镜、本次最多 ${mv.maxShots} 镜；歌词字幕=${mv.subtitles ? "开（逐句卡点）" : "关"}${mv.hasSongAudio ? "；用户上传了歌曲音频附件，合成时用它作音轨，不要另生成歌曲" : ""}${mv.hasProtagonistImage ? "；用户上传了主角图附件，主角形象严格锁定它" : ""}。`,
+    isRealisticLifeStyle(settings.style, "")
+      ? `风格硬锁（真人写实）：${REALISTIC_LIFE_LOCK} 资产三视图、场景图、每句应景分镜图、镜头视频、封面的每一条提示词都必须带这条硬锁的要点（现实生活人物场景、真实纹理、日常服装、自然光、无 AI 感油腻、禁止其它风格混入），写应景画面时也按现实生活写（真实的生活空间与自然景物、普通人的动作表情、真实光线），不要写梦幻/精致妆容/大片感等词。`
+      : `风格锁定：全片统一「${settings.style || "电影感"}」一种风格，资产/分镜/镜头/封面提示词都写明该风格，不混入其它风格。`,
+    `应景铁律（最高优先级，用户原话「每个画面都要应景对应每个歌词的景」）：一句歌词一个画面，画面必须拍出这句歌词的景——歌词里的地点、景物、天气、时间、物件、动作、情绪逐项落到画面元素上（歌词写雨就真下雨、写海边就真在海边、写回头就真回头），禁止用与歌词无关的通用氛围空镜、舞台摆拍或上一句的画面糊弄任何一句。抽象/比喻句（思念、自由、时光等）用歌词意象的象征物+主角反应具象化，并在分镜表 visual 里写清「象征：<用什么物象对应哪个词>」。相邻句景别/机位要有变化（远景交代景→中景演动作→特写给情绪），副歌句推近、光线与动作幅度加大，间奏/过门可加 1 个应景空镜过渡。`,
+    `通用规则：所有新建节点 review="pending"（待确认）、version="R01"；资产节点 asset=true。applyCanvasOps 的 nodes 每项可带 groupId/asset/review/version/studioRole/episode，groups 参数可新建分组 [{id,title,locked}]（正在搭建的分组 locked=false）。分阶段执行：每完成一个阶段，先 postAgentReply 进度「阶段X/7 <阶段名>：<做了什么>」，再 applyCanvasOps 建该阶段节点（可多次调用，一次最多 60 节点）。布局：先 getCanvas 找空白区，整体左→右：剧本组 → 资产区 → 分镜表 → 应景分镜图列（按句号竖排）→ 镜头视频列（与分镜图逐句对齐）→ 歌曲音频/成片/封面。节点间距横向≥90、纵向≥50，不重叠。`,
+    mv.hasLyrics
+      ? `阶段一 核歌词：用户提供的歌词逐字照用，不改词、不补词、不调序。按行拆句编号（句01、句02…），过短的语气词行并入相邻句、过长一行可拆上下两镜但标注同一句；标出主歌/副歌/桥段结构。按段落设置取本次要做的句子：${scopeLabel}，一句一镜最多 ${mv.maxShots} 镜；超出上限的句子不要丢弃，在阶段二剧本节点末尾列「待续句清单（句号+原词）」，汇报里说明用户说「继续做MV剩下的句」可续跑。`
+      : `阶段一 核歌词：用户只给了歌名${mv.artist ? `和歌手（${mv.artist}）` : ""}。先联网查证这首歌的歌词与结构（主歌/副歌划分），只采用能核实到的原文；同名多首、查不到或对原文没把握时，立即停下 postAgentReply 汇报请用户粘贴歌词（说明卡在哪），绝不凭记忆编造歌词冒充原词、绝不拿别的歌的词凑。查证成功后在阶段二剧本节点标注歌词来源与所取段落，再按段落设置取句：${scopeLabel}，一句一镜最多 ${mv.maxShots} 镜，超出的句子列「待续句清单」不丢弃。`,
+    `阶段二 逐句剧本：建分组「MV剧本」，内含文本节点「MV·歌词与剧本」studioRole=outline，内容直接写好不用生成，分节：①歌曲解读（主题一句话、情绪曲线：主歌克制→副歌爆发→收尾落点、核心意象清单、视觉母题与统一色调/光线）②主角与世界设定（${protagonistLabel}的外貌服装、故事线一句话：主角在歌里经历什么）③逐句剧本表（本次每句一行：句号｜歌词原句｜意象关键词｜应景画面一句话（景+人物动作+情绪）｜景别运镜）④待续句清单（没有就写无）。逐句表是后面分镜表与每个画面节点的唯一依据，句号与原词必须与歌词逐字对应。`,
+    hasProtagonist
+      ? `阶段三 资产定版：建分组「MV资产区」。主角建图片节点「角色卡-MV主角」studioRole=character、aspect=3:4、asset=true，提示词锁脸写死：「同一角色三视图：正面/侧面/背面全身并排，纯色背景；长相（脸型/五官/发型发色）、服装、体型三面完全一致；<按剧本设定写具体长相服装>；${settings.style || "电影感"}风格，角色设定图」${mv.protagonist === "duo" ? "；双人主角建两张角色卡（角色卡-MV主角A / 角色卡-MV主角B）分别锁脸" : ""}${mv.hasProtagonistImage ? "；用户上传了主角图：以它为严格参考定版（referenceMedia 带附件真实 url），保持同一张脸同一服装，只做三视图定版" : "；不复刻真实歌手/明星长相"}。再按歌词意象建 1-2 个主场景图片节点「场景-MV主景」studioRole=scene、aspect=${aspect}、asset=true，空镜无人物，锁全片色调光线。`
+      : `阶段三 资产定版：建分组「MV资产区」。纯风景形式不建人物三视图；建图片节点「场景-MV视觉定版」studioRole=scene、aspect=${aspect}、asset=true，空镜无人物正脸，锁全片色调、光线与景物气质（按歌词核心意象选景），后续每句应景图都引用它统一色调，但每句的景必须按该句歌词换，不许每句都拍定版图同一个景。`,
+    `阶段四 逐句分镜表：建脚本节点「MV·逐句分镜表」studioRole=episode-script，shots 一句一行、一句一镜：no=句号（01、02…与剧本逐句表一致），duration=时间码（每句约 4-6 秒累计，如 0-5s、5-10s），shot=景别+运镜（如 远景·缓慢横移 / 近景·推镜到特写），visual=应景画面提示词（开头写「对应歌词：<原句>」，再写主体动作、应景的景物地点天气时间、光线、情绪${hasProtagonist ? "，并写明出场资产 @角色卡-MV主角 @场景-MV主景" : "，并写明 @场景-MV视觉定版 统一色调"}，末尾写「尾帧：<定格画面>，衔接下一句」），dialogue=本句歌词原句${mv.subtitles ? "+字幕提示（底部逐句字幕，逐字照原句）" : ""}${mv.form === "singer" ? "；演唱句标注口型跟词" : ""}。`,
+    `阶段五 应景画面与镜头节点：为每一句建分镜图图片节点「MV·句01分镜图」… studioRole=storyboard-frame、aspect=${aspect}，content=本句应景提示词（「对应歌词：<原句>」+${hasProtagonist ? "@角色卡-MV主角 @场景-MV主景 + " : "@场景-MV视觉定版 色调 + "}本句景别/景物/动作/表情/光线 + 写死「画面应景对应本句歌词：<逐项列出歌词意象→画面元素>」${hasProtagonist ? " + 写死「根据角色三视图生成：严格保持同一人物脸型五官发型服装体型，只换本句动作表情机位场景；单帧画面，不是三视图排版」" : "；无人物正脸，最多背影剪影"}）；再为每句建视频节点「MV·句01」… studioRole=shot-video、aspect=${aspect}、duration=该句秒数（5 秒档），content=可直接生成的视频提示词（以 @MV·句01分镜图 为首帧${hasProtagonist ? " + @角色卡-MV主角 锁脸" : ""} + 本句动作过程+运镜+应景景物动态（雨落/浪涌/风吹等与歌词一致）${mv.form === "singer" ? "+演唱口型跟本句歌词" : ""}${mv.subtitles ? "+底部歌词字幕逐字显示本句" : ""}+尾帧衔接下一句）。连线必须齐全：歌词与剧本→逐句分镜表；分镜表→每句分镜图；${hasProtagonist ? "角色卡/场景→对应分镜图；" : "场景定版→每句分镜图；"}分镜图→对应句视频${hasProtagonist ? "；角色卡→对应句视频（锁脸）" : ""}。布局：分镜表最左，分镜图排成一列在分镜表右侧，句视频排成一列在分镜图右侧、逐句对齐。绝不跳过应景分镜图直接生成句视频。`,
+    settings.mode === "fullauto"
+      ? `阶段六 全自动生成（分批续跑到全部完成，严格按依赖顺序）：先生成资产定版图，再生成全部句的应景分镜图，再生成全部句视频，最后歌曲音频（阶段七）。按依赖分批 enqueueGeneration（每批并发上限 图片≤4、视频≤2、音频≤1，参数带 agentRunId），一批排完轮询 generationStatus 等它全部 done/failed（exec sleep 20-30 秒再查），再排下一批；每批更新进度，进度里必须报「应景分镜图 x/y」和「句视频 x/y」。失败自动重试 1 次；额度/限流就 sleep 90 秒重试、最多 3 轮，仍不行才暂停汇报卡在哪、已完成 x/y、剩哪些句。参考传递是硬要求：分镜图的 referenceMedia 放${hasProtagonist ? "角色三视图+场景图" : "场景定版图"} {nodeId,title,type,url,content,role}（role=${hasProtagonist ? "character-three-view/scene" : "scene"}，url 必须是资产生成完成后的真实 mediaUrl——所以必须等资产 done 再 enqueue 分镜图）；句视频的 referenceMedia 放对应分镜图（role=storyboard-frame）${hasProtagonist ? "+角色三视图（role=character-three-view）" : ""}，必须等分镜图 done 再 enqueue 视频，服务端会拒绝没有分镜图的镜头视频，不要跳过。prompt 拼完整（对应歌词原句+应景元素+@资产+尾帧衔接）。`
+      : `阶段六 生成（${settings.mode === "auto" ? "自动模式" : "确认模式：跳过本阶段，只建节点"}）：${settings.mode === "auto" ? `用 enqueueGeneration 逐个排队，硬上限：图片≤6 张（优先资产定版，其次前 4 句应景分镜图）、视频只生成前 2 句、音频≤1 条（阶段七歌曲）。顺序不能乱：先 enqueue 资产图，轮询 generationStatus 等资产 done 后再 enqueue 前 4 句分镜图（referenceMedia 放${hasProtagonist ? "三视图+场景" : "场景定版"}真实 url+role），等分镜图 done 后才 enqueue 对应 2 条句视频（referenceMedia 放分镜图 role=storyboard-frame${hasProtagonist ? " + 三视图 role=character-three-view" : ""}）；等不到就只排到分镜图为止并在汇报里说明。其余句保持待生成，在汇报里说明点节点「立即生成」/组头「整组生成」续跑，或切「全自动」一句话跑完整首。prompt 拼完整（对应歌词原句+应景元素+@资产+尾帧衔接）。` : "汇报里告诉用户检查逐句剧本与分镜表后，点节点「立即生成」或组头「整组生成」，先出应景分镜图再出句视频。"}`,
+    mv.hasSongAudio
+      ? `阶段七 歌曲与合成+封面：用户上传了歌曲音频附件，建音频节点「MV·歌曲音频」studioRole=dubbing 并把附件 url 写进节点说明（合成时以它为音轨，逐句画面按歌词顺序对齐，不要另生成歌曲、不要冒充原唱）。建 compose 节点「MV·成片-${mv.songTitle || "音乐MV"}」aspect=${aspect}，content=片段清单（逐行：句01 <时长> <歌词原句> <一句话应景画面>；…；音轨：MV·歌曲音频；总时长≈<累计>秒${mv.subtitles ? "；底部逐句歌词字幕卡点" : ""}）。连线：每个句视频→成片、歌曲音频→成片。${settings.mode === "fullauto" ? "等全部句视频 done 后自动 enqueueGeneration 合成成片（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-MV-" + (mv.songTitle || "音乐MV") + "」aspect=" + aspect + "（吸睛封面：最应景的一句画面+歌名大字，歌名原文逐字锁定写进提示词，enqueue 时 params 带 textLock={\"main\":\"<歌名原文>\",\"subtitle\":\"\"} 走自动验字，错字自动重生成、验不过不交付），enqueue 生成并等 done（进度【全自动·封面】）。" : "不要自动 enqueue 合成（句视频可能还没生成完），等用户点成片节点「合成」；封面节点「封面-MV-" + (mv.songTitle || "音乐MV") + "」一并建好待生成。"}` 
+      : `阶段七 歌曲与合成+封面：建音频节点「MV·歌曲音频」studioRole=dubbing，content=歌曲生成提示（曲风/编曲/BPM 感觉/情绪走向 + 按句号顺序的演唱歌词与每句情绪标注；AI 演唱，不冒充原唱录音、不复刻真实歌手音色）。连线：逐句分镜表→歌曲音频。${settings.mode !== "confirm" ? "enqueueGeneration 生成这一条音频（全自动模式带 agentRunId 并等它完成）。" : ""}建 compose 节点「MV·成片-${mv.songTitle || "音乐MV"}」aspect=${aspect}，content=片段清单（逐行：句01 <时长> <歌词原句> <一句话应景画面>；…；歌曲：MV·歌曲音频；总时长≈<累计>秒${mv.subtitles ? "；底部逐句歌词字幕卡点" : ""}）。连线：每个句视频→成片、歌曲音频→成片。${settings.mode === "fullauto" ? "等全部句视频+歌曲 done 后自动 enqueueGeneration 合成成片（带 agentRunId，进度【全自动·合成】）并轮询等 done；再建图片节点「封面-MV-" + (mv.songTitle || "音乐MV") + "」aspect=" + aspect + "（吸睛封面：最应景的一句画面+歌名大字，歌名原文逐字锁定写进提示词，enqueue 时 params 带 textLock={\"main\":\"<歌名原文>\",\"subtitle\":\"\"} 走自动验字，错字自动重生成、验不过不交付），enqueue 生成并等 done（进度【全自动·封面】）。" : "不要自动 enqueue 合成（句视频可能还没生成完），等用户点成片节点「合成」；封面节点「封面-MV-" + (mv.songTitle || "音乐MV") + "」一并建好待生成。"}`,
+    `失败原话规则（最高优先级）：生成工具或 Muse 回复明确说没能生成/额度用完/被拒绝时，任务马上停下，不要一直等、不要反复重试；把对方原话逐字写进 failGeneration 的 error 或 postAgentReply 汇报里（标注「原话：…」），让用户一眼看到原因。`,
+    `汇报（postAgentReply reply）：按阶段列清歌词来源（用户提供/查证）、本次做了哪段共几句、逐句剧本与分镜表、应景分镜图生成了几张（应景分镜图 x/y，必须单列）、句视频 x/y、歌曲与成片/封面状态、待续句清单与续跑方式（说「继续做MV剩下的句」或点节点「立即生成」/组头「整组生成」；片段齐了点成片节点「合成」）。${settings.mode === "fullauto" ? "汇报必须包含可点击定位行（格式严格，每行一个）：成片节点：<成片nodeId>「MV·成片-" + (mv.songTitle || "音乐MV") + "」；封面节点：<封面nodeId>「封面-MV-" + (mv.songTitle || "音乐MV") + "」。" : ""}`,
+  ].join("\n");
+}
+
 function agentTaskMessage(args: {
   runId: string;
   sessionId: string;
@@ -2080,6 +2190,10 @@ function agentTaskMessage(args: {
     args.skillName === "短剧大师" ||
     args.content.includes("/短剧工作室") ||
     args.content.includes("/短剧大师");
+  const isMusicMv =
+    Boolean(s.musicMv) ||
+    args.skillName === "音乐MV" ||
+    args.content.includes("/音乐MV");
   const isDance =
     args.skillName === "舞蹈复刻" ||
     args.skillName === "dance-video-ref2v" ||
@@ -2147,6 +2261,7 @@ function agentTaskMessage(args: {
       ? ART_TEXT_GUIDE
       : "",
     isStudio ? studioPipelineGuide(s) : "",
+    isMusicMv ? musicMvPipelineGuide(s) : "",
     isDance ? DANCE_GUIDE : "",
     isHotDance ? HOT_DANCE_GUIDE : "",
     isOrganize ? ORGANIZE_GUIDE : "",
@@ -3332,6 +3447,13 @@ export const Actions = {
         }
       }
       let prompt = args.prompt;
+      // 音乐MV 应景分镜图 (「MV·句01分镜图」): a scenery-form MV has
+      // no protagonist three-view by design, so the "canvas has a
+      // character asset somewhere" block must not force one onto it.
+      // A three-view that IS wired in still has to be generated
+      // first, and the 应景 lock (scenery matches this lyric line)
+      // is spliced in either way.
+      const isMvFrame = /^MV[·・]/.test(targetNode?.title ?? "");
       if (!isComposeJob && targetNode?.studioRole === "storyboard-frame") {
         const threeViews = referenceMedia.filter(
           (r) => r.role === "character-three-view",
@@ -3342,13 +3464,19 @@ export const Actions = {
               "分镜图缺少可用的三视图参考：角色三视图还没生成好，先生成三视图，再按三视图生成分镜图。",
             );
           }
-          if (canvasData.nodes.some((n) => isCharacterAsset(n) && n.mediaUrl)) {
+          if (!isMvFrame && canvasData.nodes.some((n) => isCharacterAsset(n) && n.mediaUrl)) {
             throw new Error(
               "分镜图缺少三视图参考：把出场角色的三视图（角色卡）连到分镜图左侧，或在分镜图提示词里 @角色卡，再生成。分镜图必须根据三视图生成，不能凭空画。",
             );
           }
         }
-        if (!prompt.includes("分镜图锁定")) {
+        if (isMvFrame && !prompt.includes("应景锁定")) {
+          prompt +=
+            "\n\n应景锁定：本图是音乐MV某一句歌词的应景画面，画面里的地点、景物、天气、时间、物件、动作与情绪必须逐项对应提示词里「对应歌词」那一句的意象，歌词写什么景就拍什么景，不许换成无关的通用氛围空镜；单帧画面，不是三视图排版。" +
+            (threeViews.some((r) => r.url)
+              ? "同时根据参考媒体里的角色三视图（+场景图）生成，严格保持同一人物脸型、五官、发型发色、服装、体型一致，只换本句动作、表情、机位和应景场景。"
+              : "无人物正脸（最多背影/剪影），色调光线对齐场景定版参考。");
+        } else if (!isMvFrame && !prompt.includes("分镜图锁定")) {
           prompt +=
             "\n\n分镜图锁定：根据参考媒体里的角色三视图（+场景图/道具图）生成本镜分镜图，严格保持同一人物脸型、五官、发型发色、服装、体型一致，只换本镜动作、表情、机位和场景；单帧电影画面，不是三视图排版。";
         }
@@ -3366,8 +3494,12 @@ export const Actions = {
           );
         }
         if (!prompt.includes("分镜锁定")) {
-          prompt +=
-            "\n\n分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。";
+          const hasThreeView = referenceMedia.some(
+            (r) => r.role === "character-three-view" && r.url,
+          );
+          prompt += hasThreeView
+            ? "\n\n分镜锁定：以参考媒体里的分镜图为首帧/构图基准，人物长相、发型、服装、体型严格对齐角色三视图参考，只按提示词让画面动起来。"
+            : "\n\n分镜锁定：以参考媒体里的分镜图为首帧/构图基准，只按提示词让画面动起来；音乐MV句视频的景物动态（雨落/浪涌/风吹等）必须与本句歌词意象一致，不换景、不加无关元素。";
         }
       }
       // 艺术字/海报类验字： lock the on-image wording on the job

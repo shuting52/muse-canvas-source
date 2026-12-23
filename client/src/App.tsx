@@ -140,6 +140,7 @@ type DeskMode,
 type TimelineClip,
 } from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
+import { MusicMvPanel } from "./musicMv";
 import {
 DramaMasterPanel,
 EcommerceMasterPanel,
@@ -200,6 +201,7 @@ IconUnlock,
 IconExpand,
 IconMenu,
 IconMore,
+IconMusic,
 IconMinus,
 IconPause,
 IconPlay,
@@ -5460,6 +5462,9 @@ export function CanvasWorkspace({
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   // 艺术字助手 (artText.tsx): top-bar button left of 短剧工作室.
   const [artTextOpen, setArtTextOpen] = useState(false);
+  // 音乐MV (musicMv.tsx): prominent top-bar entry left of 艺术字助手 —
+  // 歌名/歌词 → 逐句剧本 → 每句应景画面节点 → 合成成片.
+  const [musicMvOpen, setMusicMvOpen] = useState(false);
   // 电商大师 / 短剧大师 (masters.tsx): prominent entries in the
   // 工具 dropdown + 更多 menu + start cards.
   const [ecommerceMasterOpen, setEcommerceMasterOpen] = useState(false);
@@ -5733,6 +5738,7 @@ export function CanvasWorkspace({
     canvasAutoCloseRef.current?.cancelPending();
     setAgentOpen(true);
     setStudioOpen(false);
+    setMusicMvOpen(false);
     setRailPanel(null);
     setProjectMenu(false);
     if (signal) setAgentSignal({ ...signal, seq: Date.now() });
@@ -5742,6 +5748,7 @@ export function CanvasWorkspace({
     canvasAutoCloseRef.current?.cancelPending();
     setStudioOpen(true);
     setAgentOpen(false);
+    setMusicMvOpen(false);
     setRailPanel(null);
     setProjectMenu(false);
     setStartCardsOpen(false);
@@ -5750,6 +5757,17 @@ export function CanvasWorkspace({
   const closeAgentPanel = useCallback(() => {
     canvasAutoCloseRef.current?.cancelPending();
     setAgentOpen(false);
+  }, []);
+
+  const openMusicMv = useCallback(() => {
+    setMusicMvOpen(true);
+    setAgentOpen(false);
+    setStudioOpen(false);
+    setRailPanel(null);
+    setProjectMenu(false);
+    setStartCardsOpen(false);
+    setMoreMenuOpen(false);
+    setQuickToolsOpen(false);
   }, []);
 
   // Cancel a pending auto-close cleanly when the panel is closed by any
@@ -15486,6 +15504,8 @@ export function CanvasWorkspace({
                 onClick={() => openAgent({ focus: true })} />
               <MenuItem icon={<IconClapper size={15} />} label="打开短剧工作室" hint="大纲/三视图/分镜图/拼集"
                 onClick={openStudio} />
+              <MenuItem icon={<IconMusic size={15} />} label="打开音乐MV" hint="歌名/歌词逐句应景"
+                onClick={openMusicMv} />
               <MenuItem icon={<IconDownload size={15} />} label="导出 JSON"
                 onClick={() => { exportJson(); setProjectMenu(false); }} />
               <MenuItem icon={<IconUpload size={15} />} label="导入 JSON"
@@ -15522,7 +15542,7 @@ export function CanvasWorkspace({
             title to a menu icon so every entry stays visible and
             tappable at 360px. The container is pointer-events-none
             so its transparent span never blocks canvas drags. ---- */}
-        {!agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && !dragActive && (
+        {!agentOpen && !studioOpen && !musicMvOpen && !ecommerceMasterOpen && !dramaMasterOpen && !dragActive && (
           <>
             {quickToolsOpen && (
               <button type="button" aria-label="关闭工具菜单" onClick={() => setQuickToolsOpen(false)}
@@ -15540,6 +15560,13 @@ export function CanvasWorkspace({
               {quickToolsOpen && (
                 <div className="glass-strong glass-pop fixed inset-x-2 top-safe-offset-16 z-40 grid grid-cols-2 gap-1 rounded-[24px] p-2 sm:absolute sm:inset-x-auto sm:left-1/2 sm:top-full sm:mt-2 sm:w-[min(360px,calc(100vw-1rem))] sm:-translate-x-1/2"
                   role="menu" aria-label="工具菜单">
+                  <button type="button" role="menuitem" aria-label="打开音乐MV" title="音乐MV：输入歌名/歌词，逐句剧本分镜，每句应景画面，生成合成"
+                    onClick={openMusicMv}
+                    className="col-span-2 flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-violet-400 px-3 py-2 text-left text-sm font-semibold text-black transition hover:brightness-110">
+                    <IconMusic size={16} />
+                    音乐MV
+                    <span className="text-xs font-medium text-black/70">歌名/歌词逐句应景</span>
+                  </button>
                   <button type="button" role="menuitem" aria-label="打开电商大师" title="电商大师：套图9张构成/主图视频/主图优化/详情图/白底图，案例一键同款"
                     onClick={() => { setQuickToolsOpen(false); setEcommerceMasterOpen(true); }}
                     className="col-span-1 flex min-h-11 items-center gap-2 whitespace-nowrap rounded-2xl bg-amber-300 px-3 py-2 text-left text-sm font-semibold text-black transition hover:brightness-110">
@@ -15575,13 +15602,19 @@ export function CanvasWorkspace({
 
         {/* ---- top bar right group: 艺术字助手/短剧/Agent/Skill/待发布/更多；
             视图/工具/模式收进「更多」分组菜单，功能一个不少 ---- */}
-        {!agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && (
+        {!agentOpen && !studioOpen && !musicMvOpen && !ecommerceMasterOpen && !dramaMasterOpen && (
           <>
             {moreMenuOpen && (
               <button type="button" aria-label="关闭更多菜单" onClick={() => setMoreMenuOpen(false)}
                 className="pointer-events-auto fixed inset-0 z-20 cursor-default bg-transparent" />
             )}
             <div className="pointer-events-none flex min-w-max flex-1 items-center justify-end gap-0.5 sm:gap-1.5 xl:gap-2">
+              <button type="button" aria-label="打开音乐MV" title="音乐MV：输入歌名/歌词，逐句写剧本，每句一个应景画面节点，生成合成成片"
+                onClick={openMusicMv}
+                className="pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-violet-400 py-2 pl-1.5 pr-2 text-xs font-semibold text-black shadow-[0_10px_28px_rgba(167,139,250,0.4)] transition hover:brightness-110 active:scale-[0.98] sm:pl-2.5 sm:pr-3 xl:gap-1.5 xl:pl-3.5 xl:pr-4 xl:text-sm">
+                <span><IconMusic size={16} /></span>
+                {compactTop ? "MV" : "音乐MV"}
+              </button>
               <button type="button" aria-label="打开艺术字助手" title="艺术字助手：姓氏头像壁纸/艺术字海报/产品详情/直播展台/婚庆请柬/节日贺卡/店铺招牌/表情包改字，一键建节点直接生成"
                 onClick={() => { setMoreMenuOpen(false); setQuickToolsOpen(false); setArtTextOpen(true); }}
                 className="glass pointer-events-auto flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-full py-2 pl-0.5 pr-0.5 text-xs font-medium text-amber-100 transition hover:brightness-125 active:scale-[0.98] sm:pl-1.5 sm:pr-1.5 xl:gap-2 xl:pl-3 xl:pr-3.5 xl:text-sm">
@@ -15634,6 +15667,14 @@ export function CanvasWorkspace({
                     role="menu" aria-label="更多功能">
                     {/* 工具 */}
                     <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">大师</p>
+                    <button type="button" aria-label="打开音乐MV" aria-pressed={musicMvOpen}
+                      title="音乐MV：输入歌名/歌词，逐句写剧本，每句一个应景画面节点，生成合成成片+封面"
+                      onClick={openMusicMv}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl bg-violet-400/15 px-2.5 py-2 text-left text-sm font-medium text-violet-100 hover:bg-violet-400/25">
+                      <span className="text-violet-300"><IconMusic size={16} /></span>
+                      <span className="flex-1">音乐MV</span>
+                      <span className="text-xs text-violet-200/80">逐句应景</span>
+                    </button>
                     <button type="button" aria-label="打开电商大师" aria-pressed={ecommerceMasterOpen}
                       title="电商大师：套图9张构成（营销1细节2卖点2场景2人物2可调）/主图视频/主图优化发散稳定混合/详情图/白底图主体占比，案例一键同款"
                       onClick={() => { setMoreMenuOpen(false); setEcommerceMasterOpen(true); }}
@@ -16857,6 +16898,7 @@ export function CanvasWorkspace({
           locateNode(node);
         }}
         onOpenStudio={openStudio}
+        onOpenMusicMv={openMusicMv}
         showToast={showToast}
       />
 
@@ -16865,6 +16907,15 @@ export function CanvasWorkspace({
         canvasId={canvasId}
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
+        onStarted={(sessionId) => openAgent({ sessionId })}
+        showToast={showToast}
+      />
+
+      {/* ---------- 音乐MV settings panel ---------- */}
+      <MusicMvPanel
+        canvasId={canvasId}
+        open={musicMvOpen}
+        onClose={() => setMusicMvOpen(false)}
         onStarted={(sessionId) => openAgent({ sessionId })}
         showToast={showToast}
       />

@@ -126,6 +126,7 @@ import coverDanceStage from "./assets/plaza/dance-stage.jpg";
 import coverEnglishKids from "./assets/skills/english-kids.jpg";
 import coverFactory1980 from "./assets/plaza/factory-1980.jpg";
 import coverHeadphones from "./assets/plaza/headphones.jpg";
+import coverMvStage from "./assets/skills/mvstage.jpg";
 import coverHistoryScholar from "./assets/plaza/history-scholar.jpg";
 import coverMechaMonster from "./assets/plaza/mecha-monster.jpg";
 import coverOnetakeAlley from "./assets/plaza/onetake-alley.jpg";
@@ -561,6 +562,19 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
     coverAlt: "短剧工作室技能封面：八十年代工厂女主角",
     example: "做一集短剧：女主重生回1980年，退亲后重启倒闭的农机厂，第一集结尾留钩子。",
     placeholder: "一句话想法、粘贴剧本或小说，短剧工作室全自动成集…",
+  },
+  {
+    name: "音乐MV",
+    desc: "输入歌名/歌词逐句写剧本，每句一个应景画面，合成MV成片",
+    tags: ["音乐MV", "逐句应景"],
+    input: "歌名/歌词（可传主角图、歌曲）",
+    output: "逐句应景MV成片+封面",
+    duration: "副歌约40–80秒",
+    spec: "16:9/9:16 · 一句一镜",
+    cover: coverMvStage,
+    coverAlt: "音乐MV技能封面：舞台灯光下的演唱画面",
+    example: "用音乐MV做一条MV：歌名《起风了》，先查证歌词，副歌逐句写剧本，每句一个应景画面，女主角剧情演绎，16:9，歌词字幕开，全自动合成成片+封面。",
+    placeholder: "写歌名，或把歌词贴进来，音乐MV逐句应景开拍…",
   },
   {
     name: "电商套图",
