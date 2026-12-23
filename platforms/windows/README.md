@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.13.3（原项目独立版）
+# Muse无限画布 Windows 版 v0.13.4（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,6 +37,7 @@
 
 ## 版本记录
 
+- **v0.13.4（2026-12-23）**：同步安卓 v0.13.4：彻底去掉防爆破冷却倒计时（不再「请等待 XXs 后重试」，只在验证请求进行中显示「正在验证卡密…」；启动自动清理旧冷却记录并剥离加密信封 cooldown 字段）；保留双卡密服务器回退、旧 Ed25519 公钥与全部界面功能；Windows UA 更新为 MuseCanvasWindows/0.13.4。
 - **v0.13.3（2026-12-23）**：同步安卓 v0.13.3：卡密逻辑完整恢复 v0.13.0（Windows 允许名单恢复主域 + 腾讯云备用域双线回退；Windows UA 更新为 MuseCanvasWindows/0.13.3）；保留 v0.13.1/v0.13.2 全部界面与功能。
 - **v0.13.2（2026-12-23）**：同步安卓 v0.13.2：卡密接口恢复直连 https://license.chengshuting.eu.cc（Windows 端允许名单只保留该域名，不再请求 license-v2）；LICENSE_REQUIRE_ED25519_TOKEN = false（无 token 响应直接通过，带 token 仍严格验签）；取消长时间冷却并启动即清除旧冷却记录；Windows UA 更新为 MuseCanvasWindows/0.13.2；保留 v0.13.1 全部功能。
 - **v0.13.1（2026-12-23）**：同步安卓 v0.13.1：卡密验证切换到全新加固版服务器 license-v2（Windows 端允许名单只保留新域名），内置 Ed25519 公钥更新并开启强制验签（LICENSE_REQUIRE_ED25519_TOKEN = true，缺少有效签名令牌一律拒绝）；Windows UA 更新为 MuseCanvasWindows/0.13.1；保留 v0.13.0 手绘贴纸主题与全部功能。

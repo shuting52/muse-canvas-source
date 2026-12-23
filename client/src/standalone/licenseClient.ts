@@ -1,4 +1,9 @@
-// v0.11.3 — Hardened client licensing (防重签 / 加密存储 / 退避冷却 / Ed25519).
+// v0.13.4 — Hardened client licensing, anti-brute-force cooldown fully removed.
+// v0.13.4: the client-side 防爆破冷却倒计时 is completely gone:
+// LICENSE_BACKOFF_SECONDS = [], LICENSE_COOLDOWN_ENABLED = false,
+// recordActivateFailure never locks, readCooldownState always returns unlocked
+// and purges any legacy muse-canvas-license-cooldown-v1 record on startup.
+// v0.11.3 — Hardened client licensing (防重签 / 加密存储 / Ed25519).
 // v0.11.3: embeds the owner's real Ed25519 SPKI public key; any response that
 // carries a `token` field must pass strict Ed25519 signature + exp + mh checks.
 // Legacy responses WITHOUT `token` stay compatible while
@@ -53,13 +58,12 @@ export const LICENSE_REQUEST_TIMEOUT_MS = 12_000;
 export const LICENSE_MASK = "****";
 
 /**
- * v0.11.2: exponential backoff after consecutive failed `/activate` attempts
- * (3s → 10s → 30s → 60s → 300s). This is a client-side UX / anti-button-mash
- * speed bump; the real brute-force enforcement belongs on the hardened server
- * (/workspace/license-server-hardened Cloudflare Worker: IP + device locks,
- * 429 + Retry-After). Never rely on this client timer as security.
+ * v0.13.4: anti-brute-force cooldown disabled completely per the user's direct
+ * request. No waiting, no countdown, no persisted lock — the button is only
+ * briefly disabled while a single HTTP request is in flight (正在验证卡密…).
  */
-export const LICENSE_BACKOFF_SECONDS = [3, 10, 30, 60, 300] as const;
+export const LICENSE_BACKOFF_SECONDS: readonly number[] = [];
+export const LICENSE_COOLDOWN_ENABLED = false;
 
 /**
  * v0.11.3: the owner's REAL Ed25519 public key (SPKI DER, Base64) of the
@@ -424,13 +428,27 @@ export function emptyCooldownState(): LicenseCooldownState {
   return { failures: 0, lockedUntil: 0, updatedAt: 0 };
 }
 
-export function computeBackoffSeconds(consecutiveFailures: number): number {
-  if (!Number.isFinite(consecutiveFailures) || consecutiveFailures <= 0) return 0;
-  const idx = Math.min(
-    Math.floor(consecutiveFailures) - 1,
-    LICENSE_BACKOFF_SECONDS.length - 1,
-  );
-  return LICENSE_BACKOFF_SECONDS[Math.max(0, idx)]!;
+export function computeBackoffSeconds(_consecutiveFailures: number): number {
+  return 0; // v0.13.4: cooldown disabled
+}
+
+/**
+ * v0.13.4: delete any legacy cooldown record (plain localStorage or inside the
+ * AndroidKeyStore encrypted envelope) while preserving the license record.
+ */
+export function purgeLegacyCooldown(
+  storage: LicenseKeyValueStorage | null | undefined,
+): boolean {
+  if (!storage) return false;
+  try {
+    if (storage.getItem(LICENSE_COOLDOWN_STORAGE_KEY) !== null) {
+      storage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
+      return true;
+    }
+  } catch {
+    /* ignore: nothing to purge */
+  }
+  return false;
 }
 
 export function parseCooldownState(raw: string | null | undefined): LicenseCooldownState {
@@ -457,28 +475,16 @@ export function parseCooldownState(raw: string | null | undefined): LicenseCoold
 export function readCooldownState(
   storage: LicenseKeyValueStorage | null | undefined,
 ): LicenseCooldownState {
-  if (!storage) return emptyCooldownState();
-  try {
-    return parseCooldownState(storage.getItem(LICENSE_COOLDOWN_STORAGE_KEY));
-  } catch {
-    return emptyCooldownState();
-  }
+  // v0.13.4: cooldown disabled — always unlocked, and purge any legacy record.
+  purgeLegacyCooldown(storage);
+  return emptyCooldownState();
 }
 
 export function writeCooldownState(
-  storage: LicenseKeyValueStorage | null | undefined,
-  state: LicenseCooldownState,
+  _storage: LicenseKeyValueStorage | null | undefined,
+  _state: LicenseCooldownState,
 ): void {
-  if (!storage) return;
-  try {
-    if (state.failures <= 0 && state.lockedUntil <= 0) {
-      storage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
-    } else {
-      storage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, JSON.stringify(state));
-    }
-  } catch {
-    /* ignore: fall back to in-memory cooldown for this session */
-  }
+  // v0.13.4: no-op — the cooldown record is never written again.
 }
 
 export function cooldownRemainingMs(state: LicenseCooldownState, nowMs: number): number {
@@ -491,21 +497,17 @@ export function cooldownRemainingSeconds(state: LicenseCooldownState, nowMs: num
 }
 
 export function recordActivateFailure(
-  state: LicenseCooldownState,
+  _state: LicenseCooldownState,
   nowMs: number,
 ): LicenseCooldownState {
-  const failures = Math.max(0, Math.floor(state.failures)) + 1;
-  const backoffSec = computeBackoffSeconds(failures);
-  return { failures, lockedUntil: nowMs + backoffSec * 1000, updatedAt: nowMs };
+  // v0.13.4: never locks — lockedUntil stays 0.
+  return { failures: 0, lockedUntil: 0, updatedAt: nowMs };
 }
 
 export function resetCooldownState(nowMs = 0): LicenseCooldownState {
   return { failures: 0, lockedUntil: 0, updatedAt: nowMs };
 }
 
-export function formatCooldownWait(remainingSec: number): string {
-  return `请等待 ${Math.max(1, Math.ceil(remainingSec))}s 后重试`;
-}
 
 /* ------------------------------------------------------------------ */
 /* v0.11.2: Ed25519 session token verification (hardened Worker)      */
@@ -798,8 +800,9 @@ type LicenseStorageEnvelope = {
 
 /**
  * Wrap the Android native encrypted bridge (Keystore AES-256-GCM) as a key-value
- * storage for LicenseManager. A single native record holds the license JSON and
- * the cooldown JSON; older plain license JSON is read transparently.
+ * storage for LicenseManager. The native record holds the license JSON; any
+ * legacy cooldown field is stripped on startup (v0.13.4) while the license is
+ * preserved. Older plain license JSON is read transparently.
  */
 export function createNativeLicenseStorage(
   bridge: NativeLicenseStorageBridge | null | undefined,
@@ -829,7 +832,17 @@ export function createNativeLicenseStorage(
         const o = parsed as Record<string, unknown>;
         if (o.v === 1 || "license" in o || "cooldown" in o) {
           env.license = typeof o.license === "string" ? o.license : null;
-          env.cooldown = typeof o.cooldown === "string" ? o.cooldown : null;
+          // v0.13.4: cooldown disabled — drop the field and rewrite the
+          // envelope without it (license record preserved untouched).
+          const hadCooldown = "cooldown" in o && o.cooldown !== null && o.cooldown !== undefined;
+          env.cooldown = null;
+          if (hadCooldown) {
+            try {
+              bridge.saveLicenseRecord!(JSON.stringify(env));
+            } catch {
+              /* ignore: in-memory copy stays stripped for this session */
+            }
+          }
           return;
         }
         // Plain license JSON record written directly (v0.11.2 pre-envelope).
@@ -855,7 +868,8 @@ export function createNativeLicenseStorage(
     getItem(key: string): string | null {
       ensureLoaded();
       if (key === LICENSE_STORAGE_KEY) return env.license;
-      if (key === LICENSE_COOLDOWN_STORAGE_KEY) return env.cooldown;
+      // v0.13.4: cooldown entry is never exposed again.
+      if (key === LICENSE_COOLDOWN_STORAGE_KEY) return null;
       return null;
     },
     setItem(key: string, value: string): void {
@@ -864,10 +878,8 @@ export function createNativeLicenseStorage(
       if (key === LICENSE_STORAGE_KEY) {
         env.license = v;
         persist();
-      } else if (key === LICENSE_COOLDOWN_STORAGE_KEY) {
-        env.cooldown = v;
-        persist();
       }
+      // v0.13.4: LICENSE_COOLDOWN_STORAGE_KEY writes are ignored.
     },
     removeItem(key: string): void {
       ensureLoaded();
@@ -969,21 +981,15 @@ export function migrateLegacyLicenseStorage(
     }
   }
 
+  // v0.13.4: cooldown disabled — never migrate a cooldown record; delete any
+  // leftover plaintext cooldown and strip any cooldown inside the native store.
   let rawCooldown: string | null = null;
   try {
     rawCooldown = legacyStorage.getItem(LICENSE_COOLDOWN_STORAGE_KEY);
   } catch {
     rawCooldown = null;
   }
-  if (rawCooldown) {
-    try {
-      if (!targetStorage.getItem(LICENSE_COOLDOWN_STORAGE_KEY)) {
-        targetStorage.setItem(LICENSE_COOLDOWN_STORAGE_KEY, rawCooldown);
-        result.migratedCooldown = true;
-      }
-    } catch {
-      /* ignore */
-    }
+  if (rawCooldown !== null) {
     try {
       legacyStorage.removeItem(LICENSE_COOLDOWN_STORAGE_KEY);
       result.removedPlaintextCooldown = true;
@@ -991,6 +997,7 @@ export function migrateLegacyLicenseStorage(
       /* ignore */
     }
   }
+  purgeLegacyCooldown(targetStorage);
   return result;
 }
 
@@ -1192,7 +1199,6 @@ export class LicenseManager {
   private lastError = "";
   private integrityOk: boolean;
   private requireEd25519Token: boolean;
-  private cooldownMemory: LicenseCooldownState = emptyCooldownState();
   private listeners = new Set<(snap: LicenseSnapshot) => void>();
 
   constructor(opts: LicenseManagerOptions) {
@@ -1208,6 +1214,8 @@ export class LicenseManager {
     this.integrityOk = opts.integrityOk !== false;
     this.requireEd25519Token = opts.requireEd25519Token ?? LICENSE_REQUIRE_ED25519_TOKEN;
     if (opts.onChange) this.listeners.add(opts.onChange);
+    // v0.13.4: purge any leftover anti-brute-force cooldown on startup.
+    purgeLegacyCooldown(this.storage);
     this.hydrateFromStorage();
   }
 
@@ -1256,21 +1264,6 @@ export class LicenseManager {
     this.reason = "";
   }
 
-  /* ---- v0.11.2 cooldown helpers (persisted across refreshes) ---- */
-
-  private getCooldown(): LicenseCooldownState {
-    if (this.storage) {
-      this.cooldownMemory = readCooldownState(this.storage);
-      return this.cooldownMemory;
-    }
-    return this.cooldownMemory;
-  }
-
-  private setCooldown(state: LicenseCooldownState): void {
-    this.cooldownMemory = state;
-    if (this.storage) writeCooldownState(this.storage, state);
-  }
-
 
   private redactMessage(
     message: string,
@@ -1304,7 +1297,6 @@ export class LicenseManager {
   }
 
   getSnapshot(): LicenseSnapshot {
-    const cd = this.getCooldown();
     return {
       licensed:
         this.integrityOk && !this.needsGate && this.license?.status === "valid",
@@ -1316,9 +1308,10 @@ export class LicenseManager {
       verifying: this.verifying,
       lastError: this.lastError,
       integrityOk: this.integrityOk,
-      cooldownUntil: cd.lockedUntil,
-      cooldownFailures: cd.failures,
-      cooldownRemainingSec: cooldownRemainingSeconds(cd, this.now()),
+      // v0.13.4: cooldown removed — always unlocked.
+      cooldownUntil: 0,
+      cooldownFailures: 0,
+      cooldownRemainingSec: 0,
     };
   }
 
@@ -1522,15 +1515,9 @@ export class LicenseManager {
       this.emit();
       return this.getSnapshot();
     }
-    // v0.11.2: anti-brute-force cooldown (persisted across refreshes).
-    const cooldown = this.getCooldown();
-    const remainingMs = cooldownRemainingMs(cooldown, this.now());
-    if (remainingMs > 0) {
-      const waitSec = Math.ceil(remainingMs / 1000);
-      this.lastError = formatCooldownWait(waitSec);
-      this.emit();
-      return this.getSnapshot();
-    }
+    // v0.13.4: no cooldown / no waiting — only avoid a duplicate concurrent
+    // HTTP request while one activation is actively in flight.
+    if (this.verifying) return this.getSnapshot();
     // Remember an existing same-machine valid license so a typo while
     //「更换卡密」never locks a paying user out of the app.
     const prevValid =
@@ -1555,13 +1542,8 @@ export class LicenseManager {
       };
     }
     this.verifying = false;
-    const unlocked = await this.applyServerResult(key, res);
-    // Reset the backoff only on a real, verified activation; otherwise grow it.
-    if (unlocked && !res.networkError) {
-      this.setCooldown(resetCooldownState(this.now()));
-    } else {
-      this.setCooldown(recordActivateFailure(this.getCooldown(), this.now()));
-    }
+    await this.applyServerResult(key, res);
+    // v0.13.4: cooldown disabled — failures never lock or delay a retry.
     if (!this.getSnapshot().licensed && prevValid) {
       // New key rejected / unreachable: keep the existing valid license
       // cached; the gate stays open with the honest error until cancelled.
