@@ -95,21 +95,15 @@ class MuseAuthActivity : Activity() {
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
 
-        // v0.13.5: full-screen Muse.ai login page — the bulky top header
-        // (title/subtitle/primary CTA/2×2 action grid) is gone. The WebView gets
-        // the whole screen with a dark status bar matching Muse.ai's dark
-        // login screen; only a tiny floating × pill sits in the top-right
-        // corner so the user can always exit. Login is still detected
-        // automatically and returns silently.
-        window.statusBarColor = Color.parseColor("#1B1C1E")
-        window.navigationBarColor = Color.parseColor("#0D1424")
-        runCatching {
-            window.decorView.systemUiVisibility =
-                window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-        }
-
+        // v0.13.9: full-screen Muse.ai login page. While the external site is
+        // still loading, the wrapper uses our own soft neutral warm-sky
+        // (#D7DCE2) with light system-bar icons — no dark flash from our UI.
+        // Once Muse.ai's own dark login page lands (onPageFinished) the bars
+        // and root tint switch to Muse's dark palette (#1B1C1E / #0D1424) so
+        // the page chrome matches the external site, as before.
+        applyMusePageChrome(loaded = false)
         root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#1B1C1E"))
+            setBackgroundColor(Color.parseColor("#D7DCE2"))
         }
         webView = WebView(this)
         configureWebView(webView)
@@ -130,7 +124,12 @@ class MuseAuthActivity : Activity() {
                 } catch (_: Exception) { true }
             }
 
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                applyMusePageChrome(loaded = false)
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
+                applyMusePageChrome(loaded = true)
                 CookieManager.getInstance().flush()
                 // Only probe once the user has actually left the login / OTP
                 // pages and landed on a normal muse.ai page (/, /s/...,
@@ -223,6 +222,25 @@ class MuseAuthActivity : Activity() {
             it.startsWith("https://muse.ai")
         } ?: MUSE_ORIGIN
         webView.loadUrl(startUrl)
+    }
+
+    /** v0.13.9: light wrapper chrome while loading, Muse.ai dark page chrome once loaded. */
+    private fun applyMusePageChrome(loaded: Boolean) {
+        runCatching {
+            if (loaded) {
+                window.statusBarColor = Color.parseColor("#1B1C1E")
+                window.navigationBarColor = Color.parseColor("#0D1424")
+                window.decorView.systemUiVisibility =
+                    window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                if (::root.isInitialized) root.setBackgroundColor(Color.parseColor("#1B1C1E"))
+            } else {
+                window.statusBarColor = Color.parseColor("#D7DCE2")
+                window.navigationBarColor = Color.parseColor("#D7DCE2")
+                window.decorView.systemUiVisibility =
+                    window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                if (::root.isInitialized) root.setBackgroundColor(Color.parseColor("#D7DCE2"))
+            }
+        }
     }
 
     private fun configureWebView(view: WebView) {
