@@ -1,6 +1,7 @@
 package com.kyant.backdrop.shadow
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawOutline
@@ -76,6 +77,11 @@ internal class ShadowNode(
         val shadowLayer = shadowLayer
         if (shadowLayer != null) {
             val size = size
+            // v0.12.2: isSpecified FIRST — Size.Unspecified throws on .width/.height.
+            if (!size.isSpecified || size.width <= 0f || size.height <= 0f) {
+                drawContent()
+                return
+            }
             val density: Density = this
             val layoutDirection = layoutDirection
 

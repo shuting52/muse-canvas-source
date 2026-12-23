@@ -4,6 +4,7 @@ import androidx.annotation.FloatRange
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -55,6 +56,7 @@ interface HighlightStyle {
         ): RuntimeShader? {
             return if (isRuntimeShaderSupported()) {
                 runCatching {
+                    if (!size.isSpecified) return null
                     runtimeShaderCache.obtainRuntimeShader(
                         "Default",
                         DefaultHighlightShaderString
@@ -87,6 +89,7 @@ interface HighlightStyle {
         ): RuntimeShader? {
             return if (isRuntimeShaderSupported()) {
                 runCatching {
+                    if (!size.isSpecified) return null
                     runtimeShaderCache.obtainRuntimeShader(
                         "Ambient",
                         AmbientHighlightShaderString
@@ -118,6 +121,8 @@ interface HighlightStyle {
 
 private fun DrawScope.getCornerRadii(shape: Shape): FloatArray {
     val size = size
+    // v0.12.2: never touch minDimension while Size is Unspecified.
+    if (!size.isSpecified) return FloatArray(4)
     val maxRadius = if (size.minDimension.isFinite()) (size.minDimension / 2f).coerceAtLeast(0f) else 0f
     return runCatching {
         val shape = shape as? CornerBasedShape ?: return@runCatching FloatArray(4) { maxRadius }

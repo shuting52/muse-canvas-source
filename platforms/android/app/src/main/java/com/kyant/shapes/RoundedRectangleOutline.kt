@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.util.fastCoerceIn
@@ -13,6 +14,7 @@ internal fun roundedRectangleOutline(
     radius: Float,
     style: RoundedCornerStyle
 ): Outline {
+    if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
     val width = size.width
     val height = size.height
     val maxRadius = size.minDimension * 0.5f
@@ -51,6 +53,7 @@ internal fun roundedRectangleOutline(
     bottomLeft: Float,
     style: RoundedCornerStyle
 ): Outline {
+    if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
     val width = size.width
     val height = size.height
     val maxRadius = size.minDimension * 0.5f
@@ -94,6 +97,7 @@ private fun continuousCurvatureRoundedRectanglePath(
     radius: Float,
     path: Path? = null
 ): Path {
+    if (!size.isSpecified) return path ?: Path()
     val width = size.width
     val height = size.height
     val path = path?.apply { rewind() } ?: Path()
@@ -196,6 +200,7 @@ private fun continuousCurvatureRoundedRectanglePath(
     bottomLeft: Float,
     path: Path? = null
 ): Path {
+    if (!size.isSpecified) return path ?: Path()
     val width = size.width
     val height = size.height
     val path = path?.apply { rewind() } ?: Path()

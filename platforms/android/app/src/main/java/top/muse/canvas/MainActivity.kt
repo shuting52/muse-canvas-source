@@ -1021,6 +1021,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { NativeHomeController.nativeVisibleNow = false }
+        runCatching { com.kyant.backdrop.onBackdropFailure = null }
         nativeHome = null
         try {
             nativeWs?.shutdown()

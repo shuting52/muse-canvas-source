@@ -3,6 +3,7 @@ package com.kyant.backdrop.internal
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Density
@@ -27,6 +28,9 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
             layoutDirection: LayoutDirection,
             density: Density
         ): Outline {
+            // v0.12.2: Size.Unspecified throws on .width/.height — bail out with
+            // an empty rectangle BEFORE reading any dimension.
+            if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
             // v0.12.1: any shape/outline failure (NaN radius, degenerate size…)
             // falls back to a plain rectangle instead of crashing the draw pass.
             return runCatching {
@@ -44,8 +48,8 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
 
                 _outline!!
             }.getOrElse {
-                val w = if (size.width.isFinite()) size.width.coerceAtLeast(0f) else 0f
-                val h = if (size.height.isFinite()) size.height.coerceAtLeast(0f) else 0f
+                val w = if (size.isSpecified && size.width.isFinite()) size.width.coerceAtLeast(0f) else 0f
+                val h = if (size.isSpecified && size.height.isFinite()) size.height.coerceAtLeast(0f) else 0f
                 Outline.Rectangle(Rect(0f, 0f, w, h))
             }
         }

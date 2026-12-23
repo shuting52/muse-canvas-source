@@ -71,6 +71,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -146,6 +147,8 @@ fun GlassIcon(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier.size(size)) {
+        // v0.12.2: never read .width/.height while Size is Unspecified.
+        if (!this.size.isSpecified || this.size.width <= 0f || this.size.height <= 0f) return@Canvas
         val w = this.size.width
         val h = this.size.height
         val sw = w * 0.095f
@@ -550,7 +553,8 @@ private fun AtmosphericCanvas(modifier: Modifier = Modifier) {
     )
     Canvas(modifier) {
         // Guard: zero-size first layout pass would create degenerate gradients.
-        if (size.width <= 0f || size.height <= 0f) return@Canvas
+        // v0.12.2: isSpecified MUST be checked before reading size.width/height.
+        if (!size.isSpecified || size.width <= 0f || size.height <= 0f) return@Canvas
         // Luminous soft light-blue / sky-white floor.
         drawRect(
             brush = Brush.linearGradient(

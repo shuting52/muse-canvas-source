@@ -3,6 +3,7 @@ package com.kyant.shapes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -24,6 +25,7 @@ data object Rectangle : RoundedRectangularShape {
     }
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
         return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))
     }
 

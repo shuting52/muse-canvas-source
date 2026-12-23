@@ -2,6 +2,8 @@ package com.kyant.shapes
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -36,6 +38,7 @@ class UnevenRoundedRectangle(
         layoutDirection: LayoutDirection,
         density: Density
     ): RoundedRectangularShape.Corners {
+        if (!size.isSpecified) return RoundedRectangularShape.Corners(0f, 0f, 0f, 0f)
         val maxRadius = size.minDimension * 0.5f
         val topStart = with(density) { cornerRadii.topStart.toPx() }.fastCoerceIn(0f, maxRadius)
         val topEnd = with(density) { cornerRadii.topEnd.toPx() }.fastCoerceIn(0f, maxRadius)
@@ -71,6 +74,7 @@ class UnevenRoundedRectangle(
     }
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
         val corners = corners(size, layoutDirection, density)
         return roundedRectangleOutline(
             size = size,

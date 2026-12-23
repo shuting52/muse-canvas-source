@@ -1,6 +1,9 @@
 // v0.12.0 — Native Jetpack Compose + Backdrop 2.0.1 Liquid Glass Home host.
 // v0.12.1 — crash hardening: safe-mode fallback to the WebView home when the
 //           native Compose layer fails to initialise or throws at runtime.
+// v0.12.2 — hotfix: flip nativeVisibleNow before the first Compose frame so a
+//           native-stage crash triggers safe mode; wire onBackdropFailure into
+//           CrashGuard.recordNonFatal; contain composition failures.
 //
 // Owns the ComposeView overlay above the WebView, reacts to WebView snapshot
 // pushes, dispatches Compose user actions back into the page and handles the
@@ -22,6 +25,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import com.kyant.backdrop.onBackdropFailure
 import org.json.JSONObject
 import java.io.File
 
@@ -51,21 +55,46 @@ class NativeHomeController(
         setContent {
             val snap = snapshotState.value
             if (snap != null) {
-                NativeHomeApp(
-                    snapshot = snap,
-                    keepAliveOn = keepAliveState,
-                    batteryExempt = batteryExemptState,
-                    tabIndex = tabIndexState,
-                    onTabSelected = { index ->
-                        if (index in 0..2) tabIndexState = index
-                    },
-                    onUiAction = { action -> handleUiAction(action) },
-                )
+                // v0.12.2: mark the native stage BEFORE composing content — any
+                // Compose / Backdrop crash must be attributed to the native layer
+                // so CrashGuard enables WebView safe mode on the next launch.
+                NativeHomeController.nativeVisibleNow = true
+                runCatching {
+                    NativeHomeApp(
+                        snapshot = snap,
+                        keepAliveOn = keepAliveState,
+                        batteryExempt = batteryExemptState,
+                        tabIndex = tabIndexState,
+                        onTabSelected = { index ->
+                            if (index in 0..2) tabIndexState = index
+                        },
+                        onUiAction = { action -> handleUiAction(action) },
+                    )
+                }.onFailure { t ->
+                    // v0.12.2: a composition/attach failure degrades to the
+                    // WebView home instead of killing the process.
+                    runCatching { fallbackToWeb("compose", t) }
+                }
             }
         }
     }
 
+    private val reportedBackdropFailures = mutableSetOf<String>()
+
     init {
+        // v0.12.2: glass-effect failures are caught inside com.kyant.backdrop and
+        // reported here so CrashGuard can record the non-fatal degradation.
+        runCatching {
+            onBackdropFailure = { tag, throwable ->
+                val key = "$tag:${throwable.javaClass.name}:${throwable.message ?: ""}"
+                val firstTime = synchronized(reportedBackdropFailures) {
+                    reportedBackdropFailures.add(key)
+                }
+                if (firstTime) {
+                    CrashGuard.recordNonFatal(activity, "Backdrop/$tag", throwable)
+                }
+            }
+        }
         parent.addView(
             composeView,
             ViewGroup.LayoutParams(
@@ -79,10 +108,14 @@ class NativeHomeController(
     fun onSnapshot(json: String) {
         if (failed) return
         val parsed = runCatching { NativeHomeSnapshot.parse(json) }.getOrNull() ?: return
+        val show = parsed.nativeHomeVisible
         runCatching {
+            // v0.12.2: flip nativeVisibleNow BEFORE writing snapshotState so a
+            // crash during the very first Compose frame/attach is attributed to
+            // the native stage (CrashGuard safe mode) instead of "WebView 阶段".
+            if (show) nativeVisibleNow = true
             snapshotState.value = parsed
             refreshNativeState()
-            val show = parsed.nativeHomeVisible
             if (show != isVisible) {
                 isVisible = show
                 nativeVisibleNow = show

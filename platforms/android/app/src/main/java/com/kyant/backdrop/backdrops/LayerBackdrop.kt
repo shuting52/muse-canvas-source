@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -63,7 +64,10 @@ class LayerBackdrop internal constructor(
                         // TODO: outer transformations lead to wrong position calculation
                         coordinates.positionInWindow() - layerCoordinates.positionInWindow()
                     }
-                translate(-offset.x, -offset.y)
+                // v0.12.2: Offset.x/.y throw when Offset is Unspecified.
+                if (offset.isSpecified) {
+                    translate(-offset.x, -offset.y)
+                }
             }) {
                 drawLayer(graphicsLayer)
             }

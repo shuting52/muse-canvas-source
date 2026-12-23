@@ -187,11 +187,18 @@ object CrashGuard {
     fun showPendingDialogIfAny(activity: Activity) {
         val pending = takePendingForDisplay(activity) ?: return
         val safeMode = isNativeSafeMode(activity)
+        val degraded = pending.startsWith("【已自动降级】")
         runCatching {
-            val builder = AlertDialog.Builder(activity)
+            // v0.12.2: explicit light dialog theme — AppTheme is a dark Material
+            // theme whose accent (#2D2A26) made the buttons nearly invisible on
+            // Vivo OriginOS. The light dialog gives dark text + blue buttons.
+            val builder = AlertDialog.Builder(activity, R.style.CrashDialogTheme)
                 .setTitle(
-                    if (safeMode) "上次闪退了 · 已切换 WebView 兼容界面"
-                    else "上次闪退了"
+                    when {
+                        safeMode -> "上次闪退了 · 已切换 WebView 兼容界面"
+                        degraded -> "上次有功能已自动降级"
+                        else -> "上次闪退了"
+                    }
                 )
                 .setMessage(pending)
                 .setPositiveButton("复制报错") { dialog, _ ->

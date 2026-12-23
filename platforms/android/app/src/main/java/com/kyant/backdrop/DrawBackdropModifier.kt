@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -285,8 +286,9 @@ private class DrawBackdropNode(
 
     private val drawBackdropLayer: DrawScope.() -> Unit = {
         val layer = graphicsLayer
+        // v0.12.2: check isSpecified BEFORE reading .width/.height on any Size.
         val validSize =
-            size.width > 0f && size.height > 0f && size.width.isFinite() && size.height.isFinite()
+            size.isSpecified && size.width > 0f && size.height > 0f && size.width.isFinite() && size.height.isFinite()
         if (validSize && layer != null) {
             val padding = padding
 
@@ -303,13 +305,15 @@ private class DrawBackdropNode(
                     block = recordBackdropBlock
                 )
                 true
-            }.getOrDefault(false)
+            }.onFailure { t -> reportBackdropFailure("drawBackdropLayer", t) }.getOrDefault(false)
 
             if (recorded) {
                 layer.topLeft =
                     if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
                     else IntOffset.Zero
-                runCatching { drawLayer(layer) }
+                runCatching { drawLayer(layer) }.onFailure { t ->
+                    reportBackdropFailure("drawLayer", t)
+                }
             }
         }
     }
@@ -329,12 +333,12 @@ private class DrawBackdropNode(
             if (effectScope.update(this)) {
                 updateEffects()
             }
-        }
+        }.onFailure { t -> reportBackdropFailure("draw/update", t) }
 
         onDrawBehind?.invoke(this)
         // v0.12.1: any failure in the glass backdrop must never take the app
         // down; the translucent surface + content still draw below.
-        runCatching { drawBackdropLayer() }
+        runCatching { drawBackdropLayer() }.onFailure { t -> reportBackdropFailure("draw/backdropLayer", t) }
         onDrawSurface?.invoke(this)
         drawContent()
         onDrawFront?.invoke(this)
@@ -371,17 +375,35 @@ private class DrawBackdropNode(
     }
 
     private fun observeEffects() {
-        observeReads { updateEffects() }
+        // v0.12.2: observeReads runs updateEffects() immediately during
+        // onAttach() (before layout), so every failure must stay contained.
+        runCatching {
+            observeReads {
+                runCatching { updateEffects() }.onFailure { t ->
+                    reportBackdropFailure("observeEffects", t)
+                }
+            }
+        }.onFailure { t -> reportBackdropFailure("observeReads", t) }
     }
 
     private fun updateEffects() {
         if (!isRenderEffectSupported()) return
 
-        // v0.12.1: onAttach runs before the first draw, when size is still
-        // Size.Unspecified (NaN). Do NOT upload NaN uniforms / build RenderEffects
-        // until a real positive size exists.
-        val w = effectScope.size.width
-        val h = effectScope.size.height
+        // v0.12.2 CRITICAL FIX: onAttach() → observeEffects() → updateEffects()
+        // runs BEFORE the first draw, when effectScope.size is still
+        // Size.Unspecified. Reading `Size.width` / `Size.height` on
+        // Size.Unspecified throws IllegalStateException("Size is unspecified")
+        // — that was the exact v0.12.1 launch crash (CrashGuard stack:
+        // DrawBackdropNode.updateEffects). ALWAYS check isSpecified BEFORE
+        // reading .width/.height/.minDimension/.isEmpty().
+        val effectSize = effectScope.size
+        if (!effectSize.isSpecified) {
+            runCatching { graphicsLayer?.renderEffect = null }
+            padding = 0f
+            return
+        }
+        val w = effectSize.width
+        val h = effectSize.height
         if (!w.isFinite() || !h.isFinite() || w <= 0f || h <= 0f) {
             runCatching { graphicsLayer?.renderEffect = null }
             padding = 0f
@@ -392,27 +414,34 @@ private class DrawBackdropNode(
             effectScope.apply(effects)
             graphicsLayer?.renderEffect = effectScope.renderEffect
             padding = effectScope.padding
-        }.onFailure {
+        }.onFailure { t ->
             runCatching { graphicsLayer?.renderEffect = null }
             padding = 0f
+            reportBackdropFailure("updateEffects", t)
         }
     }
 
     override fun onAttach() {
-        val graphicsContext = requireGraphicsContext()
-        graphicsLayer = graphicsContext.createGraphicsLayer()
-
-        observeEffects()
+        runCatching {
+            val graphicsContext = requireGraphicsContext()
+            graphicsLayer = graphicsContext.createGraphicsLayer()
+            observeEffects()
+        }.onFailure { t ->
+            graphicsLayer = null
+            reportBackdropFailure("onAttach", t)
+        }
     }
 
     override fun onDetach() {
-        val graphicsContext = requireGraphicsContext()
-        graphicsLayer?.let { layer ->
-            graphicsContext.releaseGraphicsLayer(layer)
-            graphicsLayer = null
-        }
+        runCatching {
+            val graphicsContext = requireGraphicsContext()
+            graphicsLayer?.let { layer ->
+                graphicsContext.releaseGraphicsLayer(layer)
+                graphicsLayer = null
+            }
+        }.onFailure { t -> reportBackdropFailure("onDetach", t) }
 
-        effectScope.reset()
+        runCatching { effectScope.reset() }
         layoutCoordinates = null
         exportedBackdrop?.layerCoordinates = null
     }

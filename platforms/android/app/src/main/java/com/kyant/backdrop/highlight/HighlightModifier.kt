@@ -1,6 +1,7 @@
 package com.kyant.backdrop.highlight
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -95,6 +96,10 @@ internal class HighlightNode(
         val highlightLayer = highlightLayer
         if (highlightLayer != null) {
             val size = size
+            // v0.12.2: isSpecified FIRST before reading .width/.height.
+            if (!size.isSpecified || size.width <= 0f || size.height <= 0f) {
+                return
+            }
             val density: Density = this
             val layoutDirection = layoutDirection
 
@@ -157,7 +162,8 @@ internal class HighlightNode(
 
     private fun DrawScope.configurePaint(highlight: Highlight) {
         paint.color = highlight.style.color
-        paint.strokeWidth = ceil(highlight.width.toPx().fastCoerceAtMost(size.minDimension / 2f)) * 2f
+        val halfMin = if (size.isSpecified) size.minDimension / 2f else 0f
+        paint.strokeWidth = ceil(highlight.width.toPx().fastCoerceAtMost(halfMin)) * 2f
         paint.blur(highlight.blurRadius.toPx())
         if (isRuntimeShaderSupported()) {
             // v0.12.1: a shader compile/uniform failure leaves paint without a

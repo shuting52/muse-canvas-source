@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
@@ -60,6 +61,7 @@ private data class LerpRoundedRectangle(
         layoutDirection: LayoutDirection,
         density: Density
     ): RoundedRectangularShape.Corners {
+        if (!size.isSpecified) return RoundedRectangularShape.Corners(0f, 0f, 0f, 0f)
         val startCorners = start.corners(size, layoutDirection, density)
         val stopCorners = stop.corners(size, layoutDirection, density)
         return if (startCorners == stopCorners) {
@@ -80,6 +82,7 @@ private data class LerpRoundedRectangle(
     }
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (!size.isSpecified) return Outline.Rectangle(Rect.Zero)
         val corners = corners(size, layoutDirection, density)
         if (style == null) {
             return Outline.Rectangle(Rect(0f, 0f, size.width, size.height))

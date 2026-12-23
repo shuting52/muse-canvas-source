@@ -6,4 +6,10 @@
         <item name="android:navigationBarColor">#FFFDF7</item>
         <item name="android:colorAccent">#2D2A26</item>
     </style>
+    <!-- v0.12.2: explicit LIGHT dialog theme for CrashGuard so 关闭 / 复制报错
+         stay crisp dark-on-light on Vivo OriginOS (AppTheme is a dark Material
+         theme with a near-black accent -> dark text on dark gray before). -->
+    <style name="CrashDialogTheme" parent="android:Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">#0F7AF5</item>
+    </style>
 </resources>

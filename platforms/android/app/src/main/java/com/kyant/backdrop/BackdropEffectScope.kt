@@ -1,6 +1,7 @@
 package com.kyant.backdrop
 
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -20,6 +21,14 @@ sealed interface BackdropEffectScope : Density, RuntimeShaderCache {
     var renderEffect: RenderEffect?
 }
 
+/**
+ * v0.12.2: Size.Unspecified throws IllegalStateException("Size is unspecified")
+ * when .width / .height / .minDimension / .isEmpty() is read. Always verify
+ * isSpecified FIRST (short-circuits before touching any dimension).
+ */
+internal val Size.isSpecifiedAndPositive: Boolean
+    get() = isSpecified && width.isFinite() && height.isFinite() && width > 0f && height > 0f
+
 internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeShaderCache {
 
     override var density: Float = 1f
@@ -38,18 +47,22 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     fun update(scope: DrawScope): Boolean {
         val newDensity = scope.density
         val newFontScale = scope.fontScale
+        // v0.12.2: never adopt an unspecified Size into the effect scope — and
+        // never read its dimensions. `newSize != size` only compares packed
+        // bits, and is short-circuited by isSpecified anyway.
         val newSize = scope.size
+        val hasSpecifiedSize = newSize.isSpecified
         val newLayoutDirection = scope.layoutDirection
 
         val changed = newDensity != density ||
                 newFontScale != fontScale ||
-                newSize != size ||
+                (hasSpecifiedSize && newSize != size) ||
                 newLayoutDirection != layoutDirection
 
         if (changed) {
             density = newDensity
             fontScale = newFontScale
-            size = newSize
+            if (hasSpecifiedSize) size = newSize
             layoutDirection = newLayoutDirection
         }
 

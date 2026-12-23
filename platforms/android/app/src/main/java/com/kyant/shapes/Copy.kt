@@ -3,6 +3,7 @@ package com.kyant.shapes
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified as isSizeSpecified
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -62,6 +63,7 @@ private data class CopyRoundedRectangle(
         layoutDirection: LayoutDirection,
         density: Density
     ): RoundedRectangularShape.Corners {
+        if (!size.isSizeSpecified) return shape.corners(size, layoutDirection, density)
         val corners = shape.corners(size, layoutDirection, density)
         val maxRadius = size.minDimension * 0.5f
 
@@ -96,6 +98,7 @@ private data class CopyRoundedRectangle(
     }
 
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        if (!size.isSizeSpecified) return shape.createOutline(size, layoutDirection, density)
         val corners = corners(size, layoutDirection, density)
         return roundedRectangleOutline(
             size = size,

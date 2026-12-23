@@ -9,3 +9,19 @@ fun isRenderEffectSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_
 
 @ChecksSdkIntAtLeast(Build.VERSION_CODES.TIRAMISU)
 fun isRuntimeShaderSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+/**
+ * v0.12.2 — non-fatal failure hook for degraded glass effects.
+ *
+ * A GPU / RenderEffect / RuntimeShader failure no longer crashes the draw pass;
+ * it is caught and reported here so the host app can log it through CrashGuard
+ * (recordNonFatal) without interrupting the user.
+ */
+@Volatile
+var onBackdropFailure: ((tag: String, throwable: Throwable) -> Unit)? = null
+
+internal fun reportBackdropFailure(tag: String, throwable: Throwable?) {
+    runCatching {
+        onBackdropFailure?.invoke(tag, throwable ?: IllegalStateException(tag))
+    }
+}
