@@ -441,8 +441,34 @@ class MainActivity : Activity() {
                         MuseAccountPool.backupAndClearForFreshLogin(this@MainActivity)
                         val intent = Intent(this@MainActivity, MuseAuthActivity::class.java)
                         intent.putExtra("addAccount", true)
+                        pendingReloginAccountId = ""
                         startActivityForResult(intent, REQ_MUSE_POOL_LOGIN)
                     } catch (e: Exception) {
+                        toast("打不开 Muse.ai 登录：${e.message}")
+                    }
+                }
+            }
+
+            /**
+             * v0.13.6 「重新登录」: same backup + clear + full-screen login sheet as
+             * 「+ 登录新账号」, but tagged with the pool account id so the login result
+             * updates THAT account in place (same label / order) instead of adding a
+             * duplicate account. Pool credentials live in the page's localStorage and
+             * are never touched here — only the login WebView's CookieManager jar is
+             * cleared (and restored from the backup if the user closes the sheet).
+             */
+            @android.webkit.JavascriptInterface
+            fun openMuseReloginForPool(accountId: String) {
+                runOnUiThread {
+                    try {
+                        MuseAccountPool.backupAndClearForFreshLogin(this@MainActivity)
+                        val intent = Intent(this@MainActivity, MuseAuthActivity::class.java)
+                        intent.putExtra("addAccount", true)
+                        intent.putExtra("reloginAccountId", accountId)
+                        pendingReloginAccountId = accountId
+                        startActivityForResult(intent, REQ_MUSE_POOL_LOGIN)
+                    } catch (e: Exception) {
+                        pendingReloginAccountId = ""
                         toast("打不开 Muse.ai 登录：${e.message}")
                     }
                 }
@@ -901,12 +927,17 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_MUSE_POOL_LOGIN) {
+            // v0.13.6: a relogin result carries the target account id either in the
+            // returned intent or in the pending field set when the sheet opened.
+            val reloginId = (data?.getStringExtra("reloginAccountId") ?: pendingReloginAccountId).orEmpty()
+            pendingReloginAccountId = ""
+            val isRelogin = reloginId.isNotBlank()
             if (resultCode == RESULT_OK) {
                 MuseAccountPool.consumeBackup(this)
                 data?.getStringExtra("spaceSlug")?.let { slug ->
                     if (MuseSpace.normalize(slug).isNotEmpty()) MuseSpace.setSlug(this, slug)
                 }
-                toast("新账号已登录，正在加入账号池…")
+                toast(if (isRelogin) "已重新登录，正在原位更新该账号…" else "新账号已登录，正在加入账号池…")
                 val resultJson = JSONObject().apply {
                     put("ok", true)
                     put("spaceAccess", data?.getBooleanExtra("spaceAccess", false) ?: false)
@@ -914,19 +945,34 @@ class MainActivity : Activity() {
                         runCatching { put("profile", JSONObject(p)) }
                     }
                     data?.getStringExtra("spaceSlug")?.let { put("spaceSlug", it) }
+                    if (isRelogin) put("reloginAccountId", reloginId)
                 }.toString()
                 webView.post {
                     webView.evaluateJavascript(
-                        "window.__museAccountLoginDone && window.__museAccountLoginDone(${JSONObject.quote(resultJson)})",
+                        if (isRelogin) {
+                            "window.__museAccountReloginDone && window.__museAccountReloginDone(${JSONObject.quote(resultJson)})"
+                        } else {
+                            "window.__museAccountLoginDone && window.__museAccountLoginDone(${JSONObject.quote(resultJson)})"
+                        },
                         null,
                     )
                 }
             } else {
                 val restored = MuseAccountPool.restoreBackup(this)
-                toast(if (restored) "已取消登录，保持原账号" else "已取消登录")
+                toast(
+                    if (isRelogin) {
+                        if (restored) "已取消重新登录，保持原账号" else "已取消重新登录"
+                    } else {
+                        if (restored) "已取消登录，保持原账号" else "已取消登录"
+                    },
+                )
                 webView.post {
                     webView.evaluateJavascript(
-                        "window.__musePoolFreshLoginCancelled && window.__musePoolFreshLoginCancelled()",
+                        if (isRelogin) {
+                            "window.__museAccountReloginCancelled && window.__museAccountReloginCancelled(${JSONObject.quote(reloginId)})"
+                        } else {
+                            "window.__musePoolFreshLoginCancelled && window.__musePoolFreshLoginCancelled()"
+                        },
                         null,
                     )
                 }
@@ -1009,6 +1055,8 @@ class MainActivity : Activity() {
     private var downloading = false
     @Volatile private var downloadCancelled = false
     private var pendingInstall: File? = null
+    // v0.13.6: pool account id waiting for the 「重新登录」 login-sheet result.
+    private var pendingReloginAccountId: String = ""
 
     private fun currentVersionCode(): Long = BuildConfig.VERSION_CODE.toLong()
 

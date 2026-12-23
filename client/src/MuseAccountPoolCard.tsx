@@ -24,6 +24,7 @@ import {
   ensureAccountPoolMigrated,
   getPoolSummary,
   openMuseLoginForPool,
+  openReloginForPool,
   refreshAccountQuota,
   refreshAllAccountQuotas,
   refreshStaleAccountQuotas,
@@ -32,6 +33,7 @@ import {
   resetAccountToStandby,
   setAutoSwitchOnQuota,
   subscribeAccountPool,
+  subscribePoolNotice,
   switchActiveAccount,
   type MuseAccountPool,
   type MusePoolAccount,
@@ -75,10 +77,28 @@ const STATUS_CLASS: Record<DisplayStatus, string> = {
 };
 
 function deriveDisplayStatus(acc: MusePoolAccount): DisplayStatus {
-  if (acc.status === "invalid" || acc.quota?.sessionExpired) return "invalid";
+  if (acc.status === "invalid" || acc.quota?.sessionExpired || isAuthExpiredQuotaError(acc.quota?.error))
+    return "invalid";
   if (acc.status === "exhausted" || isMuseQuotaExhausted(acc.quota)) return "exhausted";
   if (acc.status === "active") return "active";
   return "standby";
+}
+
+/** v0.13.6: quota error text that means the Muse session itself expired. */
+function isAuthExpiredQuotaError(error?: string | null): boolean {
+  if (!error) return false;
+  return /登录已失效|重新登录|logged\s*out|unauthori[sz]ed|auth\.muse\.ai|session\s*expired|(?:^|[^0-9])401(?:[^0-9]|$)/i.test(
+    error,
+  );
+}
+
+/** v0.13.6: show the in-place 「重新登录」 action for 需重登 / expired-session accounts. */
+function needsRelogin(acc: MusePoolAccount): boolean {
+  return (
+    acc.status === "invalid" ||
+    acc.quota?.sessionExpired === true ||
+    isAuthExpiredQuotaError(acc.quota?.error)
+  );
 }
 
 function identitySubtitle(acc: MusePoolAccount): string {
@@ -107,6 +127,7 @@ function formatTime(ts?: number): string {
 function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boolean }) {
   const q = acc.quota;
   const hasData = hasMuseQuotaData(q);
+  const authExpired = q?.sessionExpired === true || isAuthExpiredQuotaError(q?.error);
   if (!hasData) {
     if (refreshing) {
       return <p className="mt-2 text-[11px] font-medium text-cyan-200">正在读取 Muse 实时额度…</p>;
@@ -114,8 +135,14 @@ function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boo
     return (
       <div className="mt-2 rounded-lg border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-2">
         <p className="text-[11px] text-white/55">暂未读取到额度</p>
-        {q?.error && (
-          <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/45">{q.error}</p>
+        {authExpired ? (
+          <p className="mt-0.5 text-[10px] font-semibold leading-relaxed text-rose-200">
+            Muse 登录已失效 · 点上方「需重登」或下方「重新登录」更新该账号
+          </p>
+        ) : (
+          q?.error && (
+            <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/45">{q.error}</p>
+          )
         )}
         {acc.exhaustedReason && (
           <p className="mt-0.5 break-words text-[10px] leading-relaxed text-white/45">
@@ -186,9 +213,9 @@ function QuotaBlock({ acc, refreshing }: { acc: MusePoolAccount; refreshing: boo
           本周期额度已用尽 · 等待重置或加购
         </p>
       )}
-      {q?.sessionExpired && (
+      {authExpired && (
         <p className="mt-0.5 text-[10px] font-semibold text-rose-200">
-          Muse 登录已失效，请重新登录该账号
+          Muse 登录已失效 · 点上方「需重登」或下方「重新登录」更新该账号
         </p>
       )}
       {q?.error && (
@@ -219,6 +246,16 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
   const [messageTone, setMessageTone] = useState<"info" | "ok" | "err">("info");
   const [refreshingIds, setRefreshingIds] = useState<Set<string>>(() => new Set());
   const [refreshingAll, setRefreshingAll] = useState(false);
+
+  // v0.13.6: mirror pool notices (e.g. 「已重新登录「账号 2」，正在刷新额度…」→
+  // 「已刷新「账号 2」额度」) into the card's status line.
+  useEffect(() => {
+    return subscribePoolNotice((msg) => {
+      if (!msg) return;
+      setMessage(msg);
+      setMessageTone(/暂未读取到|失败|无法|错误/.test(msg) ? "err" : "ok");
+    });
+  }, []);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -322,6 +359,20 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
     const res = openMuseLoginForPool();
     if (res.ok) {
       show("正在打开登录页…请登录另一个 Muse.ai 账号", "info");
+    } else {
+      show(res.error ?? "无法打开登录页", "err");
+    }
+  };
+
+  // v0.13.6: in-place 「重新登录」 for [需重登] accounts — updates THAT account
+  // (same label/order) instead of adding a duplicate 账号 3.
+  const doRelogin = (acc: MusePoolAccount) => {
+    const res = openReloginForPool(acc.id);
+    if (res.ok) {
+      show(
+        `正在打开登录页…请登录「${acc.label}」的 Muse.ai 账号（成功后原位更新，不新增账号）`,
+        "info",
+      );
     } else {
       show(res.error ?? "无法打开登录页", "err");
     }
@@ -499,11 +550,23 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                           <span className="min-w-0 max-w-full truncate text-xs font-bold text-white">
                             {acc.label}
                           </span>
-                          <span
-                            className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${STATUS_CLASS[displayStatus]}`}
-                          >
-                            {statusLabel}
-                          </span>
+                          {displayStatus === "invalid" ? (
+                            <button
+                              type="button"
+                              title="点此重新登录"
+                              aria-label={`账号 ${acc.label} 需重登，点此重新登录`}
+                              onClick={() => doRelogin(acc)}
+                              className={`muse-relogin-pill shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold underline decoration-dotted underline-offset-2 ${STATUS_CLASS[displayStatus]}`}
+                            >
+                              {statusLabel}
+                            </button>
+                          ) : (
+                            <span
+                              className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-bold ${STATUS_CLASS[displayStatus]}`}
+                            >
+                              {statusLabel}
+                            </span>
+                          )}
                         </>
                       )}
                     </div>
@@ -522,6 +585,16 @@ export function MuseAccountPoolCard({ className = "" }: { className?: string }) 
                     padding/gap + no ml-auto so all 4 buttons fit on one row on
                     360–390px screens instead of `删除` dropping to row 2). */}
                 <div className="mt-2 flex flex-wrap items-center gap-1">
+                  {needsRelogin(acc) && (
+                    <button
+                      type="button"
+                      aria-label={`重新登录账号 ${acc.label}`}
+                      onClick={() => doRelogin(acc)}
+                      className="muse-relogin-sticker min-h-8 shrink-0 whitespace-nowrap px-2.5 text-[11px]"
+                    >
+                      重新登录
+                    </button>
+                  )}
                   {acc.status === "standby" && (
                     <button
                       type="button"

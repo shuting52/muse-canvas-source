@@ -1281,3 +1281,31 @@ button {
   color: #a59b8d;
   opacity: 1;
 }
+
+/* ---------- v0.13.6: hand-drawn sticker 「重新登录」 button + clickable [需重登] pill ----------
+   Warm butter sticker with an ink outline + hard shadow, slightly irregular
+   hand-drawn radius, matching the sketchbook theme. */
+.muse-relogin-sticker {
+  background: #ffe58f;
+  color: #2d2a26;
+  font-weight: 800;
+  border: 2px solid #2d2a26;
+  border-radius: 12px 16px 13px 17px / 16px 12px 17px 13px;
+  box-shadow: 2px 2.5px 0 #2d2a26;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+.muse-relogin-sticker:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+.muse-relogin-pill {
+  cursor: pointer;
+  background: #fff0f0 !important;
+  color: #a3261f !important;
+  border-color: #2d2a26 !important;
+  box-shadow: 1.5px 2px 0 #2d2a26;
+}
+.muse-relogin-pill:active {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: none;
+}

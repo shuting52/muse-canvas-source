@@ -776,6 +776,10 @@ class MuseAuthActivity : Activity() {
             putExtra("spaceAccess", spaceAccess)
             putExtra("profile", merged.toString())
             if (!spaceSlug.isNullOrBlank()) putExtra("spaceSlug", spaceSlug)
+            // v0.13.6: echo the pool account id for an in-place 「重新登录」.
+            intent?.getStringExtra("reloginAccountId")?.takeIf { it.isNotBlank() }?.let {
+                putExtra("reloginAccountId", it)
+            }
         }
         setResult(RESULT_OK, data)
         finish()

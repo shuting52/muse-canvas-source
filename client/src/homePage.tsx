@@ -565,6 +565,7 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
   },
   {
     name: "音乐MV",
+    category: "影视",
     desc: "输入歌名/歌词逐句写剧本，每句一个应景画面，合成MV成片",
     tags: ["音乐MV", "逐句应景"],
     input: "歌名/歌词（可传主角图、歌曲）",
@@ -973,7 +974,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.13.5");
+  const [versionName, setVersionName] = useState("0.13.6");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1114,7 +1115,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.13.5");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.13.6");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -4182,7 +4183,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.13.5</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.13.6</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

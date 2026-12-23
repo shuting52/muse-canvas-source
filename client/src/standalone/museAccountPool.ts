@@ -31,6 +31,8 @@ import {
 export const ACCOUNT_POOL_STORAGE_KEY = "muse-canvas-account-pool-v1";
 export const ACCOUNT_POOL_CHANGED_EVENT = "muse-account-pool-changed";
 export const ACCOUNT_POOL_NOTICE_EVENT = "muse-account-pool-notice";
+/** v0.13.6: which pool account is being re-logged in (in-place update target). */
+export const ACCOUNT_RELOGIN_TARGET_KEY = "muse-canvas-account-relogin-target-v1";
 
 const AUTH_CACHE_KEY = "muse-canvas-muse-auth-v2";
 const WEB_TOKEN_KEY = "muse-canvas-muse-bearer-token";
@@ -95,7 +97,15 @@ type NativePoolBridge = {
   applyMuseAccount?: (json: string) => string | Promise<string>;
   clearMuseAccount?: () => string | Promise<string>;
   openMuseLoginForPool?: () => void;
+  /** v0.13.6: open the Muse login sheet tagged with the pool account to update in place. */
+  openMuseReloginForPool?: (accountId: string) => void;
   showToast?: (msg: string) => void;
+};
+
+export type MuseReloginTarget = {
+  accountId: string;
+  wasActive: boolean;
+  startedAt: number;
 };
 
 export type ActiveAccountChangeInfo = {
@@ -103,7 +113,7 @@ export type ActiveAccountChangeInfo = {
   label: string;
   previousId?: string | null;
   previousLabel?: string;
-  reason: "switch" | "fresh-login" | "paste" | "sync" | "delete" | "failover";
+  reason: "switch" | "fresh-login" | "paste" | "sync" | "delete" | "failover" | "relogin";
 };
 
 // ---------------------------------------------------------------- storage
@@ -986,6 +996,8 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
  */
 export function openMuseLoginForPool(): { ok: boolean; error?: string } {
   const pool = ensureAccountPoolMigrated();
+  // v0.13.6: a fresh-account login must never inherit a stale relogin target.
+  clearPendingReloginTarget();
   const snap = readNativeSnapshotSync();
   if (snap && (snap.cookieHeader || snap.token)) {
     // Make sure the currently active account is saved before cookies are cleared.
@@ -1035,6 +1047,191 @@ export async function completePoolFreshLogin(snapIn?: MusePoolNativeSnapshot | n
 
 /** Called when the fresh-session login sheet was cancelled and the native side restored the backup. */
 export function handlePoolFreshLoginCancelled(): MuseAccountPool {
+  const pool = ensureAccountPoolMigrated();
+  emitPoolChanged(pool);
+  return pool;
+}
+
+// ------------------------------------------------- v0.13.6 in-place relogin
+
+function writePendingReloginTarget(target: MuseReloginTarget): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(ACCOUNT_RELOGIN_TARGET_KEY, JSON.stringify(target));
+  } catch {
+    /* storage unavailable: pending target stays in memory only */
+  }
+}
+
+/** The account id currently waiting for a 「重新登录」 login-sheet result, if any. */
+export function readPendingReloginTarget(): MuseReloginTarget | null {
+  const storage = safeStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(ACCOUNT_RELOGIN_TARGET_KEY);
+    if (!raw) return null;
+    const o = JSON.parse(raw) as Record<string, unknown>;
+    const accountId = optionalString(o.accountId);
+    if (!accountId) return null;
+    return {
+      accountId,
+      wasActive: o.wasActive === true,
+      startedAt: typeof o.startedAt === "number" ? o.startedAt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingReloginTarget(): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(ACCOUNT_RELOGIN_TARGET_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * v0.13.6: 「重新登录」 for one pool account (e.g. [需重登] / expired session).
+ *
+ * The target account id is persisted so when the login sheet succeeds the
+ * result updates THAT exact account in place (cookies/token/profile) without
+ * creating a duplicate account, preserving its label / order / note. Native
+ * only backs up and clears the login WebView's CookieManager jar (restored on
+ * cancel) — every saved account's cookieHeader in the pool localStorage stays
+ * untouched, so 账号 1 and the other accounts are never wiped.
+ */
+export function openReloginForPool(id: string): { ok: boolean; error?: string } {
+  const pool = ensureAccountPoolMigrated();
+  const acc = pool.accounts.find((a) => a.id === id);
+  if (!acc) return { ok: false, error: "账号不存在" };
+  // Pool already holds every account's saved credentials, and the native side
+  // backs up the current session before clearing only the login jar — so we
+  // deliberately do NOT upsert the native snapshot here (it could rename or
+  // overwrite the account being re-logged with a stale session).
+  const target = acc;
+  const wasActive = pool.activeId === id || target.status === "active";
+  writePendingReloginTarget({ accountId: id, wasActive, startedAt: Date.now() });
+  const bridge = nativeBridge();
+  if (bridge && typeof bridge.openMuseReloginForPool === "function") {
+    try {
+      bridge.openMuseReloginForPool(id);
+      return { ok: true };
+    } catch (e) {
+      clearPendingReloginTarget();
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  }
+  clearPendingReloginTarget();
+  return {
+    ok: false,
+    error: "当前环境不支持一键重新登录（安卓 App 内可用）；可以改用「+ 粘贴 Cookie/Token」更新该账号",
+  };
+}
+
+/**
+ * v0.13.6: called from `window.__museAccountReloginDone` when the tagged login
+ * sheet finished. Updates the pending target account IN PLACE (same id, same
+ * label, same order), clears its stale quota error, resets its status from
+ * `invalid` to `standby` (or `active` if it was active / nothing else is),
+ * restores the native session to the pool's active account, then refreshes
+ * that account's live quota and reports the result honestly.
+ */
+export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null): Promise<{
+  ok: boolean;
+  accountId?: string;
+  label?: string;
+  refreshed?: boolean;
+  error?: string;
+}> {
+  const pending = readPendingReloginTarget();
+  const pool = ensureAccountPoolMigrated();
+  if (!pending) {
+    emitPoolChanged(pool);
+    return { ok: false, error: "没有待重新登录的账号" };
+  }
+  const target = pool.accounts.find((a) => a.id === pending.accountId);
+  if (!target) {
+    clearPendingReloginTarget();
+    emitPoolChanged(pool);
+    return { ok: false, error: "该账号已不存在" };
+  }
+  const snap = snapIn ?? (await readNativeSnapshot());
+  clearPendingReloginTarget();
+  if (!snap || !(snap.cookieHeader || snap.token)) {
+    writePool(pool);
+    emitPoolChanged(pool);
+    return { ok: false, accountId: target.id, label: target.label, error: "登录结果没有可用的凭证" };
+  }
+  const label = target.label; // preserve label / order / customLabel / note
+  // Keep this exact label (e.g. 「账号 2」) across the identity refresh below —
+  // a relogin must never rename or renumber the account.
+  target.customLabel = true;
+  // Update THAT exact account in place — never append a duplicate 账号 3.
+  target.cookieHeader = snap.cookieHeader || target.cookieHeader;
+  target.token = optionalString(snap.token);
+  target.authSource = "webview";
+  const email = optionalString(snap.profile?.email);
+  const userId = optionalString(snap.profile?.id);
+  const name = optionalString(snap.profile?.name);
+  if (email) target.email = email;
+  if (userId) target.userId = userId;
+  if (name) target.displayName = name;
+  if (snap.profile) target.profile = { ...(target.profile ?? {}), ...snap.profile };
+  if (snap.spaceAccess !== undefined) {
+    target.spaceAccess = snap.spaceAccess === true ? true : undefined;
+  }
+  delete target.exhaustedReason;
+  delete target.exhaustedAt;
+  // Immediately clear the stale quota error; the live refresh below replaces it.
+  if (target.quota) {
+    const cleaned: MuseQuotaSnapshot = { ...target.quota };
+    delete cleaned.error;
+    delete cleaned.sessionExpired;
+    target.quota = hasMuseQuotaData(cleaned) ? cleaned : undefined;
+  }
+  const shouldActivate = pending.wasActive || !pool.activeId;
+  if (shouldActivate) {
+    for (const a of pool.accounts) {
+      if (a.id !== target.id && a.status === "active") a.status = "standby";
+    }
+    target.status = "active";
+    target.lastUsedAt = Date.now();
+    pool.activeId = target.id;
+  } else {
+    target.status = "standby";
+  }
+  writePool(pool);
+  // The login sheet just signed into the re-logged account. When it stays a
+  // standby account, put the pool's active account (账号 1) back into the
+  // native CookieManager so the active session is unchanged.
+  syncActiveAccountToNative(pool);
+  emitPoolChanged(pool);
+  if (shouldActivate) {
+    notifyActiveChanged({ id: target.id, label, reason: "relogin" });
+  }
+  emitPoolNotice(`已重新登录「${label}」，正在刷新额度…`);
+  let refreshed = false;
+  let refreshError: string | undefined;
+  try {
+    const res = await refreshAccountQuota(target.id, { allowBrowserFetch: true, manual: true });
+    refreshed = res.ok;
+    refreshError = res.ok ? undefined : res.error;
+    if (res.ok) emitPoolNotice(`已刷新「${label}」额度`);
+    else emitPoolNotice(`「${label}」暂未读取到额度：${res.error ?? "未知原因"}`);
+  } catch (e) {
+    refreshError = e instanceof Error ? e.message : String(e);
+    emitPoolNotice(`「${label}」暂未读取到额度：${refreshError}`);
+  }
+  return { ok: true, accountId: target.id, label, refreshed, error: refreshError };
+}
+
+/** Called when the re-login sheet was closed without logging in. */
+export function handlePoolReloginCancelled(): MuseAccountPool {
+  clearPendingReloginTarget();
   const pool = ensureAccountPoolMigrated();
   emitPoolChanged(pool);
   return pool;
@@ -1331,6 +1528,8 @@ declare global {
   interface Window {
     __museAccountLoginDone?: (resultJson?: string) => void;
     __musePoolFreshLoginCancelled?: () => void;
+    __museAccountReloginDone?: (resultJson?: string) => void;
+    __museAccountReloginCancelled?: (accountId?: string) => void;
   }
 }
 
@@ -1345,6 +1544,22 @@ if (typeof window !== "undefined") {
   };
   window.__musePoolFreshLoginCancelled = () => {
     handlePoolFreshLoginCancelled();
+    try {
+      window.__museAuthChanged?.();
+    } catch {
+      /* optional */
+    }
+  };
+  window.__museAccountReloginDone = () => {
+    void completePoolRelogin();
+    try {
+      window.__museAuthChanged?.();
+    } catch {
+      /* optional */
+    }
+  };
+  window.__museAccountReloginCancelled = () => {
+    handlePoolReloginCancelled();
     try {
       window.__museAuthChanged?.();
     } catch {

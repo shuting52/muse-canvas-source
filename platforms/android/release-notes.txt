@@ -1,6 +1,7 @@
-v0.13.5：🔧 修复读取额度 307 跳转循环 + 登录页去掉大顶栏（全屏网页）
+v0.13.6：🔐「需重登」账号一键原位重新登录 + 额度检查
 
-- 🔁 修复账号池读取额度报「Muse 首页发生跳转（HTTP 307 … 跳转至 https://muse.ai/）」：安卓 OkHttp / Windows / JS 传输层统一安全跟随 301/302/303/307/308 跳转（最多 5 跳），逐跳保留 Cookie + Origin/Referer + User-Agent，只允许 https://muse.ai 与 *.muse.ai（绝不把 Cookie 发给外部域名或 auth 登录域）；支持相对 Location（/、/home）与尾斜杠规范化（https://muse.ai → https://muse.ai/），并立即识别「跳回同一规范化地址」的自跳转/循环（检测到即停止并如实报告「检测到循环跳转」，不再空转或死循环）；307/308 保持原 POST 方法与 Next-Action 请求体；303 转为 GET。
-- 🪟 登录 Muse.ai 页面去掉占屏的顶部大顶栏（标题/完成登录后自动返回/我已登录/粘贴凭证/清除缓存/刷新/浏览器打开 2×2 按钮网格）：WebView 全屏显示 Muse.ai 登录页，状态栏改为与 Muse 深色登录页一致的深色；仅保留右上角一个 36dp 的小巧悬浮 × 关闭按钮；登录成功仍自动识别并静默返回，手动粘贴凭证保留在设置页。
-- 📌 保留 v0.13.4 全部内容：无防爆破冷却（不再出现「请等待」）、双卡密服务器（license.chengshuting.eu.cc 主 + 腾讯云备）、LICENSE_REQUIRE_ED25519_TOKEN = false、手绘贴纸主题、Muse Video 2、NOAHVISUALSX 24 prompts、+ 菜单触摸修复、CrashGuard + 浅色 CrashDialogTheme、音画同步、KeepAliveService、直连全自动搭画布、多账号池、**** 脱敏、AndroidKeyStore、R8、APK 签名固定（证书 SHA-256 255c9fd4…96d6）。
-- 版本号 0.13.5（versionCode 54）；Windows 安装包同步升级到 v0.13.5。
+- 🔐 需重登一键原位重新登录：账号行里的「需重登」胶囊现在可以直接点击（提示「点此重新登录」），同时对「需重登」/ 登录失效的账号在手绘贴纸风按钮行里显示醒目的「重新登录」按钮；点击后打开全屏 Muse.ai 登录页（仍只有右上角 36dp 悬浮 ×），并把这台登录页标记为「要更新哪一个账号」。登录成功后只原位更新那一个账号的 Cookie / Token / 资料：保留原来的标签（例如「账号 2」）、顺序和备注，绝不会多出一个「账号 3」；状态从「需重登」恢复为「待命」（如果它原本是当前号则保持「使用中」），旧的额度报错立即清除并用新 Cookie 立刻刷新额度，提示「已重新登录「账号 2」，正在刷新额度…」→「已刷新「账号 2」额度」。
+- 🛡️ 其他账号凭证安全：重新登录只清空登录 WebView 的临时 Cookie（打开前先原生备份、取消会还原），账号池 localStorage 里已保存的所有账号（账号 1 等）的 Cookie 字符串完全不动；登录结束后自动把当前使用中的账号重新写回原生会话。
+- 🔍 额度读取检查：逐项核对 307/auth.muse.ai 跳转、逐跳保留 Cookie/Origin/Referer、Next-Action 接口发现与 401/prelude loggedOut 判定；未发现新的 HTTP 缺陷，读取失败仍如实显示原因、绝不编造额度数字；凡是登录失效（401 / 跳转 auth.muse.ai / loggedOut）都明确指向「需重登 / 重新登录」。
+- 📌 保留 v0.13.5 全部内容：全屏 Muse 登录页仅 36dp 悬浮 × 关闭按钮、307/301/302/303/308 安全跳转跟随（5 跳、URL 归一化、循环检测）、无防爆破冷却（不再出现「请等待」）、license.chengshuting.eu.cc 双线配置、LICENSE_REQUIRE_ED25519_TOKEN = false、暖奶油手绘贴纸主题、Muse Video 2 (30s)、NOAHVISUALSX 24 prompts、+ 菜单修复、CrashGuard、音画同步、KeepAliveService、直连全自动搭画布、**** 脱敏、R8、APK 签名固定（证书 SHA-256 255c9fd4…96d6）。
+- 版本号 0.13.6（versionCode 55）；Windows 安装包同步升级到 v0.13.6。

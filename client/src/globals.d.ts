@@ -76,6 +76,8 @@ interface MuseNativeBridge {
   clearMuseAccount?: () => string | Promise<string>;
   /** Save current session as backup, clear cookies, open the login sheet in fresh-account mode. */
   openMuseLoginForPool?: () => void;
+  /** v0.13.6: open the login sheet tagged with the pool account id to update in place. */
+  openMuseReloginForPool?: (accountId: string) => void;
   /** Native Toast for user-facing notices (account failover etc.). */
   showToast?: (msg: string) => void;
   // ---- v0.11.0 Android background keep-alive ----
@@ -103,6 +105,10 @@ interface Window {
   __museAccountLoginDone?: (resultJson?: string) => void;
   /** v0.9.6 pool login sheet closed without logging in (native restored previous cookies). */
   __musePoolFreshLoginCancelled?: () => void;
+  /** v0.13.6 in-place relogin sheet finished — updates the tagged pool account. */
+  __museAccountReloginDone?: (resultJson?: string) => void;
+  /** v0.13.6 in-place relogin sheet cancelled (native restored previous cookies). */
+  __museAccountReloginCancelled?: (accountId?: string) => void;
   /** v0.9.9 async native HTTP bridge callback: (reqId, resultJson). */
   __museFetchCallback?: (reqId: string, resultJson: string) => void;
 }
