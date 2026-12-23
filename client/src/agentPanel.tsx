@@ -199,7 +199,7 @@ type MenuKind = "add" | "settings" | "skills" | "at" | "mode" | "history" | "can
 export type AgentSignal = {
   seq: number;
   prefill?: string;
-  /** v0.11.5: prefill the composer with a ready-to-edit draft (用它二创). */
+  /** v0.11.5: prefill the composer with a ready-to-edit draft. */
   draft?: string;
   openSkills?: boolean;
   focus?: boolean;

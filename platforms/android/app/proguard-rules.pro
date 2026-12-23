@@ -28,18 +28,9 @@
 -keep class top.muse.canvas.MuseSpace { *; }
 -keep class top.muse.canvas.MuseCredentials { *; }
 -keep class top.muse.canvas.GlassDialogs { *; }
--keep class top.muse.canvas.MediaGalleryBridge { *; }
--keep class top.muse.canvas.BuiltinMediaParser { *; }
-# v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home.
+# v0.12.1 crash catcher (kept in v0.13.0 pure-WebView build).
 -keep class top.muse.canvas.CrashGuard { *; }
 -keep class top.muse.canvas.MuseCanvasApp { *; }
--keep class top.muse.canvas.NativeHomeController { *; }
--keep class top.muse.canvas.NativeHomeBridgeKt { *; }
--keep class top.muse.canvas.NativeHomeSnapshot { *; }
--keep class top.muse.canvas.NativeHomeActions { *; }
--keep class com.kyant.backdrop.** { *; }
--keep class com.kyant.shapes.** { *; }
--dontwarn org.jetbrains.annotations.**
 
 # AndroidX Core FileProvider + WebKit used from MainActivity.
 -keep class androidx.core.content.FileProvider { *; }

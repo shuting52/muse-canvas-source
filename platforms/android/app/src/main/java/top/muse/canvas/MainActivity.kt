@@ -12,6 +12,7 @@ package top.muse.canvas
 
 import android.Manifest
 import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -19,7 +20,9 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -34,8 +37,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.OnBackPressedCallback
 import androidx.core.content.FileProvider
 import java.io.BufferedReader
 import java.io.File
@@ -47,7 +48,7 @@ import java.security.MessageDigest
 import kotlin.concurrent.thread
 import org.json.JSONObject
 
-class MainActivity : ComponentActivity() {
+class MainActivity : Activity() {
 
     companion object {
         // In-app update manifest. The primary URL is BuildConfig.UPDATE_URL
@@ -81,8 +82,6 @@ class MainActivity : ComponentActivity() {
     @Volatile private var appIntegrityOk = false
 
     private lateinit var webView: WebView
-    // v0.12.0: native Jetpack Compose + Backdrop 2.0.1 Liquid Glass Home host.
-    private var nativeHome: NativeHomeController? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS.
     private var nativeWs: NativeWsBridge? = null
@@ -313,25 +312,11 @@ class MainActivity : ComponentActivity() {
             @android.webkit.JavascriptInterface
             fun getVersionCode(): Int = BuildConfig.VERSION_CODE
 
-            // ---- v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home ----
-            @android.webkit.JavascriptInterface
-            fun hasNativeHome(): Boolean =
-                runCatching { nativeHome?.isAvailable == true }.getOrDefault(false)
-
-            /**
-             * WebView pushes the lightweight home snapshot JSON; Compose parses
-             * it on the UI thread and decides whether to cover the WebView.
-             */
-            @android.webkit.JavascriptInterface
-            fun pushHomeSnapshot(json: String) {
-                runOnUiThread { runCatching { nativeHome?.onSnapshot(json) } }
-            }
-
             /** Save exported JSON backups into the device Downloads folder. */
             @android.webkit.JavascriptInterface
             fun saveTextFile(fileName: String, content: String, mimeType: String) {
                 runCatching {
-                    NativeHomeController.saveTextFile(this@MainActivity, fileName, content, mimeType)
+                    saveTextFileToDownloads(fileName, content, mimeType)
                 }.onFailure { e ->
                     runOnUiThread { toast("保存失败：${e.message ?: "未知错误"}") }
                 }
@@ -468,74 +453,6 @@ class MainActivity : ComponentActivity() {
             fun showToast(msg: String) {
                 runOnUiThread { toast(msg) }
             }
-
-            // ---- v0.11.5 watermark-free downloader: gallery save + clipboard peek ----
-            /**
-             * v0.11.6: true — built-in zero-config share-link parsers are shipped
-             * in the APK (BuiltinMediaParser.kt; no API / service configuration).
-             */
-            @android.webkit.JavascriptInterface
-            fun hasBuiltinParser(): Boolean = true
-
-            /**
-             * v0.11.6: fire-and-forget built-in share-link parse (OkHttp on a
-             * background thread pool; never blocks the WebView JS thread).
-             * Answers `window.__museParseCallback(reqId, resultJson)`.
-             */
-            @android.webkit.JavascriptInterface
-            fun parseShareUrlAsync(reqId: String, url: String) {
-                runCatching {
-                    MediaGalleryBridge.parseShareUrlAsync(webView, reqId, url)
-                }.onFailure { e ->
-                    runCatching {
-                        val js = "window.__museParseCallback && window.__museParseCallback(" +
-                            JSONObject.quote(reqId) + "," +
-                            JSONObject.quote(
-                                JSONObject()
-                                    .put("ok", false)
-                                    .put("error", e.message ?: "解析失败")
-                                    .toString(),
-                            ) + ")"
-                        webView.post { runCatching { webView.evaluateJavascript(js, null) } }
-                    }
-                }
-            }
-            /**
-             * Fire-and-forget gallery save: enqueued on a background executor
-             * (never blocks the WebView JS thread). Answers
-             * `window.__museGalleryCallback(reqId, resultJson)`.
-             */
-            @android.webkit.JavascriptInterface
-            fun saveMediaToGalleryAsync(reqId: String, urlOrBase64: String, mimeType: String, fileName: String) {
-                runCatching {
-                    MediaGalleryBridge.saveMediaToGalleryAsync(
-                        this@MainActivity,
-                        webView,
-                        reqId,
-                        urlOrBase64,
-                        mimeType,
-                        fileName,
-                    )
-                }.onFailure { e ->
-                    runCatching {
-                        val js = "window.__museGalleryCallback && window.__museGalleryCallback(" +
-                            org.json.JSONObject.quote(reqId) + "," +
-                            org.json.JSONObject.quote(
-                                org.json.JSONObject()
-                                    .put("ok", false)
-                                    .put("error", e.message ?: "保存相册失败")
-                                    .toString(),
-                            ) + ")"
-                        webView.post { runCatching { webView.evaluateJavascript(js, null) } }
-                    }
-                }
-            }
-
-            /** Reads clipboard text once (explicit user tap only) → { ok, text, url }. */
-            @android.webkit.JavascriptInterface
-            fun peekClipboardUrl(): String =
-                runCatching { MediaGalleryBridge.peekClipboardUrl(this@MainActivity) }
-                    .getOrDefault("{\"ok\":false}")
 
             // ---- v0.11.0 true Android background keep-alive ----
             /**
@@ -775,35 +692,6 @@ class MainActivity : ComponentActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         setContentView(root)
-        // v0.12.0: native Compose Liquid Glass Home overlay (initially GONE
-        // until the WebView snapshot reports home + license unlocked).
-        // v0.12.1: skip it entirely when the last run crashed while native was
-        // visible (safe mode) or when construction fails — WebView keeps working.
-        if (!CrashGuard.isNativeSafeMode(this)) {
-            runCatching {
-                nativeHome = NativeHomeController(this, webView, root)
-            }.onFailure { t ->
-                runCatching { CrashGuard.setNativeSafeMode(this, true) }
-                runCatching { CrashGuard.recordNonFatal(this, "NativeHomeController init", t) }
-            }
-        }
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                val nh = nativeHome
-                if (nh != null && nh.isVisible) {
-                    if (nh.onBackPressed()) return
-                    moveTaskToBack(true)
-                    return
-                }
-                if (webView.canGoBack()) {
-                    webView.goBack()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
-                }
-            }
-        })
         // v0.9.2 hotfix: only touch the system bars once the DecorView is
         // attached and laid out (root.post runs after setContentView), and
         // never let an OEM system-bar quirk crash launch.
@@ -934,7 +822,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // v0.11.0: whatever happened while backgrounded, JS timers stay live.
         runCatching { webView.resumeTimers() }
-        runCatching { nativeHome?.refreshNativeState() }
         val pending = pendingInstall
         if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstall = null
@@ -959,70 +846,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // ---- v0.12.0 native Compose Home host helpers ----
-    fun nativeKeepAliveActive(): Boolean = runCatching { KeepAliveService.running || keepAliveActive }.getOrDefault(false)
-
-    fun nativeBatteryWhitelisted(): Boolean = isIgnoringBatteryOpt()
-
-    fun nativeSetKeepAlive(enabled: Boolean) {
-        runOnUiThread {
-            try {
-                keepAliveActive = enabled
-                if (enabled) {
-                    requestPostNotificationsOnce()
-                    KeepAliveService.start(
-                        this,
-                        "Muse 正在创作",
-                        "后台保活已开启，切到别的应用也会继续",
-                    )
-                    runCatching { webView.resumeTimers() }
-                } else {
-                    KeepAliveService.stop(this)
-                }
-            } catch (_: Throwable) {
-                // best effort; never crash from the native toggle
+    /**
+     * v0.13.0: Save a UTF-8 text file (JSON backup) to the public Downloads folder
+     * via MediaStore on Android 10+, or app-external Downloads on older. Moved here
+     * from the removed native host helper so WebView backup export still works.
+     */
+    private fun saveTextFileToDownloads(fileName: String, content: String, mimeType: String) {
+        val safeName = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120)
+            .ifBlank { "muse-canvas-backup.json" }
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        val path: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType.ifBlank { "application/json" })
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }
-            nativeHome?.refreshNativeState()
+            val resolver = contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法在下载目录创建文件")
+            resolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                ?: throw IllegalStateException("无法写入下载目录")
+            "下载/$safeName"
+        } else {
+            val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(filesDir, "downloads")
+            dir.mkdirs()
+            val out = File(dir, safeName)
+            out.writeBytes(bytes)
+            out.absolutePath
         }
+        runOnUiThread { toast("已导出备份：$path") }
     }
 
-    fun nativeRequestBatteryWhitelist() {
-        runOnUiThread {
-            try {
-                if (isIgnoringBatteryOpt()) {
-                    toast("已在后台白名单中")
-                    return@runOnUiThread
-                }
-                val opened = runCatching {
-                    startActivity(
-                        Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:$packageName"),
-                        ),
-                    )
-                    true
-                }.getOrDefault(false)
-                if (!opened) {
-                    runCatching {
-                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                    }.onFailure {
-                        toast("请到系统设置 → 电池 → 应用耗电管理，把 Muse无限画布 设为允许后台运行")
-                    }
-                }
-            } catch (_: Throwable) {
-                toast("打不开系统电池白名单设置，请手动在系统设置里允许后台运行")
-            }
-        }
-    }
-
-    fun nativeCheckUpdate() {
-        runOnUiThread { checkUpdate(manual = true) }
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
 
     override fun onDestroy() {
-        runCatching { NativeHomeController.nativeVisibleNow = false }
-        runCatching { com.kyant.backdrop.onBackdropFailure = null }
-        nativeHome = null
         try {
             nativeWs?.shutdown()
         } catch (_: Exception) {

@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 // Release signing material can come from either Gradle properties
@@ -23,14 +22,14 @@ val hasReleaseKeystore: Boolean =
 
 android {
     namespace = "top.muse.canvas"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "top.muse.canvas"
         minSdk = 26
         targetSdk = 34
-        versionCode = 48
-        versionName = "0.12.2"
+        versionCode = 49
+        versionName = "0.13.0"
         buildConfigField(
             "String",
             "UPDATE_URL",
@@ -42,8 +41,6 @@ android {
         // MainActivity reads BuildConfig.VERSION_CODE / VERSION_NAME and the
         // default in-app update manifest URL.
         buildConfig = true
-        // v0.12.0: native Compose + Backdrop 2.0.1 liquid-glass Home / Settings.
-        compose = true
     }
 
     // v0.11.2: release builds run R8 via assembleRelease; skip the separate
@@ -119,10 +116,4 @@ dependencies {
     // v0.9.0: native OkHttp WebSocket bridge for the Muse direct-mode Noise WS
     // (attaches Origin/UA/cookies and exposes the real HTTP upgrade status).
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // v0.12.0: native Jetpack Compose + Backdrop 2.0.1 liquid-glass Home.
-    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.activity:activity-compose:1.9.3")
 }

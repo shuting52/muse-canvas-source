@@ -1,9 +1,9 @@
-v0.12.2：🚑 紧急修复 v0.12.1 启动闪退（DrawBackdropNode Size is unspecified）+ 崩溃弹窗可读性
+v0.13.0：🎨 恢复手绘卡通贴纸主题（纯 WebView）并移除「去水印」下载
 
-- 🚑 修复 v0.12.1「一打开就闪退」的确切根因（CrashGuard 抓到完整堆栈：`java.lang.IllegalStateException: Size is unspecified` at `com.kyant.backdrop.DrawBackdropNode.updateEffects`）：`DrawBackdropNode.onAttach()` → `observeEffects()` 在首次布局/绘制之前就调用 `updateEffects()`，此时 `effectScope.size` 仍是 `Size.Unspecified`；Compose 的 `Size.width` / `Size.height` / `Size.minDimension` 在 `Size.Unspecified` 上会直接抛 `IllegalStateException`（v0.12.1 的 `!w.isFinite()` 检查在读取 `.width` 时就已经抛出，来不及生效）。现在所有读取尺寸前都先判断 `size.isSpecified`：`updateEffects()` / `observeEffects()` / `onAttach()` / `draw()` 全部 `runCatching` 包裹，未指定或零尺寸时不应用 RenderEffect、不读取任何尺寸属性；首次真实尺寸到来后 `updateEffects()` 立即正常应用 vibrancy + blur + lens 玻璃效果。
-- 🔍 全量审计 `Size` / `Offset`：`BackdropEffectScope.update()` 不再把 Unspecified 写入 `effectScope`；`Blur` / `Lens` / `cornerRadii` / `ShapeProvider` / `LayerBackdrop` / `LayerBackdropModifier` / `LayerRecorder` / `Highlight` / `HighlightStyle` / `Shadow` / `InnerShadow` / `NativeHomeScreen` 的 Canvas 以及 `com.kyant.shapes` 全部形状（Capsule / Rectangle / RoundedRectangle / Copy / UnevenRoundedRectangle / Lerp / RoundedRectangleOutline）都在读取 `.width` / `.height` / `.minDimension` 之前先检查 `isSpecified` / `isUnspecified`，绝不重复这次崩溃。
-- 🧯 原生阶段判定修复：`NativeHomeController` 在写入 snapshot 触发首帧 Compose 之前就把 `nativeVisibleNow` 置为 true（并在 `setContent` 内 `NativeHomeApp` 前再保险），Compose 首帧/挂载阶段崩溃会被 CrashGuard 正确归为原生阶段并触发 WebView 安全模式；`setContent` 组合与 `onSnapshot` 都用 `runCatching` 兜底降级到 WebView 首页；`com.kyant.backdrop` 新增 `onBackdropFailure` 钩子，玻璃效果降级时通过 `CrashGuard.recordNonFatal` 记录（不闪退，下次启动可查看）。
-- 🎨 修复崩溃弹窗按钮看不清：CrashGuard 弹窗改用显式浅色主题 `CrashDialogTheme`（`android:Theme.Material.Light.Dialog.Alert` + 蓝色强调色 #0F7AF5），「关闭」「复制报错」在 vivo OriginOS 上清晰可读；自动降级记录用「上次有功能已自动降级」标题区分。
-- 📦 打包修复（v0.12.1 的「应用未安装：软件包似乎无效」不再出现）：重打包只移除旧 META-INF 签名，严格保留每个条目的压缩方式，并强制 `resources.arsc` 与全部 `lib/*/*.so` 为 ZIP_STORED（`comp=0`），`zipalign -f -p 4` 对齐 + 永久证书 `apksigner`（v1+v2+v3）签名并逐项校验。
+- 🎨 恢复 v0.11.6 的暖奶油手绘卡通贴纸主题首页：纯 WebView 渲染（点阵画纸 #FFFDF7、#2D2A26 炭笔描边、硬投影、粉彩贴纸胶囊、手绘可爱卡密弹窗、手绘 ErrorBoundary、原生 GlassDialogs 更新/安装弹窗），彻底移除 v0.12.0–v0.12.2 的原生 Jetpack Compose + Backdrop 2.0.1 液态玻璃首页，不再有原生层闪退风险。
+- 🧹 彻底清理原生 Compose 代码：删除 com.kyant.backdrop / com.kyant.shapes 全部源码、NativeHomeScreen / NativeHomeController / NativeHomeBridge、nativeHomeBridge.ts 与相关桥接方法；移除 Compose Gradle 插件、Compose BOM、activity-compose 与对应 ProGuard keep 规则；移除 ic_launcher_native.png；APK 不再包含 libandroidx.graphics.path.so，体积更小更干净。
+- 🧹 彻底移除「去水印 / 无水印下载」功能：删除 BuiltinMediaParser.kt、MediaGalleryBridge.kt 与 parseShareUrlAsync / saveMediaToGalleryAsync / peekClipboardUrl / hasBuiltinParser 桥接；删除 mediaDownloader.ts、WatermarkImportModal.tsx 以及首页 / 画布 / 菜单 / 工具栏里的所有去水印入口、弹窗、按钮与 CSS。
+- 🧯 保留 CrashGuard 崩溃捕手 + MuseCanvasApp + 浅色 CrashDialogTheme：任何异常都会记录脱敏报告并在下次启动弹出可复制的「复制报错」弹窗（纯 WebView 阶段归因）。
+- 📦 保留全部手绘主题与核心功能：Muse Video 2（muse-video-2.0，30s 音画同步，6 种画幅含 21:9，10 分钟超时）、NOAHVISUALSX 24 张创作精选（33 张纯视频/图片卡片）、画布「+」菜单点击修复、Ed25519 卡密验签、**** 脱敏、APK 签名固定、AndroidKeyStore AES-256-GCM、退避冷却、R8 混淆、音画同步、后台保活、直连自动搭画布 4 并发、多账号池、Muse 额度与直连 Noise XX。
 - 🔐 永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
-- 版本号 0.12.2（versionCode 48）；Windows 安装包同步升级到 v0.12.2。
+- 版本号 0.13.0（versionCode 49）；Windows 安装包同步升级到 v0.13.0。

@@ -89,29 +89,6 @@ interface MuseNativeBridge {
   licensePostAsync?: (reqId: string, url: string, bodyJson: string) => void;
   /** Windows Electron IPC: POST JSON to an allowed license host. */
   licensePost?: (url: string, bodyJson: string) => string | Promise<string>;
-  // ---- v0.11.5 watermark-free downloader (Android MediaGalleryBridge) ----
-  /** Fire-and-forget gallery save; result via `window.__museGalleryCallback(reqId, resultJson)`. */
-  saveMediaToGalleryAsync?: (
-    reqId: string,
-    urlOrBase64: string,
-    mimeType: string,
-    fileName: string,
-  ) => void;
-  /** Read clipboard text once (user tap only) → JSON { ok, text, url }. */
-  peekClipboardUrl?: () => string;
-  // ---- v0.11.6 zero-config built-in share-link parsers (BuiltinMediaParser) ----
-  /** True when the Android APK ships built-in platform parsers (always true on v0.11.6+). */
-  hasBuiltinParser?: () => boolean;
-  /**
-   * Fire-and-forget built-in parse for a pasted share link (background OkHttp,
-   * never blocks JS). Result arrives at `window.__museParseCallback(reqId, resultJson)`.
-   */
-  parseShareUrlAsync?: (reqId: string, url: string) => void;
-  // ---- v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home ----
-  /** True inside v0.12.0+ Android APK with the native Compose Home host. */
-  hasNativeHome?: () => boolean;
-  /** Push the lightweight JSON snapshot to the native Compose layer. */
-  pushHomeSnapshot?: (json: string) => void;
   /** Save a UTF-8 text backup (JSON) to the device Downloads folder. */
   saveTextFile?: (fileName: string, content: string, mimeType: string) => void;
 }
@@ -119,10 +96,6 @@ interface MuseNativeBridge {
 interface Window {
   MuseAndroid?: MuseNativeBridge;
   MuseDesktop?: MuseNativeBridge;
-  /** v0.11.5 gallery save callback: (reqId, resultJson). */
-  __museGalleryCallback?: (reqId: string, resultJson: string) => void;
-  /** v0.11.6 built-in parser callback: (reqId, resultJson). */
-  __museParseCallback?: (reqId: string, resultJson: string) => void;
   __museAuthChanged?: () => void;
   /** Native WebSocket bridge -> JS event hook: (connId, type, payloadJson). */
   __museWsEvent?: (connId: string, eventType: string, payloadJson: string) => void;
@@ -132,8 +105,6 @@ interface Window {
   __musePoolFreshLoginCancelled?: () => void;
   /** v0.9.9 async native HTTP bridge callback: (reqId, resultJson). */
   __museFetchCallback?: (reqId: string, resultJson: string) => void;
-  /** v0.12.0 native Compose Home action dispatcher: (actionJson). */
-  __museNativeHomeAction?: (actionJson: string) => void;
 }
 
 declare module "*.css";
