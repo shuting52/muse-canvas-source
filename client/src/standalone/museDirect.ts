@@ -1506,7 +1506,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.13.6",
+          version: "0.13.7",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -1748,11 +1748,13 @@ async function runWithAccountFailover<T>(
       markAccountStatus(current.id, quota ? "exhausted" : "invalid", text);
 
       // 2. next healthy standby account not tried yet (skip accounts whose
-      //    live quota snapshot says the weekly quota is used up / session dead).
+      //    live quota snapshot says the weekly quota is used up / session dead,
+      //    and v0.13.7 accounts disabled via 禁用).
       const afterMark = ensureAccountPoolMigrated();
       const next = afterMark.accounts.find(
         (a) =>
           a.status === "standby" &&
+          !a.disabled &&
           !tried.has(a.id) &&
           !isMuseQuotaExhausted(a.quota) &&
           a.quota?.sessionExpired !== true,

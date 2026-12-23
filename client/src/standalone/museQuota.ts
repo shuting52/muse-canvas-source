@@ -104,6 +104,81 @@ export function normalizeMuseUrl(raw: string, base: string = `${MUSE_ORIGIN}/`):
   }
 }
 
+/**
+ * v0.13.7: merge `Set-Cookie` headers from a response into a Cookie header.
+ * This is the missing piece behind Muse's `307 → https://muse.ai/` self-redirect
+ * loop: the OIDC edge sets a cookie (e.g. `hatch_gw` / `datr`) on a 307 back
+ * to `/` and expects the retry to carry it. Without the merge every retry
+ * looks identical, so the loop detector stops with 「检测到循环跳转」.
+ *
+ * Handles `Max-Age<=0` / past `Expires` deletion, ignores cookies scoped to
+ * other domains (never accepts a foreign cookie), and reports `changed`.
+ */
+export function mergeMuseSetCookies(
+  cookieHeader: string,
+  setCookies?: string[] | string | null,
+): { header: string; changed: boolean } {
+  const list = Array.isArray(setCookies)
+    ? setCookies
+    : typeof setCookies === "string"
+      ? [setCookies]
+      : [];
+  const jar = new Map<string, string>();
+  for (const piece of String(cookieHeader ?? "").split(";")) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const name = trimmed.slice(0, eq).trim();
+    if (name) jar.set(name, trimmed.slice(eq + 1).trim());
+  }
+  let changed = false;
+  const now = Date.now();
+  for (const raw of list) {
+    const line = String(raw ?? "").trim();
+    if (!line) continue;
+    const parts = line.split(";");
+    const nv = parts[0] ?? "";
+    const eq = nv.indexOf("=");
+    if (eq <= 0) continue;
+    const name = nv.slice(0, eq).trim();
+    const value = nv.slice(eq + 1).trim();
+    if (!name) continue;
+    let expired = value === "";
+    let domainOk = true;
+    for (let i = 1; i < parts.length; i += 1) {
+      const attr = parts[i]!.trim();
+      const low = attr.toLowerCase();
+      if (low.startsWith("max-age=")) {
+        const secs = Number(attr.slice(8).trim());
+        if (Number.isFinite(secs) && secs <= 0) expired = true;
+      } else if (low.startsWith("domain=")) {
+        const d = attr
+          .slice(7)
+          .trim()
+          .toLowerCase()
+          .replace(/^\./, "");
+        if (d && d !== "muse.ai" && !d.endsWith(".muse.ai")) domainOk = false;
+      } else if (low.startsWith("expires=")) {
+        const t = Date.parse(attr.slice(8).trim());
+        if (Number.isFinite(t) && t <= now) expired = true;
+      }
+    }
+    if (!domainOk) continue;
+    if (expired) {
+      if (jar.delete(name)) changed = true;
+    } else if (jar.get(name) !== value) {
+      jar.set(name, value);
+      changed = true;
+    }
+  }
+  const header = Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+  if (header !== String(cookieHeader ?? "")) changed = true;
+  return { header, changed };
+}
+
 /** Background (automatic) discovery limits — non-blocking, batched, bounded. */
 export const MUSE_AUTO_DISCOVERY_MAX_CHUNKS = 48;
 export const MUSE_AUTO_DISCOVERY_BUDGET_MS = 15000;
@@ -146,11 +221,23 @@ export type MuseQuotaSnapshot = {
   topupPercentUsed?: number | null;
   /** Last successful read time (ms epoch). 0 when never succeeded. */
   readAt: number;
-  /** Honest failure reason for the latest attempt (null after success). */
+  /** v0.13.7: short human-readable failure line for the card (no HTTP walls). */
   error?: string | null;
+  /** v0.13.7: raw technical diagnostic kept for the expandable 「详情」 toggle. */
+  errorDetail?: string | null;
   /** True when Muse explicitly told us the session is no longer signed in. */
   sessionExpired?: boolean;
 };
+
+/** v0.13.7: concise, human-friendly quota failure lines (UI default text). */
+export const MUSE_QUOTA_ERR_COPY = {
+  authExpired: "登录已失效，点「重新登录」",
+  generic: "暂未读取到额度，点「刷新额度」重试",
+  transient: "Muse 服务暂时不可用，请稍后再试",
+  forbidden: "Muse 暂时拒绝访问（403），请稍后再试",
+  network: "连不上 muse.ai，请检查网络后重试",
+  unsupported: "当前环境不支持读取额度（请在 App 内使用）",
+} as const;
 
 export type MuseIdentity = {
   name?: string;
@@ -184,6 +271,8 @@ export type MuseHttpResponse = {
   redirects?: number;
   /** v0.13.5: redirect hop limit reached before a final response. */
   redirectLimitReached?: boolean;
+  /** v0.13.7: raw Set-Cookie headers observed (merged into the next hop's Cookie). */
+  setCookies?: string[];
 };
 
 export type MuseHttpAuth = {
@@ -834,6 +923,11 @@ function normalizeHttpResponse(raw: unknown): MuseHttpResponse {
     redirectLoop: o.redirectLoop === true ? true : undefined,
     redirects: typeof o.redirects === "number" && Number.isFinite(o.redirects) ? o.redirects : undefined,
     redirectLimitReached: o.redirectLimitReached === true ? true : undefined,
+    setCookies: Array.isArray(o.setCookies)
+      ? o.setCookies.filter((x): x is string => typeof x === "string")
+      : typeof o.setCookie === "string"
+        ? [o.setCookie]
+        : undefined,
   };
 }
 
@@ -967,11 +1061,22 @@ export function withMuseRedirectFollow(transport: MuseHttpTransport): MuseHttpTr
     let currentUrl = String(url ?? "").trim();
     let currentReq: MuseHttpRequest = { ...req, headers: { ...(req.headers ?? {}) } };
     let hops = 0;
-    const visited = new Set<string>([currentUrl]);
+    // v0.13.7: track (url → Cookie header at that visit). Revisiting the same
+    // URL with a DIFFERENT Cookie header (Set-Cookie was merged from the 3xx)
+    // is progress, not a loop. Only the exact same URL + same cookie = loop.
+    const visited = new Map<string, string>();
+    visited.set(currentUrl, String(auth?.cookieHeader ?? ""));
     for (;;) {
       const res = await transport(currentUrl, currentReq, auth);
+      if (res.setCookies && res.setCookies.length && auth) {
+        const merged = mergeMuseSetCookies(auth.cookieHeader ?? "", res.setCookies);
+        if (merged.changed) auth.cookieHeader = merged.header;
+      }
       if (!MUSE_REDIRECT_STATUSES.has(res.status) || !res.location) return res;
       if (isMuseAuthRedirect(res)) return res;
+      // Native layers already merged Set-Cookie across their own hops before
+      // deciding there is a loop; trust their verdict (their setCookies were
+      // still applied above for the next outer attempt).
       if (res.redirectLoop || res.redirectLimitReached) return res;
       const nextUrl = normalizeMuseUrl(res.location, currentUrl);
       if (!nextUrl) return res;
@@ -982,7 +1087,8 @@ export function withMuseRedirectFollow(transport: MuseHttpTransport): MuseHttpTr
         return res;
       }
       if (!isMuseRedirectHostAllowed(nextHost)) return res;
-      if (visited.has(nextUrl) || nextUrl === currentUrl) {
+      const nextCookie = String(auth?.cookieHeader ?? "");
+      if (visited.has(nextUrl) && visited.get(nextUrl) === nextCookie) {
         return { ...res, redirectLoop: true, redirects: hops };
       }
       if (hops >= MUSE_REDIRECT_MAX_HOPS) {
@@ -1003,7 +1109,7 @@ export function withMuseRedirectFollow(transport: MuseHttpTransport): MuseHttpTr
           headers: withoutRedirectBodyHeaders(currentReq.headers),
         };
       }
-      visited.add(nextUrl);
+      visited.set(nextUrl, nextCookie);
       currentUrl = nextUrl;
       hops += 1;
     }
@@ -1130,52 +1236,71 @@ function shouldRetryMuseHome(res: MuseHttpResponse): boolean {
   return false;
 }
 
-type MuseHomeFailure = { kind: "loggedOut" | "error"; message: string };
+type MuseHomeFailure = { kind: "loggedOut" | "error"; error: string; errorDetail: string };
 
 /**
  * Classify the home-page response. Returns null only when it is a 2xx page
  * with a non-empty body that is safe to scan for scripts.
+ *
+ * v0.13.7: `error` is the concise card line; `errorDetail` keeps the raw HTTP
+ * diagnostic for the expandable 「详情」 toggle.
  */
 function classifyMuseHomeResponse(res: MuseHttpResponse): MuseHomeFailure | null {
   if (res.status >= 300 && res.status < 400) {
-    if (isMuseAuthRedirect(res)) return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+    if (isMuseAuthRedirect(res)) {
+      return {
+        kind: "loggedOut",
+        error: MUSE_QUOTA_ERR_COPY.authExpired,
+        errorDetail: `HTTP ${res.status} 跳转至 ${sanitizeMuseLocation(res.location || res.finalUrl || "")}`,
+      };
+    }
     return {
       kind: "error",
-      message: `Muse 首页发生跳转（${museResponseDetail(res)}），暂未读取到额度`,
+      error: MUSE_QUOTA_ERR_COPY.generic,
+      errorDetail: `Muse 首页发生跳转（${museResponseDetail(res)}）`,
     };
   }
-  if (res.status === 401) return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+  if (res.status === 401) {
+    return { kind: "loggedOut", error: MUSE_QUOTA_ERR_COPY.authExpired, errorDetail: "HTTP 401" };
+  }
   if (res.status === 403) {
     if (isMuseWaf403(res)) {
       return {
         kind: "error",
-        message: `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(res)}）`,
+        error: MUSE_QUOTA_ERR_COPY.forbidden,
+        errorDetail: `Muse 返回 403（可能被风控拦截）（${describeMuseHttpResponse(res)}）`,
       };
     }
     if (isAuthFailureResponse(res)) {
-      return { kind: "loggedOut", message: "登录已失效，请重新登录" };
+      return { kind: "loggedOut", error: MUSE_QUOTA_ERR_COPY.authExpired, errorDetail: "HTTP 403" };
     }
     return {
       kind: "error",
-      message: `Muse 首页拒绝访问（${museResponseDetail(res)}），暂未读取到额度`,
+      error: MUSE_QUOTA_ERR_COPY.generic,
+      errorDetail: `Muse 首页拒绝访问（${museResponseDetail(res)}）`,
     };
   }
   if (res.status === 0) {
+    const raw = res.error ?? "";
+    const timedOut = /超时|timeout/i.test(raw);
     return {
       kind: "error",
-      message: res.error ? `连不上 muse.ai：${res.error}` : "连不上 muse.ai",
+      error: timedOut ? "读取额度超时，请稍后再试" : MUSE_QUOTA_ERR_COPY.network,
+      errorDetail: raw ? `连不上 muse.ai：${raw}` : "连不上 muse.ai",
     };
   }
   if (res.status < 200 || res.status >= 300) {
     return {
       kind: "error",
-      message: `Muse 首页请求失败（${museResponseDetail(res)}），暂未读取到额度`,
+      error: MUSE_QUOTA_ERR_COPY.generic,
+      errorDetail: `Muse 首页请求失败（${museResponseDetail(res)}）`,
     };
   }
   if (!res.body || !res.body.trim()) {
     return {
       kind: "error",
-      message: `Muse 首页返回为空（${museResponseDetail(res)}），暂未读取到额度`,
+      error: MUSE_QUOTA_ERR_COPY.generic,
+      errorDetail: `Muse 首页返回为空（${museResponseDetail(res)}）`,
     };
   }
   return null;
@@ -1212,12 +1337,13 @@ async function postMuseSubscription(
   return { res, quota };
 }
 
-async function fetchMuseIdentityFromMe(
+async function fetchMuseIdentityFromPath(
   transport: MuseHttpTransport,
   auth: MuseHttpAuth,
+  path: "/api/me" | "/api/profile",
 ): Promise<{ status: number; identity?: MuseIdentity; loggedIn?: boolean; error?: string }> {
   const res = await transport(
-    `${MUSE_ORIGIN}/api/me`,
+    `${MUSE_ORIGIN}${path}`,
     {
       method: "GET",
       headers: {
@@ -1247,13 +1373,22 @@ async function discoverMuseSubActionId(
   identity?: MuseIdentity;
   loggedOut?: boolean;
   error?: string;
+  errorDetail?: string;
   checkedChunks?: number;
   totalChunks?: number;
 }> {
+  // v0.13.7: send proper browser navigation headers so Muse's OIDC edge treats
+  // this like the real signed-in browser tab: signed-in → 200 page with the
+  // `prelude.user` identity; signed-out → 307 to auth.muse.ai (expired session).
   const pageReq = {
     method: "GET",
     headers: {
       Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-US,en;q=0.9",
+      "Sec-Fetch-Dest": "document",
+      "Sec-Fetch-Mode": "navigate",
+      "Sec-Fetch-Site": "none",
+      "Upgrade-Insecure-Requests": "1",
       "User-Agent": MUSE_BROWSER_UA,
     },
     timeoutMs: 20000,
@@ -1269,13 +1404,18 @@ async function discoverMuseSubActionId(
   }
   if (homeFailure) {
     if (homeFailure.kind === "loggedOut") {
-      return { loggedOut: true, error: homeFailure.message };
+      return { loggedOut: true, error: homeFailure.error, errorDetail: homeFailure.errorDetail };
     }
-    return { error: homeFailure.message };
+    return { error: homeFailure.error, errorDetail: homeFailure.errorDetail };
   }
   const htmlInfo = parseMuseHtmlIdentity(htmlRes.body);
   if (htmlInfo.loggedOut) {
-    return { loggedOut: true, identity: htmlInfo.identity, error: "登录已失效，请重新登录" };
+    return {
+      loggedOut: true,
+      identity: htmlInfo.identity,
+      error: MUSE_QUOTA_ERR_COPY.authExpired,
+      errorDetail: "Muse 首页 prelude 显示已退出登录",
+    };
   }
   const identity = Object.keys(htmlInfo.identity).length ? htmlInfo.identity : undefined;
   const capChunks = Math.max(1, Math.min(maxChunks, MUSE_MANUAL_DISCOVERY_MAX_CHUNKS));
@@ -1373,7 +1513,8 @@ async function discoverMuseSubActionId(
     identity,
     checkedChunks,
     totalChunks: allPaths.length,
-    error: `未找到 Muse 额度接口（Muse 可能已更新），暂未读取到额度（${checkedNote}）`,
+    error: MUSE_QUOTA_ERR_COPY.generic,
+    errorDetail: `未找到 Muse 额度接口（Muse 可能已更新）（${checkedNote}）`,
   };
 }
 
@@ -1401,29 +1542,67 @@ export async function readMuseQuotaAndIdentity(
   let identity: MuseIdentity = {};
   let sessionExpired = false;
   let lastError = "";
+  let lastErrorDetail = "";
 
   const cached = readCachedMuseActionId();
   const firstId = opts?.explicitActionId ?? cached ?? DEFAULT_MUSE_SUB_ACTION_ID;
   let quota: MuseQuotaSnapshot | null = null;
+
+  // v0.13.7: map a failed POST into { sessionExpired, concise error, detail }.
+  const classifyPostFailure = (res: MuseHttpResponse): {
+    sessionExpired?: boolean;
+    error?: string;
+    errorDetail?: string;
+    diag?: string;
+  } => {
+    if (isAuthFailureResponse(res)) {
+      return {
+        sessionExpired: true,
+        error: MUSE_QUOTA_ERR_COPY.authExpired,
+        errorDetail: `HTTP ${res.status}`, 
+      };
+    }
+    if (res.status === 0) {
+      const raw = res.error ?? "";
+      const timedOut = /超时|timeout/i.test(raw);
+      return {
+        error: timedOut ? "读取额度超时，请稍后再试" : MUSE_QUOTA_ERR_COPY.network,
+        errorDetail: raw ? `连不上 muse.ai：${raw}` : "连不上 muse.ai",
+      };
+    }
+    if (isMuseWaf403(res)) {
+      return {
+        error: MUSE_QUOTA_ERR_COPY.forbidden,
+        errorDetail: `Muse 返回 403（可能被风控拦截）（${describeMuseHttpResponse(res)}）`,
+      };
+    }
+    if (isTransientMuseStatus(res.status)) {
+      return {
+        error: MUSE_QUOTA_ERR_COPY.transient,
+        errorDetail: `Muse 服务暂时不可用（${museResponseDetail(res)}）`,
+      };
+    }
+    return { diag: museResponseDetail(res) };
+  };
 
   // 1) Try the cached / well-known action id first.
   let attempt = await postMuseSubscription(transport, firstId, auth);
   let firstPostDiag = "";
   if (attempt.quota) {
     quota = attempt.quota;
-  } else if (isAuthFailureResponse(attempt.res)) {
-    sessionExpired = true;
-    lastError = "登录已失效，请重新登录";
-  } else if (attempt.res.status === 0) {
-    lastError = attempt.res.error ? `连不上 muse.ai：${attempt.res.error}` : "连不上 muse.ai";
-  } else if (isMuseWaf403(attempt.res)) {
-    lastError = `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(attempt.res)}）`;
-  } else if (isTransientMuseStatus(attempt.res.status)) {
-    // Transient server/rate-limit failures do NOT trigger discovery (CodexBar).
-    lastError = `Muse 服务暂时不可用（${museResponseDetail(attempt.res)}），请稍后再试`;
   } else {
-    // Stale action id (400/404/409) or unparsed response → run discovery.
-    firstPostDiag = museResponseDetail(attempt.res);
+    const f = classifyPostFailure(attempt.res);
+    if (f.sessionExpired) {
+      sessionExpired = true;
+      lastError = f.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
+      lastErrorDetail = f.errorDetail ?? "";
+    } else if (f.error) {
+      lastError = f.error;
+      lastErrorDetail = f.errorDetail ?? "";
+    } else {
+      // Stale action id (400/404/409) or unparsed response → run discovery.
+      firstPostDiag = f.diag || museResponseDetail(attempt.res);
+    }
   }
 
   // 2) If that failed (missing / stale action id or changed response), discover.
@@ -1438,43 +1617,54 @@ export async function readMuseQuotaAndIdentity(
     identity = mergeIdentity(identity, discovery.identity);
     if (discovery.loggedOut) {
       sessionExpired = true;
-      lastError = discovery.error ?? "登录已失效，请重新登录";
+      lastError = discovery.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
+      lastErrorDetail = discovery.errorDetail ?? lastErrorDetail;
     } else if (discovery.actionId) {
       if (discovery.actionId !== firstId) {
         attempt = await postMuseSubscription(transport, discovery.actionId, auth);
         if (attempt.quota) {
           quota = attempt.quota;
           writeCachedMuseActionId(discovery.actionId);
-        } else if (isAuthFailureResponse(attempt.res)) {
-          sessionExpired = true;
-          lastError = "登录已失效，请重新登录";
-        } else if (isMuseWaf403(attempt.res)) {
-          lastError = `Muse 返回 403（可能被风控拦截），请稍后再试（${describeMuseHttpResponse(attempt.res)}）`;
-        } else if (attempt.res.status === 0) {
-          lastError = attempt.res.error ? `连不上 muse.ai：${attempt.res.error}` : "连不上 muse.ai";
-        } else if (isTransientMuseStatus(attempt.res.status)) {
-          lastError = `Muse 服务暂时不可用（${museResponseDetail(attempt.res)}），请稍后再试`;
-        } else if (attempt.res.status === 400 || attempt.res.status === 404 || attempt.res.status === 409) {
-          lastError = `Muse 额度接口已变更（${museResponseDetail(attempt.res)}），暂未读取到额度`;
         } else {
-          lastError = `Muse 返回的额度格式已变化（${museResponseDetail(attempt.res)}），暂未读取到额度`;
+          const f = classifyPostFailure(attempt.res);
+          if (f.sessionExpired) {
+            sessionExpired = true;
+            lastError = f.error ?? MUSE_QUOTA_ERR_COPY.authExpired;
+            lastErrorDetail = f.errorDetail ?? "";
+          } else if (f.error) {
+            lastError = f.error;
+            lastErrorDetail = f.errorDetail ?? "";
+          } else if (attempt.res.status === 400 || attempt.res.status === 404 || attempt.res.status === 409) {
+            lastError = MUSE_QUOTA_ERR_COPY.generic;
+            lastErrorDetail = `Muse 额度接口已变更（${museResponseDetail(attempt.res)}）`;
+          } else {
+            lastError = MUSE_QUOTA_ERR_COPY.generic;
+            lastErrorDetail = `Muse 返回的额度格式已变化（${museResponseDetail(attempt.res)}）`;
+          }
         }
       } else {
-        lastError = `Muse 返回的额度格式已变化（${firstPostDiag || describeMuseHttpResponse(attempt.res)}），暂未读取到额度`;
+        lastError = MUSE_QUOTA_ERR_COPY.generic;
+        lastErrorDetail = `Muse 返回的额度格式已变化（${firstPostDiag || describeMuseHttpResponse(attempt.res)}）`;
       }
     } else {
-      lastError = discovery.error ?? "未找到 Muse 额度接口（Muse 可能已更新），暂未读取到额度";
-      if (firstPostDiag && !lastError.includes("HTTP")) {
-        lastError = `${lastError}（接口首次返回：${firstPostDiag}）`;
+      lastError = discovery.error ?? MUSE_QUOTA_ERR_COPY.generic;
+      lastErrorDetail = discovery.errorDetail ?? "未找到 Muse 额度接口（Muse 可能已更新）";
+      if (firstPostDiag && !lastErrorDetail.includes("HTTP")) {
+        lastErrorDetail = `${lastErrorDetail}（接口首次返回：${firstPostDiag}）`;
       }
     }
   }
 
-  // 3) Identity: only when the quota read succeeded (or we still know nothing).
-  if (!sessionExpired && opts?.fetchIdentity !== false && (!identity.name && !identity.email)) {
-    const me = await fetchMuseIdentityFromMe(transport, auth);
-    if (me.status === 200 && me.identity) {
-      identity = mergeIdentity(identity, me.identity);
+  // 3) Identity: only after a successful quota read (from the signed-in HTML
+  // prelude or the JSON endpoints) — never invent a name or email.
+  // v0.13.7: try /api/me, then /api/profile (same hatch backend).
+  if (quota && !sessionExpired && opts?.fetchIdentity !== false && (!identity.name && !identity.email)) {
+    for (const path of ["/api/me", "/api/profile"] as const) {
+      const me = await fetchMuseIdentityFromPath(transport, auth, path);
+      if (me.status === 200 && me.identity) {
+        identity = mergeIdentity(identity, me.identity);
+        if (identity.name || identity.email) break;
+      }
     }
   }
 
@@ -1483,6 +1673,7 @@ export async function readMuseQuotaAndIdentity(
       ...quota,
       readAt,
       error: null,
+      errorDetail: null,
       sessionExpired: undefined,
     };
     return {
@@ -1499,7 +1690,8 @@ export async function readMuseQuotaAndIdentity(
       identity: Object.keys(identity).length ? identity : undefined,
       quota: {
         readAt: 0,
-        error: lastError || "登录已失效，请重新登录",
+        error: lastError || MUSE_QUOTA_ERR_COPY.authExpired,
+        errorDetail: lastErrorDetail || "登录已失效",
         sessionExpired: true,
       },
     };
@@ -1508,7 +1700,11 @@ export async function readMuseQuotaAndIdentity(
   return {
     ok: false,
     identity: Object.keys(identity).length ? identity : undefined,
-    quota: { readAt: 0, error: lastError || "暂未读取到额度" },
+    quota: {
+      readAt: 0,
+      error: lastError || MUSE_QUOTA_ERR_COPY.generic,
+      errorDetail: lastErrorDetail || null,
+    },
   };
 }
 
@@ -1541,6 +1737,18 @@ export function isMuseQuotaExhausted(q?: MuseQuotaSnapshot | null): boolean {
   return status === "DEPLETED" || status === "EXHAUSTED";
 }
 
+/** v0.13.7: true when a verified quota snapshot shows usable quota again. */
+export function isMuseQuotaAvailable(q?: MuseQuotaSnapshot | null): boolean {
+  if (!q || !hasMuseQuotaData(q)) return false;
+  if (isMuseQuotaExhausted(q)) return false;
+  if (q.unlimited === true) return true;
+  const st = String(q.quotaStatus ?? "").toUpperCase();
+  if (st === "DEPLETED" || st === "EXHAUSTED") return false;
+  if (typeof q.percentUsed === "number") return q.percentUsed < 100;
+  if (typeof q.remainingPercent === "number") return q.remainingPercent > 0;
+  return st === "SUFFICIENT" || st === "NORMAL" || st === "LOW";
+}
+
 /** Validate + normalize a persisted quota snapshot (localStorage). */
 export function normalizeMuseQuotaSnapshot(raw: unknown): MuseQuotaSnapshot | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
@@ -1564,7 +1772,8 @@ export function normalizeMuseQuotaSnapshot(raw: unknown): MuseQuotaSnapshot | un
     setNum(k);
   }
   if (o.unlimited === true) out.unlimited = true;
-  if (typeof o.error === "string" && o.error.trim()) out.error = o.error.trim().slice(0, 240);
+  if (typeof o.error === "string" && o.error.trim()) out.error = o.error.trim().slice(0, 120);
+  if (typeof o.errorDetail === "string" && o.errorDetail.trim()) out.errorDetail = o.errorDetail.trim().slice(0, 400);
   if (o.sessionExpired === true) out.sessionExpired = true;
   return out;
 }

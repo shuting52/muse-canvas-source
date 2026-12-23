@@ -7,12 +7,11 @@
 //
 // v0.11.3: same hand-drawn cute theme as LicenseGateModal / Home Page
 //   • soft dim scrim (no window blur / no glass rim)
-//   • warm cream card (#FFFDF7) with 2.5dp #2D2A26 ink stroke, playful
-//     asymmetric rounded corners and crisp hard offset shadow (4dp 5dp 0 #2D2A26)
-//   • #2D2A26 ink typography, butter #FFE58F badge pill with ink stroke
-//   • chunky pastel buttons: #7CC4FA sky primary + #FFFFFF secondary, both
-//     with 2dp #2D2A26 ink border / ink text and press-down hard shadow
-//   • cream track progress bar with #7CC4FA fill + #2D2A26 outline
+//   • v0.13.7 Q弹可爱风: plump pure-white card (#FFFFFF) with soft pastel
+//     edge and glossy marshmallow shadow (no ink stroke / no hard offset)
+//   • cocoa #35313E typography, butter #FFD666 badge pill
+//   • plump pastel capsule buttons: #5AB8FF sky primary + #F5F7FD secondary
+//   • soft track progress bar with #5AB8FF fill
 package top.muse.canvas
 
 import android.app.Dialog
@@ -42,28 +41,28 @@ import android.widget.TextView
 import java.util.Locale
 
 internal object GlassPalette {
-    val INK = Color.parseColor("#2D2A26")
+    val INK = Color.parseColor("#35313E")
     val NAVY = INK
-    val SLATE = Color.parseColor("#4A443C")
-    val SUBTLE = Color.parseColor("#6E665C")
+    val SLATE = Color.parseColor("#4C4759")
+    val SUBTLE = Color.parseColor("#766F85")
     val SECONDARY_TEXT = INK
-    val BADGE_BG = Color.parseColor("#FFE58F")
-    val BADGE_TEXT = INK
-    val PRIMARY = Color.parseColor("#7CC4FA")
-    val PRIMARY_START = PRIMARY
+    val BADGE_BG = Color.parseColor("#FFD666")
+    val BADGE_TEXT = Color.parseColor("#8A5C00")
+    val PRIMARY = Color.parseColor("#5AB8FF")
+    val PRIMARY_START = Color.parseColor("#7AC8FF")
     val PRIMARY_END = PRIMARY
-    val TRACK = Color.parseColor("#E7E1D3")
-    val RIM = INK
-    val CARD_BG = Color.parseColor("#FFFDF7")
+    val TRACK = Color.parseColor("#EEF0F8")
+    val RIM = Color.parseColor("#E9E6F2")
+    val CARD_BG = Color.parseColor("#FFFFFF")
     val CARD_TOP = CARD_BG
     val CARD_MID = CARD_BG
     val CARD_BOTTOM = CARD_BG
-    val INSET_BG = Color.parseColor("#FFF9EC")
+    val INSET_BG = Color.parseColor("#F8F9FF")
     val SECONDARY_BG = Color.parseColor("#FFFFFF")
 }
 
-/** v0.11.3: hand-drawn pastel pill button (#7CC4FA / #FFFFFF) with ink
- *  border and a tactile press-down hard offset shadow. */
+/** v0.13.7 Q弹可爱风: plump pastel capsule button (#5AB8FF / #F5F7FD) with
+ *  a soft glossy shadow and springy press reaction. */
 internal class SketchPillDrawable(
     private val fillColor: Int,
     private val strokePx: Float,
@@ -74,9 +73,9 @@ internal class SketchPillDrawable(
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokePx
-        color = GlassPalette.INK
+        color = Color.parseColor("#E9E6F2")
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.INK }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(46, 90, 184, 255) }
     private var pressed = false
     private val card = RectF()
 
@@ -137,8 +136,8 @@ internal fun glassDp(context: Context, value: Float): Float =
 
 internal fun glassDpInt(context: Context, value: Float): Int = glassDp(context, value).toInt()
 
-/** v0.11.3 hand-drawn cute sketchbook card: #FFFDF7 cream fill, 2.5dp
- *  #2D2A26 ink stroke, playful asymmetric corners and crisp hard shadow. */
+/** v0.13.7 Q弹可爱风 marshmallow card: #FFFFFF fill, soft pastel rim,
+ *  plump rounded corners and glossy soft shadow. */
 internal class GlassCardDrawable(
     private val radiusPx: Float,
     private val rimStrokePx: Float,
@@ -153,7 +152,7 @@ internal class GlassCardDrawable(
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
     }
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = GlassPalette.INK }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(40, 90, 140, 200) }
     private val cardPath = Path()
     private val shadowPath = Path()
 
@@ -215,7 +214,7 @@ internal class GlassCardDrawable(
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
 
-/** v0.11.3 hand-drawn progress bar: cream track #E7E1D3 + #7CC4FA fill + ink outline. */
+/** v0.13.7 Q弹可爱风 progress bar: soft #EEF0F8 track + #5AB8FF fill. */
 internal class GlassProgressBar(context: Context) : View(context) {
     var progress: Int = 0
         set(value) {

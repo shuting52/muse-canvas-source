@@ -22,6 +22,8 @@ import {
   MUSE_MANUAL_DISCOVERY_MAX_CHUNKS,
   hasMuseQuotaData,
   hasNativeMuseQuotaBridge,
+  isMuseQuotaAvailable,
+  isMuseQuotaExhausted,
   normalizeMuseQuotaSnapshot,
   readMuseQuotaAndIdentity,
   type MuseIdentity,
@@ -40,6 +42,8 @@ const POOL_VERSION = 1;
 
 export type MusePoolAccountStatus = "active" | "standby" | "exhausted" | "invalid";
 export type MusePoolAuthSource = "webview" | "paste";
+/** v0.13.7: why an account is disabled (only quota_full auto-wakes). */
+export type MusePoolDisabledReason = "quota_full" | "manual";
 
 export type MusePoolProfile = {
   name?: string;
@@ -47,6 +51,8 @@ export type MusePoolProfile = {
   avatarUrl?: string;
   /** Muse user id (when the login sheet / /api/me provided it). */
   id?: string;
+  /** v0.13.7: handle / username when Muse returns one. */
+  username?: string;
 };
 
 export type MusePoolAccount = {
@@ -72,6 +78,12 @@ export type MusePoolAccount = {
   customLabel?: boolean;
   /** v0.9.8: live quota snapshot read via Muse `fetchSubscriptionAction`. */
   quota?: MuseQuotaSnapshot;
+  /** v0.13.7: most recently added account → bouncy NEW pill until renamed / replaced. */
+  isNew?: boolean;
+  /** v0.13.7: one-tap disabled (rotation skips it; quota_full auto-wakes on recovery). */
+  disabled?: boolean;
+  disabledReason?: MusePoolDisabledReason;
+  disabledAt?: number;
 };
 
 export type MuseAccountPool = {
@@ -146,6 +158,7 @@ function normalizeProfile(v: unknown): MusePoolProfile | undefined {
   if (typeof o.email === "string" && o.email.trim()) out.email = o.email.trim().slice(0, 120);
   if (typeof o.avatarUrl === "string" && o.avatarUrl.trim()) out.avatarUrl = o.avatarUrl.trim();
   if (typeof o.id === "string" && o.id.trim()) out.id = o.id.trim().slice(0, 80);
+  if (typeof o.username === "string" && o.username.trim()) out.username = o.username.trim().slice(0, 80);
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -194,6 +207,13 @@ function normalizePool(raw: unknown): MuseAccountPool {
         ? a.customLabel
         : inferCustomLabel(labelRaw, displayName, email, profile?.name);
     const quota = normalizeMuseQuotaSnapshot(a.quota);
+    const disabled = a.disabled === true ? true : undefined;
+    const disabledReason: MusePoolDisabledReason | undefined = disabled
+      ? a.disabledReason === "quota_full"
+        ? "quota_full"
+        : "manual"
+      : undefined;
+    const disabledAt = disabled && typeof a.disabledAt === "number" ? a.disabledAt : undefined;
     accounts.push({
       id,
       label: labelRaw,
@@ -212,7 +232,17 @@ function normalizePool(raw: unknown): MuseAccountPool {
       displayName,
       customLabel,
       quota,
+      isNew: a.isNew === true ? true : undefined,
+      disabled,
+      disabledReason,
+      disabledAt,
     });
+  }
+  // v0.13.7: only ONE account may carry the NEW badge (the most recently added).
+  const newOnes = accounts.filter((a) => a.isNew === true);
+  if (newOnes.length > 1) {
+    const keep = newOnes.reduce((a, b) => ((b.createdAt ?? 0) >= (a.createdAt ?? 0) ? b : a));
+    for (const a of newOnes) if (a.id !== keep.id) delete a.isNew;
   }
   let activeId = optionalString(o.activeId) ?? null;
   const actives = accounts.filter((a) => a.status === "active");
@@ -499,14 +529,91 @@ function accountFromSnapshot(
   };
 }
 
-function sameAccount(a: MusePoolAccount, snap: MusePoolNativeSnapshot, email?: string, userId?: string): boolean {
-  const snapEmail = optionalString(snap.profile?.email) ?? email;
-  const snapUserId = optionalString(snap.profile?.id) ?? userId;
-  if (a.userId && snapUserId && a.userId === snapUserId) return true;
-  if (a.email && snapEmail && a.email.toLowerCase() === snapEmail.toLowerCase()) return true;
-  if (a.cookieHeader && snap.cookieHeader && a.cookieHeader === snap.cookieHeader) return true;
-  if (a.token && snap.token && a.token === snap.token) return true;
+function parseCookieHeaderMap(header: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const piece of String(header ?? "").split(";")) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const name = trimmed.slice(0, eq).trim();
+    if (name) map.set(name, trimmed.slice(eq + 1).trim());
+  }
+  return map;
+}
+
+/** Stable auth-cookie names only (never weak shared cookies like datr). */
+const AUTH_COOKIE_NAMES = [
+  "hatch_sess",
+  "hatch_gw",
+  "c_user",
+  "xs",
+  "session",
+  "session_id",
+  "sid",
+  "uid",
+  "user_id",
+];
+
+export function museAuthCookieFingerprint(header: string): string {
+  const map = parseCookieHeaderMap(header);
+  for (const name of AUTH_COOKIE_NAMES) {
+    const v = map.get(name);
+    if (v && v.length >= 4) return `${name}=${v}`;
+  }
+  return "";
+}
+
+export type MuseIdentityCandidate = {
+  userId?: string;
+  email?: string;
+  username?: string;
+  cookieHeader?: string;
+  token?: string;
+  name?: string;
+};
+
+/** v0.13.7: compare real identity keys (userId / email / handle / auth cookie). */
+export function isSameMuseIdentity(a: MusePoolAccount, cand: MuseIdentityCandidate): boolean {
+  const email = optionalString(cand.email)?.toLowerCase();
+  const userId = optionalString(cand.userId);
+  const username = optionalString(cand.username)?.toLowerCase();
+  if (a.userId && userId && a.userId === userId) return true;
+  const aEmail = optionalString(a.email ?? a.profile?.email)?.toLowerCase();
+  if (aEmail && email && aEmail === email) return true;
+  const aUser = optionalString(a.profile?.username)?.toLowerCase();
+  if (username && aUser && aUser === username) return true;
+  if (cand.token && a.token && a.token === cand.token) return true;
+  if (cand.cookieHeader && a.cookieHeader) {
+    if (a.cookieHeader.trim() === cand.cookieHeader.trim()) return true;
+    const fa = museAuthCookieFingerprint(a.cookieHeader);
+    const fb = museAuthCookieFingerprint(cand.cookieHeader);
+    if (fa && fb && fa === fb) return true;
+  }
   return false;
+}
+
+function sameAccount(a: MusePoolAccount, snap: MusePoolNativeSnapshot, email?: string, userId?: string): boolean {
+  return isSameMuseIdentity(a, {
+    userId: optionalString(snap.profile?.id) ?? userId,
+    email: optionalString(snap.profile?.email) ?? email,
+    username: optionalString(snap.profile?.username),
+    cookieHeader: snap.cookieHeader,
+    token: snap.token,
+  });
+}
+
+/**
+ * v0.13.7: duplicate login detection — find the pool account that already
+ * matches this real identity (userId / email lowercase / handle / auth cookie
+ * fingerprint). Used to update in place instead of adding a duplicate entry.
+ */
+export function findDuplicateAccount(
+  pool: MuseAccountPool,
+  cand: MuseIdentityCandidate,
+  excludeId?: string,
+): MusePoolAccount | null {
+  return pool.accounts.find((a) => a.id !== excludeId && isSameMuseIdentity(a, cand)) ?? null;
 }
 
 /** True when the user gave this account a custom name (never auto-overwrite). */
@@ -557,6 +664,13 @@ export function applyIdentityToAccount(acc: MusePoolAccount, identity?: MuseIden
       changed = true;
     }
   }
+  if (identity.username) {
+    const uname = identity.username.trim().slice(0, 80);
+    if (uname && profile.username !== uname) {
+      profile.username = uname;
+      changed = true;
+    }
+  }
   if (identity.avatarUrl && profile.avatarUrl !== identity.avatarUrl) {
     profile.avatarUrl = identity.avatarUrl;
     changed = true;
@@ -586,7 +700,7 @@ function upsertAccountFromSnapshot(
   pool: MuseAccountPool,
   snap: MusePoolNativeSnapshot,
   authSource: MusePoolAuthSource,
-  opts?: { activate?: boolean; label?: string },
+  opts?: { activate?: boolean; label?: string; markNew?: boolean },
 ): MusePoolAccount {
   const activate = opts?.activate !== false;
   const existing = pool.accounts.find((a) => sameAccount(a, snap));
@@ -595,6 +709,28 @@ function upsertAccountFromSnapshot(
     target = existing;
     if (snap.cookieHeader) target.cookieHeader = snap.cookieHeader;
     if (snap.token) target.token = snap.token;
+    // v0.13.7: re-login / duplicate detection updates THIS account in place:
+    // clear invalid/exhausted state and its stale quota error (never stamp NEW,
+    // never reorder, never rename a custom label).
+    if (snap.cookieHeader || snap.token) {
+      if (target.status === "invalid" || target.status === "exhausted") {
+        target.status = "standby";
+        delete target.exhaustedReason;
+        delete target.exhaustedAt;
+      }
+      if (target.disabled && target.disabledReason === "manual") {
+        delete target.disabled;
+        delete target.disabledReason;
+        delete target.disabledAt;
+      }
+      if (target.quota) {
+        const cleaned: MuseQuotaSnapshot = { ...target.quota };
+        delete cleaned.error;
+        delete cleaned.errorDetail;
+        delete cleaned.sessionExpired;
+        target.quota = hasMuseQuotaData(cleaned) ? cleaned : undefined;
+      }
+    }
     const email = optionalString(snap.profile?.email);
     const userId = optionalString(snap.profile?.id);
     const name = optionalString(snap.profile?.name);
@@ -621,6 +757,10 @@ function upsertAccountFromSnapshot(
     if (opts?.label && opts.label.trim()) {
       target.label = opts.label.trim().slice(0, 60);
       target.customLabel = true;
+    }
+    if (opts?.markNew) {
+      for (const a of pool.accounts) delete a.isNew;
+      target.isNew = true;
     }
     pool.accounts.push(target);
   }
@@ -731,11 +871,15 @@ export function getPoolSummary(pool?: MuseAccountPool): {
   activeLabel: string;
   exhausted: number;
   invalid: number;
+  disabled: number;
   autoSwitchOnQuota: boolean;
 } {
   const p = pool ?? ensureAccountPoolMigrated();
   const active = p.accounts.find((a) => a.id === p.activeId) ?? null;
-  const available = p.accounts.filter((a) => a.status === "active" || a.status === "standby").length;
+  // v0.13.7: disabled accounts are never counted as available for rotation.
+  const available = p.accounts.filter(
+    (a) => !a.disabled && (a.status === "active" || a.status === "standby"),
+  ).length;
   return {
     total: p.accounts.length,
     available,
@@ -743,6 +887,7 @@ export function getPoolSummary(pool?: MuseAccountPool): {
     activeLabel: active?.label ?? "",
     exhausted: p.accounts.filter((a) => a.status === "exhausted").length,
     invalid: p.accounts.filter((a) => a.status === "invalid").length,
+    disabled: p.accounts.filter((a) => a.disabled === true).length,
     autoSwitchOnQuota: p.autoSwitchOnQuota,
   };
 }
@@ -811,6 +956,12 @@ export function switchActiveAccount(id: string, opts?: { silent?: boolean }): bo
   target.status = "active";
   delete target.exhaustedReason;
   delete target.exhaustedAt;
+  // v0.13.7: an explicit 「切换」 always clears a disabled flag.
+  if (target.disabled) {
+    delete target.disabled;
+    delete target.disabledReason;
+    delete target.disabledAt;
+  }
   target.lastUsedAt = Date.now();
   pool.activeId = target.id;
   writePool(pool);
@@ -867,8 +1018,101 @@ export function renameAccount(id: string, label: string): boolean {
   if (!next) return false;
   acc.label = next;
   acc.customLabel = true;
+  // v0.13.7: renaming the newly added account clears its NEW badge.
+  delete acc.isNew;
   writePool(pool);
   emitPoolChanged(pool);
+  return true;
+}
+
+/** v0.13.7: true when the verified quota snapshot shows the weekly quota is used up. */
+export function isQuotaExhausted(q?: MuseQuotaSnapshot | null): boolean {
+  return isMuseQuotaExhausted(q);
+}
+
+/**
+ * v0.13.7: one-tap disable. The account is skipped by rotation/failover; if it
+ * was the active account the pool switches to the next healthy account.
+ * `quota_full` accounts auto-wake when refreshAccountQuota sees quota again;
+ * `manual` accounts stay disabled until the user enables them explicitly.
+ */
+export function disableAccount(
+  id: string,
+  reason: MusePoolDisabledReason = "manual",
+): { ok: boolean; label?: string; switchedTo?: string } {
+  const pool = ensureAccountPoolMigrated();
+  const acc = pool.accounts.find((a) => a.id === id);
+  if (!acc) return { ok: false };
+  acc.disabled = true;
+  acc.disabledReason = reason;
+  acc.disabledAt = Date.now();
+  let switchedTo: string | undefined;
+  if (pool.activeId === id || acc.status === "active") {
+    acc.status = "standby";
+    pool.activeId = null;
+    const next = pool.accounts.find(
+      (a) =>
+        a.id !== id &&
+        !a.disabled &&
+        a.status === "standby" &&
+        !isMuseQuotaExhausted(a.quota) &&
+        a.quota?.sessionExpired !== true,
+    );
+    if (next) {
+      next.status = "active";
+      delete next.exhaustedReason;
+      delete next.exhaustedAt;
+      next.lastUsedAt = Date.now();
+      pool.activeId = next.id;
+      switchedTo = next.id;
+    }
+    writePool(pool);
+    syncActiveAccountToNative(pool);
+    emitPoolChanged(pool);
+    if (next) {
+      notifyActiveChanged({
+        id: next.id,
+        label: next.label,
+        previousId: acc.id,
+        previousLabel: acc.label,
+        reason: "failover",
+      });
+    }
+  } else {
+    writePool(pool);
+    emitPoolChanged(pool);
+  }
+  emitPoolNotice(
+    reason === "quota_full"
+      ? `「${acc.label}」额度已满，已禁用 · 额度恢复后自动唤醒`
+      : `已禁用「${acc.label}」`,
+  );
+  return { ok: true, label: acc.label, switchedTo };
+}
+
+/** v0.13.7: manual enable — always clears the disabled flag immediately. */
+export function enableAccount(id: string): boolean {
+  const pool = ensureAccountPoolMigrated();
+  const acc = pool.accounts.find((a) => a.id === id);
+  if (!acc) return false;
+  const wasDisabled = acc.disabled === true;
+  delete acc.disabled;
+  delete acc.disabledReason;
+  delete acc.disabledAt;
+  if (!pool.activeId) {
+    acc.status = "active";
+    acc.lastUsedAt = Date.now();
+    pool.activeId = acc.id;
+    writePool(pool);
+    syncActiveAccountToNative(pool);
+    emitPoolChanged(pool);
+    notifyActiveChanged({ id: acc.id, label: acc.label, reason: "switch" });
+  } else {
+    if (acc.status === "active") acc.status = "standby";
+    writePool(pool);
+    emitPoolChanged(pool);
+  }
+  if (wasDisabled) emitPoolNotice(`已启用「${acc.label}」`);
   return true;
 }
 
@@ -970,10 +1214,20 @@ export async function syncPoolWithNativeSession(snapIn?: MusePoolNativeSnapshot 
   }
   // Different credentials than the active pool entry → a new/changed login.
   const prev = active;
-  const acc = upsertAccountFromSnapshot(pool, snap, "webview", { activate: true });
+  const dup = findDuplicateAccount(pool, {
+    userId: optionalString(snap.profile?.id),
+    email: optionalString(snap.profile?.email),
+    username: optionalString(snap.profile?.username),
+    cookieHeader: snap.cookieHeader,
+    token: snap.token,
+  });
+  const acc = upsertAccountFromSnapshot(pool, snap, "webview", { activate: true, markNew: !dup });
   writePool(pool);
   syncActiveAccountToNative(pool);
   emitPoolChanged(pool);
+  if (dup) {
+    emitPoolNotice(`检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`);
+  }
   if (!prev || prev.id !== acc.id) {
     notifyActiveChanged({
       id: acc.id,
@@ -1029,9 +1283,26 @@ export async function completePoolFreshLogin(snapIn?: MusePoolNativeSnapshot | n
     return pool;
   }
   const prev = pool.accounts.find((a) => a.id === pool.activeId) ?? null;
-  const acc = upsertAccountFromSnapshot(pool, { ...snap, loggedIn: true }, "webview", { activate: true });
+  // v0.13.7: duplicate login detection — same userId / email / handle / auth
+  // cookie updates the existing account in place (no duplicate entry, no NEW).
+  const dup = findDuplicateAccount(pool, {
+    userId: optionalString(snap.profile?.id),
+    email: optionalString(snap.profile?.email),
+    username: optionalString(snap.profile?.username),
+    cookieHeader: snap.cookieHeader,
+    token: snap.token,
+  });
+  const acc = upsertAccountFromSnapshot(pool, { ...snap, loggedIn: true }, "webview", {
+    activate: true,
+    markNew: !dup,
+  });
   writePool(pool);
   emitPoolChanged(pool);
+  emitPoolNotice(
+    dup
+      ? `检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`
+      : `已添加新账号「${acc.label}」`,
+  );
   if (!prev || prev.id !== acc.id) {
     notifyActiveChanged({
       id: acc.id,
@@ -1146,6 +1417,7 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   label?: string;
   refreshed?: boolean;
   error?: string;
+  errorDetail?: string;
 }> {
   const pending = readPendingReloginTarget();
   const pool = ensureAccountPoolMigrated();
@@ -1216,17 +1488,26 @@ export async function completePoolRelogin(snapIn?: MusePoolNativeSnapshot | null
   emitPoolNotice(`已重新登录「${label}」，正在刷新额度…`);
   let refreshed = false;
   let refreshError: string | undefined;
+  let refreshErrorDetail: string | undefined;
   try {
     const res = await refreshAccountQuota(target.id, { allowBrowserFetch: true, manual: true });
     refreshed = res.ok;
     refreshError = res.ok ? undefined : res.error;
+    refreshErrorDetail = res.ok ? undefined : res.errorDetail;
     if (res.ok) emitPoolNotice(`已刷新「${label}」额度`);
     else emitPoolNotice(`「${label}」暂未读取到额度：${res.error ?? "未知原因"}`);
   } catch (e) {
     refreshError = e instanceof Error ? e.message : String(e);
     emitPoolNotice(`「${label}」暂未读取到额度：${refreshError}`);
   }
-  return { ok: true, accountId: target.id, label, refreshed, error: refreshError };
+  return {
+    ok: true,
+    accountId: target.id,
+    label,
+    refreshed,
+    error: refreshError,
+    errorDetail: refreshErrorDetail,
+  };
 }
 
 /** Called when the re-login sheet was closed without logging in. */
@@ -1278,14 +1559,29 @@ export async function addPoolAccountFromPaste(raw: string): Promise<{
       };
     }
     const prev = pool.accounts.find((a) => a.id === pool.activeId) ?? null;
-    const acc = upsertAccountFromSnapshot(
-      pool,
-      { ...(after as MusePoolNativeSnapshot), loggedIn: true, profile: after?.profile ?? res.status?.profile },
-      "paste",
-      { activate: true },
-    );
+    const afterSnap: MusePoolNativeSnapshot = {
+      ...(after as MusePoolNativeSnapshot),
+      loggedIn: true,
+      profile: after?.profile ?? res.status?.profile,
+    };
+    const dup = findDuplicateAccount(pool, {
+      userId: optionalString(afterSnap.profile?.id),
+      email: optionalString(afterSnap.profile?.email),
+      username: optionalString(afterSnap.profile?.username),
+      cookieHeader: afterSnap.cookieHeader,
+      token: afterSnap.token,
+    });
+    const acc = upsertAccountFromSnapshot(pool, afterSnap, "paste", {
+      activate: true,
+      markNew: !dup,
+    });
     writePool(pool);
     emitPoolChanged(pool);
+    emitPoolNotice(
+      dup
+        ? `检测到「${acc.label}」之前已登录，已自动更新凭证，未重复添加`
+        : `已添加新账号「${acc.label}」`,
+    );
     notifyActiveChanged({
       id: acc.id,
       label: acc.label,
@@ -1308,7 +1604,7 @@ export async function addPoolAccountFromPaste(raw: string): Promise<{
 // (async native callback bridge) and background discovery is strictly capped.
 export const QUOTA_AUTO_REFRESH_DELAY_MS = 1200;
 
-const quotaRefreshInFlight = new Map<string, Promise<{ ok: boolean; error?: string }>>();
+const quotaRefreshInFlight = new Map<string, Promise<{ ok: boolean; error?: string; errorDetail?: string }>>();
 const lastQuotaAttemptAt = new Map<string, number>();
 const lastQuotaSuccessAt = new Map<string, number>();
 const quotaAutoTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1372,10 +1668,10 @@ function autoRefreshQuotaIfStale(id: string, maxAgeMs = 5 * 60 * 1000): void {
 export async function refreshAccountQuota(
   id: string,
   opts?: { allowBrowserFetch?: boolean; manual?: boolean },
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; errorDetail?: string }> {
   const running = quotaRefreshInFlight.get(id);
   if (running) return running;
-  const task = (async (): Promise<{ ok: boolean; error?: string }> => {
+  const task = (async (): Promise<{ ok: boolean; error?: string; errorDetail?: string }> => {
     const pool0 = ensureAccountPoolMigrated();
     const acc = pool0.accounts.find((a) => a.id === id);
     if (!acc) return { ok: false, error: "账号不存在" };
@@ -1414,15 +1710,39 @@ export async function refreshAccountQuota(
     if (!target) return { ok: false, error: "账号已被删除" };
     let changed = false;
     const prev = target.quota;
+    let autoWokeLabel: string | undefined;
     if (res.ok) {
       target.quota = res.quota;
       lastQuotaSuccessAt.set(id, res.quota.readAt || Date.now());
       changed = true;
+      // v0.13.7: auto-wake a quota_full disabled account once Muse reports
+      // usable quota again. Manually disabled accounts are NEVER auto-woken.
+      if (
+        target.disabled === true &&
+        target.disabledReason === "quota_full" &&
+        isMuseQuotaAvailable(res.quota)
+      ) {
+        delete target.disabled;
+        delete target.disabledReason;
+        delete target.disabledAt;
+        if (target.status === "exhausted" || target.status === "invalid") target.status = "standby";
+        autoWokeLabel = target.label;
+        if (!pool.activeId) {
+          for (const a of pool.accounts) {
+            if (a.id !== target.id && a.status === "active") a.status = "standby";
+          }
+          target.status = "active";
+          target.lastUsedAt = Date.now();
+          pool.activeId = target.id;
+          syncActiveAccountToNative(pool);
+        }
+      }
     } else {
       target.quota = {
         ...(prev ?? {}),
         readAt: prev?.readAt ?? 0,
         error: res.quota.error ?? "暂未读取到额度",
+        errorDetail: res.quota.errorDetail ?? prev?.errorDetail ?? null,
         sessionExpired: res.sessionExpired === true ? true : prev?.sessionExpired === true ? true : undefined,
       };
       changed = true;
@@ -1434,7 +1754,12 @@ export async function refreshAccountQuota(
       writePool(pool);
       emitPoolChanged(pool);
     }
-    return { ok: res.ok, error: res.ok ? undefined : (res.quota.error ?? undefined) };
+    if (autoWokeLabel) emitPoolNotice(`「${autoWokeLabel}」额度已恢复，已自动唤醒`);
+    return {
+      ok: res.ok,
+      error: res.ok ? undefined : (res.quota.error ?? undefined),
+      errorDetail: res.ok ? undefined : (res.quota.errorDetail ?? undefined),
+    };
   })();
   quotaRefreshInFlight.set(id, task);
   try {

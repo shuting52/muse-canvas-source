@@ -1,11 +1,9 @@
-// Home page = hand-drawn cute sketchbook creation desk (v0.11.4, 手绘可爱风).
-// v0.11.4: 我的画布 card footer/toolbar layout fixes; 创作精选 = video/image
-// prompt cards only (技能模板 separated into its own 技能 tab section).
-//
-// Warm cream dot-grid paper (#FFFDF7 + radial-gradient(#E7E1D3 1px, transparent 1px)),
-// #FFFEF9 cards with 2px hand-drawn #2D2A26 ink borders, playful asymmetric
-// corners, crisp hard offset shadows (3px 3.5px 0 #2D2A26), #6E665C secondary
-// ink, pastel sky #7CC4FA / butter #FFE58F CTAs & chips, and crisp cream cards & menus,
+// Home page = Q弹可爱风 bouncy cute creation desk (v0.13.7).
+// v0.13.7: soft marshmallow/cloud background (#FFF9FC → #F5F9FF), plump pure
+// white #FFFFFF cards with soft glossy layered shadows (zero ink borders or
+// hard offset blocks), cocoa text #35313E / muted #766F85, juicy macaron
+// pastels (sky #5AB8FF, strawberry #FF8FB1, mint #5ED6A3, butter #FFD666,
+// lavender #B89BFF) and springy Q-bounce press/pop motion.
 // compact top bar (brand + Muse.ai connection pill + ··· GlassMenu), a
 // prominent「+ 新建画布创作」hero card with a quick prompt input that expands
 // to the full composer, a horizontal rail of recent projects, a 热门模型
@@ -864,12 +862,12 @@ function TypewriterSlogan() {
           <span className="ml-1 inline-block h-[1.05em] w-[3px]" />
         </span>
         <span className="absolute left-0 top-0">
-          <span className="bg-gradient-to-r from-[#2D7FB8] via-[#1F5F87] to-[#2D2A26] bg-clip-text text-transparent">
+          <span className="bg-gradient-to-r from-[#2D7FB8] via-[#1F5F87] to-[#35313E] bg-clip-text text-transparent">
             {typed.slice(0, SLOGAN_BRAND_LEN)}
           </span>
           {typed.slice(SLOGAN_BRAND_LEN)}
           {showCursor && (
-            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#2D2A26] align-[-0.14em]" />
+            <span className="typewriter-cursor ml-1 inline-block h-[1.05em] w-[3px] rounded-full bg-[#35313E] align-[-0.14em]" />
           )}
         </span>
       </span>
@@ -974,7 +972,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.13.6");
+  const [versionName, setVersionName] = useState("0.13.7");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1115,7 +1113,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.13.6");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.13.7");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3409,7 +3407,7 @@ export function HomePage({
 
   return (
     <div
-      className="home-minimal relative h-dvh overflow-hidden text-[#2D2A26]"
+      className="home-minimal relative h-dvh overflow-hidden text-[#35313E]"
       data-device-tier={tier}
     >
       <div
@@ -3552,10 +3550,10 @@ export function HomePage({
         </div>
       </div>
 
-      {/* Hand-drawn cute sketchbook bottom tab bar (v0.11.3): warm-cream
-          (#FFFDF7) floating pill bar, 2.5px #2D2A26 ink border, 3px 4px 0 hard
-          shadow, butter #FFE58F active sticker tab, zero backdrop-filter.
-          Docks away while scrolling down and comes back on scroll-up / tap. */}
+      {/* Q弹可爱风 floating marshmallow bottom tab bar (v0.13.7): pure-white
+          plump pill bar with soft glossy shadow, pastel strawberry active tab,
+          zero backdrop-filter. Docks away while scrolling down and comes back
+          on scroll-up / tap. */}
       <div
         className={`home-tabbar-dock pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pb-[calc(env(safe-area-inset-bottom,0px)+10px)]${tabbarMinimized ? " is-minimized" : ""}`}
       >
@@ -4183,7 +4181,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.13.6</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.13.7</span>
                 </span>
                 <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
               </a>

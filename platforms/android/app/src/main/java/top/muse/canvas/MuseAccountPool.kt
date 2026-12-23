@@ -20,6 +20,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InterruptedIOException
 import java.net.URL
@@ -68,6 +69,72 @@ object MuseAccountPool {
         val h = host.lowercase()
         if (h == "auth.muse.ai" || h.endsWith(".auth.muse.ai")) return false
         return h == "muse.ai" || h.endsWith(".muse.ai")
+    }
+
+    /**
+     * v0.13.7: merge Set-Cookie headers into a Cookie header for the next hop.
+     * Muse's OIDC edge answers a signed-in `GET /` with `307 → /` plus a
+     * refreshed Set-Cookie (hatch_gw / datr / hatch_sess). Without merging it
+     * here every retry looks identical and the loop detector stops with
+     * 「检测到循环跳转」. Handles Max-Age<=0 / past Expires deletion and
+     * ignores cookies scoped to any domain other than muse.ai.
+     */
+    private fun mergeSetCookies(cookieHeader: String, setCookies: List<String>): String {
+        val jar = LinkedHashMap<String, String>()
+        for (piece in cookieHeader.split(";")) {
+            val trimmed = piece.trim()
+            if (trimmed.isEmpty()) continue
+            val eq = trimmed.indexOf('=')
+            if (eq <= 0) continue
+            val name = trimmed.substring(0, eq).trim()
+            if (name.isNotEmpty()) jar[name] = trimmed.substring(eq + 1).trim()
+        }
+        val now = System.currentTimeMillis()
+        for (raw in setCookies) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            val parts = line.split(";")
+            val nv = parts[0]
+            val eq = nv.indexOf('=')
+            if (eq <= 0) continue
+            val name = nv.substring(0, eq).trim()
+            val value = nv.substring(eq + 1).trim()
+            if (name.isEmpty()) continue
+            var expired = value.isEmpty()
+            var domainOk = true
+            for (i in 1 until parts.size) {
+                val attr = parts[i].trim()
+                val low = attr.lowercase()
+                when {
+                    low.startsWith("max-age=") -> {
+                        val secs = attr.substring(8).trim().toLongOrNull()
+                        if (secs != null && secs <= 0L) expired = true
+                    }
+                    low.startsWith("domain=") -> {
+                        val d = attr.substring(7).trim().lowercase().trimStart('.')
+                        if (d.isNotEmpty() && d != "muse.ai" && !d.endsWith(".muse.ai")) domainOk = false
+                    }
+                    low.startsWith("expires=") -> {
+                        val ms = parseHttpDateMs(attr.substring(8).trim())
+                        if (ms != null && ms <= now) expired = true
+                    }
+                }
+            }
+            if (!domainOk) continue
+            if (expired) jar.remove(name) else jar[name] = value
+        }
+        return jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun parseHttpDateMs(raw: String): Long? {
+        return try {
+            val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+            fmt.timeZone = java.util.TimeZone.getTimeZone("GMT")
+            fmt.isLenient = false
+            fmt.parse(raw)?.time
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private const val PREF_LOGGED_IN = "muse_logged_in"
@@ -410,8 +477,12 @@ object MuseAccountPool {
             val activeHeaders = LinkedHashMap(extraHeaders)
             var currentUrl: String = initialUrl ?: url
             var redirects = 0
-            val visited = LinkedHashSet<String>()
-            visited.add(currentUrl)
+            // v0.13.7: visited maps URL -> Cookie header at that visit. Revisiting
+            // the same URL with a NEW cookie (Set-Cookie merged from the 3xx) is
+            // progress, not a loop.
+            val visited = LinkedHashMap<String, String>()
+            visited[currentUrl] = activeHeaders["Cookie"] ?: ""
+            val allSetCookies = ArrayList<String>()
             var result: JSONObject? = null
             val deadline = System.currentTimeMillis() + FETCH_CALL_TIMEOUT_MS
             while (result == null) {
@@ -443,6 +514,16 @@ object MuseAccountPool {
                 var followStatus = 0
                 client.newCall(builder.build()).execute().use { resp ->
                     val code = resp.code
+                    // v0.13.7: merge Set-Cookie into the active Cookie header for
+                    // the next hop (and remember raw headers for the JS layer).
+                    val setCookies = resp.headers("Set-Cookie")
+                    if (setCookies.isNotEmpty()) {
+                        for (sc in setCookies) if (allSetCookies.size < 24) allSetCookies.add(sc)
+                        val cookieNow = activeHeaders["Cookie"] ?: ""
+                        val mergedCookie = mergeSetCookies(cookieNow, setCookies)
+                        if (mergedCookie != cookieNow) activeHeaders["Cookie"] = mergedCookie
+                    }
+                    val nextCookie = activeHeaders["Cookie"] ?: ""
                     val text = if (code in 300..399) "" else (resp.body?.string() ?: "")
                     val location = resp.header("Location") ?: ""
                     val contentType = resp.header("Content-Type") ?: ""
@@ -454,8 +535,9 @@ object MuseAccountPool {
                             URL(target ?: "https://invalid.local").host?.lowercase() ?: ""
                         }.getOrDefault("")
                         if (target != null && isMuseRedirectHostAllowed(targetHost)) {
-                            if (visited.contains(target) || target == currentUrl) {
-                                // Self-redirect / A→B→A cycle: stop and report honestly.
+                            if (visited.containsKey(target) && visited[target] == nextCookie) {
+                                // Self-redirect / A→B→A cycle with the same cookies:
+                                // nothing changed, stop and report honestly.
                                 result = JSONObject()
                                     .put("ok", false).put("status", code).put("body", "")
                                     .put("finalUrl", resolvedUrl)
@@ -464,6 +546,7 @@ object MuseAccountPool {
                                     .put("contentEncoding", contentEncoding)
                                     .put("redirectLoop", true)
                                     .put("redirects", redirects)
+                                    .put("setCookies", JSONArray(allSetCookies))
                             } else if (redirects >= REDIRECT_MAX_HOPS) {
                                 result = JSONObject()
                                     .put("ok", false).put("status", code).put("body", "")
@@ -473,6 +556,7 @@ object MuseAccountPool {
                                     .put("contentEncoding", contentEncoding)
                                     .put("redirectLimitReached", true)
                                     .put("redirects", redirects)
+                                    .put("setCookies", JSONArray(allSetCookies))
                             } else {
                                 followTarget = target
                                 followStatus = code
@@ -487,6 +571,7 @@ object MuseAccountPool {
                                 .put("contentType", contentType)
                                 .put("contentEncoding", contentEncoding)
                                 .put("redirects", redirects)
+                                .put("setCookies", JSONArray(allSetCookies))
                         }
                     } else {
                         result = JSONObject()
@@ -498,6 +583,7 @@ object MuseAccountPool {
                             .put("contentType", contentType)
                             .put("contentEncoding", contentEncoding)
                             .put("redirects", redirects)
+                            .put("setCookies", JSONArray(allSetCookies))
                     }
                 }
                 val next = followTarget
@@ -520,7 +606,7 @@ object MuseAccountPool {
                             drops.forEach { activeHeaders.remove(it) }
                         }
                         currentUrl = next
-                        visited.add(next)
+                        visited[next] = activeHeaders["Cookie"] ?: ""
                         redirects += 1
                     } else {
                         result = JSONObject()

@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.13.6（原项目独立版）
+# Muse无限画布 Windows 版 v0.13.7（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,7 +37,8 @@
 
 ## 版本记录
 
-- **v0.13.6（2026-12-23）**：同步安卓 v0.13.6：「需重登」账号一键原位重新登录（不新增重复账号、保留原标签/顺序）、修复读取额度提示（登录已失效明确指向「重新登录」）；Windows UA 更新为 MuseCanvasWindows/0.13.6。
+- **v0.13.7（2026-12-23）**：同步安卓 v0.13.7：Q弹可爱风主题（移除手绘）、307 重定向 Set-Cookie 合并修复、账号池清晰列表（NEW 徽章 / 一键禁用与恢复自动唤醒 / 重复登录自动识别）、卡密可爱动态错误提示（零冷却）；Windows UA 更新为 MuseCanvasWindows/0.13.7。
+- **v0.13.6（2026-12-23）**：同步安卓 v0.13.6：「需重登」账号一键原位重新登录（不新增重复账号、保留原标签/顺序）、修复读取额度提示；Windows UA 更新为 MuseCanvasWindows/0.13.6。
 - **v0.13.5（2026-12-23）**：同步安卓 v0.13.5：修复读取额度 HTTP 307 跳转（Windows 传输层安全跟随 301/302/303/307/308 最多 5 跳，保留 Cookie + Origin/Referer + UA，仅允许 muse.ai 与 *.muse.ai，支持相对 Location 与尾斜杠规范化，自跳转循环立即停止并如实提示）；登录窗口同步全屏简洁样式；Windows UA 更新为 MuseCanvasWindows/0.13.5。
 - **v0.13.4（2026-12-23）**：同步安卓 v0.13.4：彻底去掉防爆破冷却倒计时（不再「请等待 XXs 后重试」，只在验证请求进行中显示「正在验证卡密…」；启动自动清理旧冷却记录并剥离加密信封 cooldown 字段）；保留双卡密服务器回退、旧 Ed25519 公钥与全部界面功能；Windows UA 更新为 MuseCanvasWindows/0.13.4。
 - **v0.13.3（2026-12-23）**：同步安卓 v0.13.3：卡密逻辑完整恢复 v0.13.0（Windows 允许名单恢复主域 + 腾讯云备用域双线回退；Windows UA 更新为 MuseCanvasWindows/0.13.3）；保留 v0.13.1/v0.13.2 全部界面与功能。

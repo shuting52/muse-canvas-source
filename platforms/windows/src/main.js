@@ -212,6 +212,53 @@ function isAllowedMuseRedirectHost(hostname) {
   return h === "muse.ai" || h.endsWith(".muse.ai");
 }
 
+// v0.13.7: merge Set-Cookie headers into a Cookie header for the next hop
+// (Muse's 307 → / self-redirect carries a refreshed cookie; without merging
+// it looks like an endless loop). Ignores foreign domains, honours Max-Age.
+function museMergeSetCookies(cookieHeader, setCookies) {
+  const jar = new Map();
+  for (const piece of String(cookieHeader || "").split(";")) {
+    const trimmed = piece.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const name = trimmed.slice(0, eq).trim();
+    if (name) jar.set(name, trimmed.slice(eq + 1).trim());
+  }
+  const now = Date.now();
+  for (const raw of setCookies || []) {
+    const line = String(raw || "").trim();
+    if (!line) continue;
+    const parts = line.split(";");
+    const nv = parts[0] || "";
+    const eq = nv.indexOf("=");
+    if (eq <= 0) continue;
+    const name = nv.slice(0, eq).trim();
+    const value = nv.slice(eq + 1).trim();
+    if (!name) continue;
+    let expired = value === "";
+    let domainOk = true;
+    for (let i = 1; i < parts.length; i += 1) {
+      const attr = parts[i].trim();
+      const low = attr.toLowerCase();
+      if (low.startsWith("max-age=")) {
+        const secs = Number(attr.slice(8).trim());
+        if (Number.isFinite(secs) && secs <= 0) expired = true;
+      } else if (low.startsWith("domain=")) {
+        const d = attr.slice(7).trim().toLowerCase().replace(/^\./, "");
+        if (d && d !== "muse.ai" && !d.endsWith(".muse.ai")) domainOk = false;
+      } else if (low.startsWith("expires=")) {
+        const t = Date.parse(attr.slice(8).trim());
+        if (Number.isFinite(t) && t <= now) expired = true;
+      }
+    }
+    if (!domainOk) continue;
+    if (expired) jar.delete(name);
+    else jar.set(name, value);
+  }
+  return Array.from(jar.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
+}
+
 // v0.13.5: safe redirect follower (same rules as the Android OkHttp loop and
 // client/src/standalone/museQuota.ts): 301/302/303/307/308 up to 5 hops,
 // relative Location + trailing-slash normalization, muse.ai-only allowlist,
@@ -254,8 +301,11 @@ function museFetchWithCookieJson(url, optionsJson) {
 
     const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
     const MAX_HOPS = 5;
-    const visited = new Set([initialUrl]);
+    // v0.13.7: visited maps URL -> Cookie header at that visit; revisiting the
+    // same URL with a NEW cookie (merged from Set-Cookie) is progress.
+    const visited = new Map([[initialUrl, cookieHeader]]);
     let redirects = 0;
+    const allSetCookies = [];
 
     const run = (targetUrl, curMethod, curBody, headersIn) => {
       let u;
@@ -289,6 +339,16 @@ function museFetchWithCookieJson(url, optionsJson) {
           res.on("end", () => {
             const status = res.statusCode || 0;
             const location = res.headers.location || "";
+            // v0.13.7: merge Set-Cookie into next hop's Cookie header.
+            const scRaw = res.headers["set-cookie"];
+            const setCookies = Array.isArray(scRaw) ? scRaw : scRaw ? [scRaw] : [];
+            const nextHeadersBase = { ...headers };
+            if (setCookies.length) {
+              for (const sc of setCookies) if (allSetCookies.length < 24) allSetCookies.push(sc);
+              const mergedCookie = museMergeSetCookies(headers.Cookie || headers.cookie || "", setCookies);
+              nextHeadersBase.Cookie = mergedCookie;
+            }
+            const nextCookie = nextHeadersBase.Cookie || "";
             if (REDIRECT_STATUSES.includes(status) && location) {
               let next = null;
               try {
@@ -298,11 +358,11 @@ function museFetchWithCookieJson(url, optionsJson) {
               }
               const nh = next ? new URL(next).hostname.toLowerCase() : "";
               if (next && isAllowedMuseRedirectHost(nh)) {
-                if (visited.has(next) || next === targetUrl) {
+                if (visited.has(next) && visited.get(next) === nextCookie) {
                   resolve(
                     JSON.stringify({
                       ok: false, status, body: "", finalUrl: targetUrl, location,
-                      redirectLoop: true, redirects,
+                      redirectLoop: true, redirects, setCookies: allSetCookies,
                     }),
                   );
                   return;
@@ -311,7 +371,7 @@ function museFetchWithCookieJson(url, optionsJson) {
                   resolve(
                     JSON.stringify({
                       ok: false, status, body: "", finalUrl: targetUrl, location,
-                      redirectLimitReached: true, redirects,
+                      redirectLimitReached: true, redirects, setCookies: allSetCookies,
                     }),
                   );
                   return;
@@ -320,7 +380,7 @@ function museFetchWithCookieJson(url, optionsJson) {
                 // 307/308 keep the original method and body.
                 let nextMethod = curMethod;
                 let nextBody = curBody;
-                const nextHeaders = { ...headers };
+                const nextHeaders = { ...nextHeadersBase };
                 if (
                   status === 303 ||
                   ((status === 301 || status === 302) && curMethod !== "GET" && curMethod !== "HEAD")
@@ -332,7 +392,7 @@ function museFetchWithCookieJson(url, optionsJson) {
                   }
                 }
                 redirects += 1;
-                visited.add(next);
+                visited.set(next, nextCookie);
                 run(next, nextMethod, nextBody, nextHeaders);
                 return;
               }
@@ -340,6 +400,7 @@ function museFetchWithCookieJson(url, optionsJson) {
               resolve(
                 JSON.stringify({
                   ok: false, status, body: "", finalUrl: targetUrl, location, redirects,
+                  setCookies: allSetCookies,
                 }),
               );
               return;
@@ -353,6 +414,7 @@ function museFetchWithCookieJson(url, optionsJson) {
                 finalUrl: targetUrl,
                 location,
                 redirects,
+                setCookies: allSetCookies,
               }),
             );
           });
@@ -672,7 +734,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.13.6",
+            "User-Agent": "MuseCanvasWindows/0.13.7",
           },
           timeout: 12000,
         },

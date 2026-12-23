@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FFFDF7</item>
-        <item name="android:statusBarColor">#FFFDF7</item>
-        <item name="android:navigationBarColor">#FFFDF7</item>
-        <item name="android:colorAccent">#2D2A26</item>
+        <item name="android:windowBackground">#FFF9FC</item>
+        <item name="android:statusBarColor">#FFF9FC</item>
+        <item name="android:navigationBarColor">#FFF9FC</item>
+        <item name="android:colorAccent">#35313E</item>
     </style>
     <!-- v0.12.2: explicit LIGHT dialog theme for CrashGuard so 关闭 / 复制报错
          stay crisp dark-on-light on Vivo OriginOS (AppTheme is a dark Material

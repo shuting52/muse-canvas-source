@@ -1,10 +1,11 @@
-/* Hand-drawn cute sketchbook theme (v0.11.3 — 手绘可爱风).
-   The infinite canvas workspace keeps its dark blue-black surface untouched
-   so canvas pan/zoom and animated flow edges stay fast. The Home Page is a
-   warm-cream (#FFFDF7) dot-grid sketchbook with #FFFEF9 cards, hand-drawn
-   2px #2D2A26 ink borders, asymmetric playful corners, crisp hard offset
-   shadows (3px 3.5px 0 #2D2A26), pastel sky (#7CC4FA) / butter (#FFE58F)
-   CTAs and chips. Zero backdrop-filter, zero blur, zero spring physics. */
+/* Q弹可爱风 (v0.13.7 — bouncy cute jelly/marshmallow theme).
+   Soft marshmallow/cloud #FFF9FC → #F5F9FF background, plump pure-white
+   #FFFFFF cards with juicy macaron pastels (sky #5AB8FF, strawberry #FF8FB1,
+   mint #5ED6A3, butter #FFD666, lavender #B89BFF), cocoa/slate text
+   (#35313E / #766F85), soft glossy layered shadows (zero harsh ink borders,
+   zero offset sticker blocks), and springy Q-bounce press/pop motion that
+   respects prefers-reduced-motion. The infinite canvas workspace keeps its
+   dark surface untouched so pan/zoom stays fast. */
 @import "tailwindcss";
 @import "tailwindcss-safe-area";
 
@@ -46,12 +47,12 @@ html,
 body {
   height: 100%;
   margin: 0;
-  /* v0.11.3: the app opens on a warm-cream hand-drawn sketchbook Home Page,
-     so the document floor is #FFFDF7 to avoid any blue/dark launch or
-     overscroll flash. The canvas workspace paints its own dark --bg surface
-     on top. */
-  background-color: #fffdf7;
-  background-image: none;
+  /* v0.13.7: Q弹可爱风 — the app opens on a soft marshmallow #FFF9FC →
+     #F5F9FF cloud background so there is no dark launch/overscroll flash.
+     The canvas workspace paints its own dark --bg surface on top. */
+  background-color: #fff9fc;
+  background-image: linear-gradient(165deg, #fff9fc 0%, #f5f9ff 55%, #fff9fc 100%);
+  background-attachment: fixed;
   color: var(--text);
   font-family:
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC",
@@ -354,56 +355,57 @@ button {
   height: 20px;
 }
 
-/* Light / Home / Settings: warm-cream sketchbook card (#FFFDF7 + #2D2A26 ink
-   + hard comic shadow) with pastel #D9F0FF hover/press highlight and coral
-   #FFD9CF / #B42318 destructive row. */
+/* Light / Home / Settings popup menus: plump white marshmallow card with
+   soft glossy shadow, pastel sky #E7F4FF hover, strawberry #FFEBF2 press,
+   lavender #766F85 secondary text, coral-rose destructive rows. */
 .lg-menu-layer[data-appearance="light"] .lg-menu-surface {
-  background: #fffdf7;
-  border: 2px solid #2d2a26;
-  box-shadow: 3px 4px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(53, 49, 62, 0.06);
+  border-radius: 22px;
+  box-shadow: 0 16px 40px rgba(90, 140, 200, 0.20), 0 4px 12px rgba(53, 49, 62, 0.08);
 }
 .lg-menu-popup[data-appearance="light"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item {
-  color: #2d2a26;
-  border-radius: 12px 15px 13px 14px / 14px 13px 15px 12px;
+  color: #35313e;
+  border-radius: 14px;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:hover,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:focus-visible {
-  background: #d9f0ff;
+  background: #e7f4ff;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item:active {
-  background: #ffe58f;
+  background: #ffebf2;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-current,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-checked {
-  background: #d9f0ff;
-  color: #2d2a26;
+  background: #e7f4ff;
+  color: #35313e;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-icon {
-  color: #2d2a26;
+  color: #35313e;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-subtitle,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item-detail,
 .lg-menu-popup[data-appearance="light"] .lg-menu-heading,
 .lg-menu-popup[data-appearance="light"] .lg-menu-label {
-  color: #6e665c;
+  color: #766f85;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive .lg-menu-item-icon {
-  color: #b42318;
+  color: #e2557a;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:hover,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:focus-visible,
 .lg-menu-popup[data-appearance="light"] .lg-menu-item.lg-menu-destructive:active {
-  background: #ffd9cf;
+  background: #ffebf2;
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-separator {
-  background: rgba(45, 42, 38, 0.25);
+  background: rgba(53, 49, 62, 0.08);
 }
 .lg-menu-popup[data-appearance="light"] .lg-menu-actions {
-  background: #fff9ec;
+  background: #f8f9ff;
 }
 
 /* ---------- Flat segmented control / tab bar (client/src/liquidGlass.tsx) ----------
@@ -771,29 +773,26 @@ button {
   }
 }
 
-/* ---------- Hand-drawn cute sketchbook Home Page (v0.11.3) ---------- */
-/* Palette: #FFFDF7 warm cream dot-grid paper · #FFFEF9 / #FFFFFF cards ·
-   #2D2A26 charcoal ink hand-drawn 2px border · 3px 3.5px 0 #2D2A26 hard
-   offset shadow · #6E665C secondary ink · #7CC4FA pastel sky primary CTA ·
-   #FFE58F pastel butter highlight · #D9F0FF / #FFF0B3 active chips ·
-   #FFD9CF / #B42318 danger · #D1FADF / #067647 success.
-   Crisp high contrast, zero blur / zero backdrop-filter. The infinite canvas
-   editor keeps its dark theme untouched so pan/zoom and animated flow edges
-   stay fast. */
+/* ---------- Q弹可爱风 Home Page (v0.13.7) ---------- */
+/* Palette: marshmallow/cloud #FFF9FC → #F5F9FF · pure-white #FFFFFF plump
+   cards · cocoa/slate #35313E text · #766F85 muted · macaron sky #5AB8FF /
+   #E7F4FF · strawberry #FF8FB1 / #FFEBF2 · mint #5ED6A3 / #E6FBF1 ·
+   butter #FFD666 / #FFF7DC · lavender #B89BFF / #F2ECFF. Soft glossy layered
+   shadows, zero harsh ink borders, zero offset sticker blocks. Springy
+   Q-bounce motion (cubic-bezier(0.34, 1.56, 0.64, 1)); prefers-reduced-motion
+   disables animations. */
 
 .home-minimal {
   position: relative;
   color-scheme: light;
-  color: #2d2a26;
-  background-color: #fffdf7;
-  background-image: radial-gradient(#e7e1d3 1px, transparent 1px);
-  background-size: 22px 22px;
+  color: #35313e;
+  background-color: #fff9fc;
+  background-image: linear-gradient(165deg, #fff9fc 0%, #f5f9ff 55%, #fff9fc 100%);
 }
 
 .home-minimal .home-ambient-grid {
-  background-color: #fffdf7;
-  background-image: radial-gradient(#e7e1d3 1px, transparent 1px);
-  background-size: 22px 22px;
+  background-color: transparent;
+  background-image: linear-gradient(165deg, #fff9fc 0%, #f5f9ff 55%, #fff9fc 100%);
   opacity: 1;
 }
 
@@ -813,14 +812,11 @@ button {
   contain-intrinsic-size: auto 260px;
 }
 
-/* Keep per-card layout work isolated from the scrolling list. */
 .home-minimal .lg-card,
 .home-minimal article {
   contain: layout style;
 }
 
-/* Fixed dock gets its own small compositor layer; never promote the big
-   scrolling wrapper. */
 .home-minimal .home-tabbar-dock {
   transform: translateZ(0);
   backface-visibility: hidden;
@@ -829,200 +825,208 @@ button {
   transform: translateY(calc(100% + 28px)) translateZ(0);
 }
 
-/* No backdrop blur anywhere on Home. */
 .home-minimal [class*="backdrop-blur"] {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 
-/* Hand-drawn sketchbook cards: #FFFEF9 fill, 2px #2D2A26 ink border,
-   playful asymmetric corners, crisp 3px 3.5px 0 hard offset shadow. */
+/* Plump marshmallow cards: pure white #FFFFFF fill, soft glossy layered
+   shadow (no ink border, no hard offset block), generous 22–24px radius. */
 .home-minimal .lg-card,
 .home-minimal .glass {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 18px 22px 20px 16px / 20px 16px 22px 18px;
-  box-shadow: 3px 3.5px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  box-shadow:
+    0 14px 34px rgba(90, 140, 200, 0.14),
+    0 4px 12px rgba(53, 49, 62, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 
 .home-minimal article {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 18px 22px 20px 16px / 20px 16px 22px 18px;
-  box-shadow: 3px 3.5px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 24px;
+  box-shadow:
+    0 14px 34px rgba(90, 140, 200, 0.14),
+    0 4px 12px rgba(53, 49, 62, 0.06);
 }
 
 .home-minimal .glass-strong {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
-  box-shadow: 4px 5px 0 #2d2a26;
-  color: #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 26px;
+  box-shadow:
+    0 20px 48px rgba(90, 140, 200, 0.18),
+    0 6px 16px rgba(53, 49, 62, 0.08);
+  color: #35313e;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
 }
 
 .home-minimal .glass-soft {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  box-shadow: 2px 2.5px 0 #2d2a26;
-  color: #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(53, 49, 62, 0.05);
+  border-radius: 20px;
+  box-shadow: 0 8px 20px rgba(90, 140, 200, 0.10);
+  color: #35313e;
 }
 
 .home-minimal .glass-active {
-  background: #fff0b3;
-  border-color: #2d2a26;
-  box-shadow: 2px 2.5px 0 #2d2a26;
-  color: #2d2a26;
+  background: #fff7dc;
+  border-color: #ffd666;
+  box-shadow: 0 10px 24px rgba(255, 214, 102, 0.35);
+  color: #35313e;
 }
 
-/* Segmented/category track: cream hand-drawn capsule + pastel active chip. */
+/* Segmented/category track: soft pill capsule + pastel active chip. */
 .home-minimal .lg-glass {
-  background: #fffef9;
-  border: 1.8px solid #2d2a26;
-  box-shadow: 2px 2.5px 0 #2d2a26;
-  color: #6e665c;
+  background: #ffffff;
+  border: 1px solid rgba(53, 49, 62, 0.06);
+  box-shadow: 0 6px 16px rgba(90, 140, 200, 0.12);
+  color: #766f85;
 }
 .home-minimal .lg-item {
-  color: #6e665c;
+  color: #766f85;
 }
 .home-minimal .lg-item.lg-active,
 .home-minimal .lg-segmented .lg-segment-item.lg-active {
-  background: #d9f0ff;
-  border: 1.8px solid #2d2a26;
-  color: #2d2a26;
-  box-shadow: 1.5px 2px 0 #2d2a26;
+  background: #e7f4ff;
+  border: 1px solid #b9e0ff;
+  color: #35313e;
+  box-shadow: 0 4px 10px rgba(90, 184, 255, 0.25);
 }
 
 .home-minimal .lg-chip-scroll .lg-glass {
-  background: #fffef9;
-  border: 1.8px solid #2d2a26;
-  box-shadow: 2px 2.5px 0 #2d2a26;
-  /* v0.11.4: keep the rounded right border fully visible inside the scroller */
+  background: #ffffff;
+  border: 1px solid rgba(53, 49, 62, 0.06);
+  box-shadow: 0 6px 16px rgba(90, 140, 200, 0.12);
   margin-right: 2px;
 }
 
-/* Bottom tab bar: floating warm-cream sketchbook pill bar, butter active tab. */
+/* Bottom tab bar: floating plump marshmallow pill, pastel active tab. */
 .home-minimal .app-tabbar {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal .lg-tabbar {
-  background: #fffdf7;
-  border: 2.5px solid #2d2a26;
-  border-radius: 26px 30px 27px 29px / 29px 26px 30px 27px;
-  box-shadow: 3px 4px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 999px;
+  box-shadow:
+    0 16px 38px rgba(90, 140, 200, 0.20),
+    0 4px 12px rgba(53, 49, 62, 0.06);
 }
 .home-minimal .lg-tabbar .lg-tab-item {
-  color: #6e665c;
-  border: 2px solid transparent;
+  color: #766f85;
+  border: 1px solid transparent;
   border-radius: 999px;
 }
 .home-minimal .lg-tabbar .lg-tab-item.lg-active {
-  background: #ffe58f;
-  color: #2d2a26;
-  border-color: #2d2a26;
-  box-shadow: 2px 2.5px 0 #2d2a26;
+  background: #ffebf2;
+  color: #35313e;
+  border-color: #ffc7d9;
+  box-shadow: 0 4px 10px rgba(255, 143, 177, 0.22);
 }
 .home-minimal .lg-tabbar .lg-tab-item:active {
-  background: #dceeff;
+  background: #e7f4ff;
 }
 
-/* ---------- Typography: #2D2A26 ink -> #6E665C secondary ---------- */
+/* ---------- Typography: #35313E cocoa ink → #766F85 muted ---------- */
 .home-minimal [class~="text-white"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal [class~="text-white/85"],
 .home-minimal [class~="text-white/80"],
 .home-minimal [class~="text-white/75"],
 .home-minimal [class~="text-white/70"],
 .home-minimal [class~="text-white/65"] {
-  color: #4a443c;
+  color: #4c4759;
 }
 .home-minimal [class~="text-white/60"],
 .home-minimal [class~="text-white/55"],
 .home-minimal [class~="text-white/50"],
 .home-minimal [class~="text-white/45"] {
-  color: #6e665c;
+  color: #766f85;
 }
 .home-minimal [class~="text-white/40"],
 .home-minimal [class~="text-white/35"],
 .home-minimal [class~="text-white/30"],
 .home-minimal [class~="text-white/25"] {
-  color: #968d80;
+  color: #9a94a8;
 }
 .home-minimal [class~="placeholder:text-white/35"]::placeholder,
-.home-minimal [class~="placeholder:text-white/30"]::placeholder {
-  color: #a59b8d;
+.home-minimal [class~="placeholder:text-white/25"]::placeholder {
+  color: #a9a3b6;
   opacity: 1;
 }
 .home-minimal [class~="hover:text-white"]:hover,
 .home-minimal [class~="hover:text-white/75"]:hover {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal [class~="text-cyan-200"],
 .home-minimal [class~="text-cyan-200/80"],
 .home-minimal [class~="text-cyan-200/90"] {
-  color: #1f5f87;
+  color: #2b7fd4;
 }
 .home-minimal [class~="text-cyan-100"] {
-  color: #184e70;
+  color: #1f6bb8;
 }
 .home-minimal [class~="text-cyan-300"],
 .home-minimal [class~="text-cyan-300/80"],
 .home-minimal [class~="text-cyan-300/70"] {
-  color: #1f5f87;
+  color: #2b7fd4;
 }
 .home-minimal [class~="text-emerald-100"],
 .home-minimal [class~="text-emerald-200"],
 .home-minimal [class~="text-emerald-300"] {
-  color: #067647;
+  color: #0f9d6b;
 }
 .home-minimal [class~="text-rose-100"],
 .home-minimal [class~="text-rose-200"],
 .home-minimal [class~="text-rose-300"] {
-  color: #b42318;
+  color: #e2557a;
 }
 .home-minimal [class~="text-amber-200"],
 .home-minimal [class~="text-amber-200/90"] {
-  color: #8a5a00;
+  color: #b27a00;
 }
 .home-minimal [class~="text-sky-200"] {
-  color: #1f5f87;
+  color: #2b7fd4;
 }
 .home-minimal [class~="text-violet-200"] {
-  color: #6b3fa0;
+  color: #8a6ae0;
 }
 .home-minimal [class~="text-[var(--dim)]"],
 .home-minimal [class~="text-[#8b8f9a]"],
 .home-minimal [class~="text-[#a7abb8]"] {
-  color: #6e665c;
+  color: #766f85;
 }
 .home-minimal [class~="text-[var(--text)]"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal [class~="text-[#e8f4ff]"],
 .home-minimal [class~="text-[#dbe6fa]"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal [class~="text-[#c4b5fd]"] {
-  color: #6b3fa0;
+  color: #8a6ae0;
 }
 .home-minimal [class~="text-[#6d7180]"] {
-  color: #6e665c;
+  color: #766f85;
 }
 .home-minimal [class~="text-[#c9cdd6]"],
 .home-minimal [class~="text-[#d5d9e3]"],
 .home-minimal [class~="text-[#d8d8de]"],
 .home-minimal [class~="text-[#d8dbe3]"] {
-  color: #4a443c;
+  color: #4c4759;
 }
 .home-minimal [class~="text-[#0a2239]"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal [class~="text-black"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 
 /* ---------- Light surfaces, inputs, borders, scrims ---------- */
@@ -1034,33 +1038,33 @@ button {
 .home-minimal [class~="bg-white/5"],
 .home-minimal [class~="bg-white/[0.02]"],
 .home-minimal [class~="bg-white/[0.03]"] {
-  background-color: #fff9ec;
+  background-color: #f7f6fb;
 }
 .home-minimal [class~="bg-white/8"],
 .home-minimal [class~="bg-white/6"] {
-  background-color: #fff5de;
+  background-color: #f2edff;
 }
 .home-minimal [class~="bg-white/10"] {
-  background-color: rgba(45, 42, 38, 0.08);
+  background-color: rgba(53, 49, 62, 0.06);
 }
 .home-minimal [class~="bg-white/15"] {
-  background-color: rgba(45, 42, 38, 0.12);
+  background-color: rgba(53, 49, 62, 0.09);
 }
 .home-minimal [class~="bg-white/25"] {
-  background-color: rgba(45, 42, 38, 0.18);
+  background-color: rgba(53, 49, 62, 0.14);
 }
 .home-minimal [class~="bg-black/20"],
 .home-minimal [class~="bg-black/25"],
 .home-minimal [class~="bg-black/30"],
 .home-minimal [class~="bg-black/35"],
 .home-minimal [class~="bg-black/40"] {
-  background-color: #fffef9;
+  background-color: #ffffff;
 }
 .home-minimal .fixed[class~="bg-black/60"] {
-  background-color: rgba(45, 42, 38, 0.36);
+  background-color: rgba(53, 49, 62, 0.28);
 }
 .home-minimal [class~="bg-black/70"] {
-  background-color: rgba(45, 42, 38, 0.36);
+  background-color: rgba(53, 49, 62, 0.28);
 }
 .home-minimal [class~="border-white/10"],
 .home-minimal [class~="border-white/15"],
@@ -1069,7 +1073,7 @@ button {
 .home-minimal [class~="border-white/[0.08]"],
 .home-minimal [class~="border-white/[0.12]"],
 .home-minimal [class~="border-white/20"] {
-  border-color: #2d2a26;
+  border-color: rgba(53, 49, 62, 0.08);
 }
 .home-minimal [class~="border-cyan-300/15"],
 .home-minimal [class~="border-cyan-300/20"],
@@ -1080,16 +1084,16 @@ button {
 .home-minimal [class~="border-amber-300/30"],
 .home-minimal [class~="border-rose-300/30"],
 .home-minimal [class~="border-rose-400/20"] {
-  border-color: #2d2a26;
+  border-color: rgba(53, 49, 62, 0.07);
 }
 .home-minimal [class~="border-cyan-300/50"] {
-  border-color: #2d2a26;
+  border-color: #b9e0ff;
 }
 .home-minimal [class~="focus-within:border-cyan-300/50"]:focus-within,
 .home-minimal [class~="focus:border-cyan-300/50"]:focus,
 .home-minimal [class~="focus:border-cyan-300"]:focus,
 .home-minimal [class~="focus:border-cyan-300/40"]:focus {
-  border-color: #2d2a26;
+  border-color: #5ab8ff;
 }
 .home-minimal [class~="hover:bg-white/10"]:hover,
 .home-minimal [class~="hover:bg-white/[0.04]"]:hover,
@@ -1098,41 +1102,46 @@ button {
 .home-minimal [class~="hover:bg-white/5"]:hover,
 .home-minimal [class~="hover:bg-white/12"]:hover,
 .home-minimal [class~="hover:bg-white/20"]:hover {
-  background-color: #fff0b3;
+  background-color: #e7f4ff;
 }
 .home-minimal [class~="bg-cyan-300"],
 .home-minimal [class~="bg-cyan-400"] {
-  background: #7cc4fa;
-  color: #2d2a26;
-  border: 2px solid #2d2a26;
+  background: linear-gradient(180deg, #7ac8ff 0%, #5ab8ff 100%);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.5);
   border-radius: 999px;
-  box-shadow: 2px 2.5px 0 #2d2a26;
+  box-shadow:
+    0 8px 18px rgba(90, 184, 255, 0.35),
+    0 2px 4px rgba(90, 184, 255, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 .home-minimal [class~="bg-rose-500"] {
-  background-color: #ffd9cf;
-  color: #b42318;
+  background-color: #ffebf2;
+  color: #e2557a;
 }
 .home-minimal [class~="bg-rose-400"] {
-  background-color: #ffd9cf;
-  color: #b42318;
+  background-color: #ffebf2;
+  color: #e2557a;
 }
 .home-minimal [class~="bg-emerald-400"] {
-  background-color: #d1fadf;
-  color: #067647;
+  background-color: #e6fbf1;
+  color: #0f9d6b;
 }
 .home-minimal [class~="from-[#33A8FF]"] {
-  background-image: none !important;
-  background-color: #7cc4fa !important;
-  color: #2d2a26 !important;
-  border: 2px solid #2d2a26;
+  background-image: linear-gradient(180deg, #7ac8ff 0%, #5ab8ff 100%) !important;
+  background-color: #5ab8ff !important;
+  color: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.5);
   border-radius: 999px;
-  box-shadow: 2px 2.5px 0 #2d2a26;
+  box-shadow:
+    0 8px 18px rgba(90, 184, 255, 0.35),
+    0 2px 4px rgba(90, 184, 255, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 .home-minimal [class~="bg-gradient-to-r"][class~="from-[#33A8FF]"]:active,
 .home-minimal [class~="bg-cyan-300"]:active,
 .home-minimal [class~="from-[#33A8FF]"]:active {
-  transform: translate(1.5px, 1.5px);
-  box-shadow: none;
+  transform: scale(0.94);
 }
 .home-minimal [class~="bg-cyan-300/15"],
 .home-minimal [class~="bg-cyan-400/15"],
@@ -1149,75 +1158,100 @@ button {
 .home-minimal [class~="bg-rose-400/10"],
 .home-minimal [class~="bg-rose-500/15"],
 .home-minimal [class~="bg-rose-500/10"] {
-  background-color: #fff0b3;
+  background-color: #e7f4ff;
 }
-.home-minimal [class~="bg-sky-300/15"],
+.home-minimal [class~="bg-emerald-400/15"],
+.home-minimal [class~="bg-emerald-400/10"],
+.home-minimal [class~="bg-emerald-300/15"] {
+  background-color: #e6fbf1;
+}
+.home-minimal [class~="bg-amber-300/10"] {
+  background-color: #fff7dc;
+}
+.home-minimal [class~="bg-rose-400/15"],
+.home-minimal [class~="bg-rose-400/10"],
+.home-minimal [class~="bg-rose-500/15"],
+.home-minimal [class~="bg-rose-500/10"] {
+  background-color: #ffebf2;
+}
 .home-minimal [class~="bg-violet-300/15"] {
-  background-color: #d9f0ff;
+  background-color: #f2ecff;
 }
 
-/* Chips (status pills / category pills): hand-drawn rounded chips. */
+/* Soft chips: no ink outline, hairline pastel border. */
 .home-minimal [class~="rounded-full"][class~="border"] {
-  border-width: 1.8px;
-  border-color: #2d2a26;
+  border-width: 1px;
+  border-color: rgba(53, 49, 62, 0.07);
 }
 
-/* Tactile hand-drawn press feedback for buttons & pills on Home. */
+/* Springy Q-bounce press feedback for buttons & pills on Home. */
 .home-minimal button,
 .home-minimal [role="button"],
 .home-minimal [role="tab"],
 .home-minimal [role="radio"] {
-  transition: transform 0.08s ease, box-shadow 0.08s ease, background-color 0.12s ease;
+  transition:
+    transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 0.2s ease,
+    background-color 0.16s ease;
 }
 .home-minimal button:active:not(:disabled),
 .home-minimal [role="button"]:active:not(:disabled),
 .home-minimal [role="tab"]:active:not(:disabled),
 .home-minimal [role="radio"]:active:not(:disabled) {
-  transform: translate(1.5px, 1.5px);
-  box-shadow: none !important;
+  transform: scale(0.94);
 }
 
-/* Dialog panels: warm cream hand-drawn sketchbook cards. */
+/* Dialog panels: plump white marshmallow cards. */
 .home-minimal [class~="bg-[#111318]"],
 .home-minimal [class~="bg-[#1f1f26]"] {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
-  color: #2d2a26;
-  box-shadow: 4px 5px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 26px;
+  color: #35313e;
+  box-shadow:
+    0 24px 56px rgba(90, 140, 200, 0.24),
+    0 8px 18px rgba(53, 49, 62, 0.08);
 }
 .home-minimal .shadow-2xl {
-  box-shadow: 4px 5px 0 #2d2a26;
+  box-shadow:
+    0 24px 56px rgba(90, 140, 200, 0.24),
+    0 8px 18px rgba(53, 49, 62, 0.08);
 }
 .home-minimal .shadow-lg {
-  box-shadow: 2px 2.5px 0 #2d2a26;
+  box-shadow: 0 10px 24px rgba(90, 140, 200, 0.16);
 }
 
 /* Hero card + account/settings sections */
 .home-minimal section[aria-label="新建画布创作"] {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
-  box-shadow: 3.5px 4px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 26px;
+  box-shadow:
+    0 16px 38px rgba(90, 140, 200, 0.16),
+    0 4px 12px rgba(53, 49, 62, 0.06);
 }
 .home-minimal section[aria-label="新建画布创作"] > button {
-  background: #fff9ec;
-  border: 2px dashed #2d2a26;
-  border-radius: 16px 20px 18px 14px / 18px 14px 20px 16px;
-  box-shadow: 2px 2.5px 0 rgba(45, 42, 38, 0.25);
+  background: #fff7dc;
+  border: 1px solid #ffe7a3;
+  border-radius: 20px;
+  box-shadow: 0 6px 16px rgba(255, 214, 102, 0.28);
 }
 .home-minimal section[aria-label="Muse.ai 账号"] {
-  background: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
-  box-shadow: 3px 3.5px 0 #2d2a26;
+  background: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 26px;
+  box-shadow:
+    0 16px 38px rgba(90, 140, 200, 0.16),
+    0 4px 12px rgba(53, 49, 62, 0.06);
   background-image: none !important;
 }
 .home-minimal section[aria-label="连接与设置"] {
-  background-color: #fffef9;
-  border: 2px solid #2d2a26;
-  border-radius: 20px 24px 18px 22px / 22px 18px 24px 20px;
-  box-shadow: 3px 3.5px 0 #2d2a26;
+  background-color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 26px;
+  box-shadow:
+    0 16px 38px rgba(90, 140, 200, 0.16),
+    0 4px 12px rgba(53, 49, 62, 0.06);
 }
 
 /* ---------- Restore media overlays and colored pills ----------
@@ -1243,69 +1277,540 @@ button {
   background-color: rgba(255, 255, 255, 0.18);
 }
 .home-minimal .home-media .glass {
-  background: rgba(45, 42, 38, 0.62);
+  background: rgba(53, 49, 62, 0.55);
   border-color: rgba(255, 255, 255, 0.28);
+  border-radius: 18px;
   box-shadow: none;
   color: #ffffff;
 }
 
-/* Selected model card and primary/solid colored buttons: ink stays crisp. */
+/* Selected model card and primary/solid colored buttons: white text stays. */
 .home-minimal .glass-active [class~="text-white"],
 .home-minimal .glass-active [class~="text-cyan-200"] {
-  color: #2d2a26;
+  color: #35313e;
 }
 .home-minimal .glass-active [class~="text-white/45"] {
-  color: #6e665c;
+  color: #766f85;
 }
 .home-minimal .glass-active [class~="bg-black/40"] {
   background-color: rgba(255, 255, 255, 0.55);
 }
 .home-minimal [class~="from-[#33A8FF]"][class~="text-white"],
 .home-minimal [class~="bg-gradient-to-r"][class~="text-white"],
-.home-minimal [class~="bg-gradient-to-br"][class~="text-white"],
+.home-minimal [class~="bg-gradient-to-br"][class~="text-white"] {
+  color: #ffffff !important;
+}
 .home-minimal [class~="bg-rose-500"][class~="text-white"],
 .home-minimal [class~="bg-rose-400"][class~="text-white"] {
-  color: #2d2a26;
+  color: #e2557a;
 }
 .home-minimal [class~="bg-cyan-300"][class~="text-black"] {
-  color: #2d2a26;
+  color: #ffffff;
 }
 
 .home-minimal input,
 .home-minimal textarea {
-  caret-color: #2d2a26;
+  caret-color: #35313e;
 }
 
 .home-minimal input::placeholder,
 .home-minimal textarea::placeholder {
-  color: #a59b8d;
+  color: #a9a3b6;
   opacity: 1;
 }
 
-/* ---------- v0.13.6: hand-drawn sticker 「重新登录」 button + clickable [需重登] pill ----------
-   Warm butter sticker with an ink outline + hard shadow, slightly irregular
-   hand-drawn radius, matching the sketchbook theme. */
-.muse-relogin-sticker {
-  background: #ffe58f;
-  color: #2d2a26;
+/* ---------- v0.13.7: Q弹可爱风 shared motion + pool card classes ---------- */
+@keyframes q-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(8px);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.04) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+@keyframes q-bounce {
+  0% {
+    transform: scale(0.9);
+  }
+  55% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes q-shake {
+  0%,
+  100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  18% {
+    transform: translateX(-6px) rotate(-2.2deg);
+  }
+  36% {
+    transform: translateX(5px) rotate(2deg);
+  }
+  54% {
+    transform: translateX(-4px) rotate(-1.4deg);
+  }
+  72% {
+    transform: translateX(3px) rotate(1deg);
+  }
+  88% {
+    transform: translateX(-1.5px) rotate(-0.5deg);
+  }
+}
+@keyframes q-wiggle {
+  0%,
+  100% {
+    transform: rotate(-6deg) scale(1);
+  }
+  50% {
+    transform: rotate(8deg) scale(1.1);
+  }
+}
+@keyframes q-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.muse-q-pop {
+  animation: q-pop-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* Status pills — macaron pastels, plump 999px capsule, no ink border. */
+.muse-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.muse-pill--active {
+  background: #e6fbf1;
+  color: #0f9d6b;
+  border-color: #b8f0d8;
+}
+.muse-pill--standby {
+  background: #e7f4ff;
+  color: #2b7fd4;
+  border-color: #bfe3ff;
+}
+.muse-pill--exhausted {
+  background: #fff7dc;
+  color: #b27a00;
+  border-color: #ffe7a3;
+}
+.muse-pill--invalid {
+  background: #ffebf2;
+  color: #e2557a;
+  border-color: #ffc7d9;
+}
+.muse-pill--disabled {
+  background: #f2ecff;
+  color: #766f85;
+  border-color: #ddd0ff;
+}
+.muse-pill--sky {
+  background: #e7f4ff;
+  color: #2b7fd4;
+  border-color: #bfe3ff;
+  font-size: 11px;
+  padding: 2px 10px;
+}
+
+/* NEW bouncy mint sticker pill. */
+.muse-new-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 10px;
   font-weight: 800;
-  border: 2px solid #2d2a26;
-  border-radius: 12px 16px 13px 17px / 16px 12px 17px 13px;
-  box-shadow: 2px 2.5px 0 #2d2a26;
-  transition: transform 0.08s ease, box-shadow 0.08s ease;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  background: linear-gradient(180deg, #7ce8bb 0%, #5ed6a3 100%);
+  box-shadow:
+    0 4px 10px rgba(94, 214, 163, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  animation: q-bounce 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* Account list container: one plump white rounded card with hairline dividers. */
+.muse-acc-list {
+  list-style: none;
+  margin-left: 0;
+  padding: 0;
+  background: #ffffff;
+  border: 1px solid rgba(53, 49, 62, 0.06);
+  border-radius: 22px;
+  box-shadow:
+    0 10px 26px rgba(90, 140, 200, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  overflow: hidden;
+}
+.muse-acc-item {
+  position: relative;
+  border-bottom: 1px solid rgba(53, 49, 62, 0.06);
+  transition: background-color 0.18s ease;
+}
+.muse-acc-item:last-child {
+  border-bottom: none;
+}
+.muse-acc-item.is-active {
+  background: linear-gradient(180deg, rgba(230, 251, 241, 0.55) 0%, rgba(255, 255, 255, 0) 100%);
+}
+.muse-acc-row {
+  padding: 10px 12px 10px 12px;
+}
+.muse-acc-item.is-expanded > .muse-acc-row {
+  background: rgba(231, 244, 255, 0.32);
+}
+.muse-acc-tray {
+  padding: 2px 12px 12px 12px;
+  animation: q-pop-in 0.3s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* Avatar + status dot + tiny Muse badge. */
+.muse-acc-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 16px;
+  background: linear-gradient(160deg, #e7f4ff 0%, #f2ecff 100%);
+  color: #2b7fd4;
+  font-weight: 800;
+  font-size: 16px;
+  overflow: visible;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 10px rgba(90, 140, 200, 0.16);
+}
+.muse-acc-avatar > img:first-child {
+  border-radius: 16px;
+}
+.muse-acc-initial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 16px;
+}
+.muse-acc-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 17px;
+  height: 17px;
+  border-radius: 6px;
+  background: #ffffff;
+  padding: 1px;
+  box-shadow: 0 2px 5px rgba(53, 49, 62, 0.18);
+}
+.muse-dot {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 1px 3px rgba(53, 49, 62, 0.18);
+}
+.muse-dot--ok {
+  background: #5ed6a3;
+}
+.muse-dot--warn {
+  background: #ffd666;
+}
+.muse-dot--danger {
+  background: #ff8fb1;
+}
+.muse-dot--off {
+  background: #c9c3d6;
+}
+
+/* Slim rounded progress bar. */
+.muse-acc-bar {
+  display: inline-block;
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: #eef0f8;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.muse-acc-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transform-origin: left center;
+  animation: q-bar-grow 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transition: width 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease;
+}
+
+.muse-acc-chevron {
+  width: 16px;
+  text-align: center;
+  font-size: 13px;
+  color: #b0aac0;
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.muse-acc-item.is-expanded .muse-acc-chevron {
+  color: #5ab8ff;
+}
+
+.muse-acc-toggle {
+  background: #f8f9ff;
+  border: 1px solid rgba(53, 49, 62, 0.05);
+}
+
+/* Toggle switch (sky pill). */
+.muse-switch {
+  border: 1px solid rgba(53, 49, 62, 0.1);
+  background: #e9e7f1;
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+.muse-switch.is-on {
+  background: linear-gradient(180deg, #7ac8ff 0%, #5ab8ff 100%);
+  border-color: rgba(255, 255, 255, 0.6);
+  box-shadow: 0 4px 10px rgba(90, 184, 255, 0.35);
+}
+.muse-switch-knob {
+  box-shadow: 0 2px 5px rgba(53, 49, 62, 0.22);
+  transition: left 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Pool buttons — plump capsules with glossy soft shadows + Q-bounce press. */
+.muse-primary-btn {
+  border-radius: 999px;
+  color: #ffffff;
+  font-weight: 800;
+  background: linear-gradient(180deg, #7ac8ff 0%, #5ab8ff 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 8px 18px rgba(90, 184, 255, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+.muse-primary-btn:active:not(:disabled) {
+  transform: scale(0.93);
+  box-shadow: 0 3px 8px rgba(90, 184, 255, 0.28);
+}
+.muse-soft-btn {
+  border-radius: 999px;
+  color: #4c4759;
+  font-weight: 700;
+  background: #f5f7fd;
+  border: 1px solid rgba(53, 49, 62, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.16s ease;
+}
+.muse-soft-btn:active:not(:disabled) {
+  transform: scale(0.93);
+  background: #e7f4ff;
+}
+.muse-relogin-sticker {
+  border-radius: 999px;
+  color: #8a5c00;
+  font-weight: 800;
+  background: linear-gradient(180deg, #ffe89c 0%, #ffd666 100%);
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  box-shadow:
+    0 8px 18px rgba(255, 214, 102, 0.4),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
 }
 .muse-relogin-sticker:active:not(:disabled) {
-  transform: translate(2px, 2px);
-  box-shadow: none;
+  transform: scale(0.93);
 }
 .muse-relogin-pill {
   cursor: pointer;
-  background: #fff0f0 !important;
-  color: #a3261f !important;
-  border-color: #2d2a26 !important;
-  box-shadow: 1.5px 2px 0 #2d2a26;
+  background: #ffebf2;
+  color: #e2557a;
+  border-color: #ffc7d9;
+  box-shadow: 0 3px 8px rgba(255, 143, 177, 0.25);
 }
-.muse-relogin-pill:active {
-  transform: translate(1.5px, 1.5px);
-  box-shadow: none;
+.muse-disable-sticker {
+  border-radius: 999px;
+  color: #ffffff;
+  font-weight: 800;
+  background: linear-gradient(180deg, #ff9fbd 0%, #ff8fb1 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 8px 18px rgba(255, 143, 177, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+.muse-disable-sticker:active:not(:disabled) {
+  transform: scale(0.93);
+}
+.muse-enable-sticker {
+  border-radius: 999px;
+  color: #ffffff;
+  font-weight: 800;
+  background: linear-gradient(180deg, #7ce8bb 0%, #5ed6a3 100%);
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  box-shadow:
+    0 8px 18px rgba(94, 214, 163, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+}
+.muse-enable-sticker:active:not(:disabled) {
+  transform: scale(0.93);
+}
+.muse-danger-btn {
+  border-radius: 999px;
+  color: #e2557a;
+  font-weight: 800;
+  background: #ffebf2;
+  border: 1px solid #ffc7d9;
+  box-shadow: 0 4px 10px rgba(255, 143, 177, 0.22);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.muse-danger-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+.muse-detail-toggle {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  min-height: 28px;
+}
+
+/* ---------- v0.13.7: bouncy cute license error callout (LicenseGateModal) ---------- */
+.license-error-sticker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 20px;
+  background: #ffffff;
+  border: 1.5px solid #ffd0df;
+  box-shadow:
+    0 12px 26px rgba(255, 143, 177, 0.28),
+    0 3px 8px rgba(53, 49, 62, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  animation:
+    q-pop-in 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both,
+    q-shake 0.52s cubic-bezier(0.36, 0.07, 0.19, 0.97) 0.12s 1;
+}
+.license-error-sticker.is-expired {
+  background: #fff9fc;
+  border-color: #ffe0b3;
+  box-shadow:
+    0 12px 26px rgba(255, 214, 102, 0.32),
+    0 3px 8px rgba(53, 49, 62, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.license-error-sticker.is-invalid {
+  background: #faf7ff;
+  border-color: #ddd0ff;
+  box-shadow:
+    0 12px 26px rgba(184, 155, 255, 0.3),
+    0 3px 8px rgba(53, 49, 62, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.license-error-sticker__badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 14px;
+  font-size: 18px;
+  font-weight: 800;
+  color: #ffffff;
+  background: linear-gradient(180deg, #ff9fbd 0%, #ff8fb1 100%);
+  box-shadow: 0 5px 12px rgba(255, 143, 177, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  animation: q-wiggle 0.7s cubic-bezier(0.34, 1.56, 0.64, 1) 2;
+}
+.license-error-sticker.is-expired .license-error-sticker__badge {
+  background: linear-gradient(180deg, #ffe89c 0%, #ffd666 100%);
+  color: #8a5c00;
+  box-shadow: 0 5px 12px rgba(255, 214, 102, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.license-error-sticker.is-invalid .license-error-sticker__badge {
+  background: linear-gradient(180deg, #c9b2ff 0%, #b89bff 100%);
+  box-shadow: 0 5px 12px rgba(184, 155, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+.license-error-sticker__title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #35313e;
+  line-height: 1.35;
+}
+.license-error-sticker__copy {
+  font-size: 12px;
+  color: #766f85;
+  line-height: 1.45;
+  margin-top: 1px;
+}
+.license-error-sticker__close {
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #35313e;
+  background: #f5f7fd;
+  border: 1px solid rgba(53, 49, 62, 0.08);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.16s ease;
+}
+.license-error-sticker__close:active {
+  transform: scale(0.93);
+  background: #e7f4ff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .muse-q-pop,
+  .muse-new-pill,
+  .muse-acc-tray,
+  .muse-acc-bar-fill,
+  .license-error-sticker,
+  .license-error-sticker__badge {
+    animation: none !important;
+  }
+  .home-minimal button,
+  .home-minimal [role="button"],
+  .home-minimal [role="tab"],
+  .home-minimal [role="radio"],
+  .muse-primary-btn,
+  .muse-soft-btn,
+  .muse-relogin-sticker,
+  .muse-disable-sticker,
+  .muse-enable-sticker,
+  .muse-danger-btn {
+    transition: none !important;
+  }
+  .home-minimal button:active:not(:disabled),
+  .home-minimal [role="button"]:active:not(:disabled),
+  .home-minimal [role="tab"]:active:not(:disabled),
+  .home-minimal [role="radio"]:active:not(:disabled),
+  .muse-primary-btn:active:not(:disabled),
+  .muse-soft-btn:active:not(:disabled),
+  .muse-relogin-sticker:active:not(:disabled),
+  .muse-disable-sticker:active:not(:disabled),
+  .muse-enable-sticker:active:not(:disabled),
+  .muse-danger-btn:active:not(:disabled) {
+    transform: none !important;
+  }
 }
