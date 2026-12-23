@@ -1,3 +1,16 @@
+v0.14.8：🫧 热门模型收纳 GlassSelect + 底栏 GlassTabs / GlassLens
+
+- 🗂️ 首页「热门模型」升级为紧凑可收纳的玻璃下拉 GlassSelect：原来横向滚动的 13 张模型大卡片全部收进一条全宽磨砂触发胶囊（h-12 圆角胶囊、rgba(255,255,255,0.42) 清透玻璃、1px 高光描边、左侧当前模型图标 + 名称 + 紧凑徽标 + 右侧箭头），点一下展开磨砂列表再点即切换画布默认模型，页面不再被大卡片占满。
+- 🫧 GlassSelect 动效按 liquidglass.onemorethink.dev/docs/select（tempo: quick）逐条实现（纯 CSS keyframes + React 指针事件，零 WebGL2）：250ms 展开 / 200ms 收起（cubic-bezier(0.22,1,0.36,1)）；菜单从触发胶囊直直「涌」出来，先用 12px 液态连接颈（桥接条拉伸再断开）连着，落定成 rounded-3xl（24px）磨砂卡片 + 1px 镜面描边 + 柔和浮起投影；选项 0..7 逐项错峰升起（transition-delay: calc(var(--glass-i) * 24ms)，第 8 项及之后一起升起）；按压触发胶囊或选项时在手指落点亮起径向光晕（--press-x / --press-y）；展开时右侧箭头旋转 180°；关闭是展开的倒放，点选项后显示对勾 + 光晕并在 200ms 内收起。
+- 🧩 热门模型选项 Muse 最新优先：① 智能调度 · 一键出片（默认）② Muse Video 2 · 30s 音画同步（30s 新）③ Muse Image 2 · 高清生图/改图（2.0 新）④ Muse Audio · 配音/音效 ⑤ Muse 脚本 · 分镜/台词；Muse Video / Kling / Veo 3 / Sora 2 / Seedance / Wan / Runway Gen-4 / Midjourney / Flux 等备用与外部模型统一收进底部「更多模型 · 备用 / 外部 API Key」分组，点选后仍写回 muse-canvas-gen-prefs-v1（外部模型继续提示走 API Key / 后端路由）。
+- ↩️ 首页返回键层级补充：热门模型下拉展开时按安卓返回键（window.__museHandleBack / OnBackPressedDispatcher）优先收起下拉并返回 handled，再逐层关闭其他弹层 → 非首页 Tab 回首页 → 首页双击退出。
+- 💎 底栏悬浮胶囊按 liquidglass.onemorethink.dev/docs/tabs 升级为 GlassTabs + GlassLens：静息态（data-glass-moving="false"）外轨为超清透磨砂胶囊 rgba(255,255,255,0.34) + backdrop-filter blur(24px) saturate(190%) brightness(1.06)、上亮 0.72 / 下暗 0.36 的 1px 镜面边 + 柔和环境影；当前 Tab 的选中高亮改为柔和的半透明磨砂药丸 rgba(255,255,255,0.56) + 1px 细描边 rgba(255,255,255,0.68)（去掉原来过厚的白色粗边），图标文字 #007AFF。
+- 🔮 按压 / 拖动 / 移动态（data-glass-moving="true" / data-glass-traveling="true"）：静息高亮隐藏（opacity 0），浮起的「水晶透镜」GlassLens 放大到 1.08×1.04、更清透更有光泽（rgba(255,255,255,0.30) + backdrop-filter blur(8px) saturate(240%) brightness(1.12) + 顶部亮白高光弧 inset 0 1.5px 1px rgba(255,255,255,0.95) + 底部内缘 + 浮起投影 0 8px 20px rgba(0,0,0,0.14)）；随手指 translate3d 连续跟手并带轻微速度拉伸（scaleX 最高 1.12）+ 落点径向光晕；松手后以弹性弹簧 cubic-bezier(0.32,1.24,0.42,1) 滑到目标 Tab，短暂停留后再落回静息态药丸；支持键盘左右方向键 / Home / End 切换（role="tablist"/"tab"、roving tabIndex），prefers-reduced-motion 时直接跳转无动画；仍无放大镜按钮（.lg-tab-search 不存在）。
+- 🎛️ 热门模型支持键盘与读屏：combobox 按钮 + listbox 选项（role="option"、aria-selected、aria-activedescendant），方向键 / Home / End 移动、回车选择、Esc 收起并返回焦点、打字母定位选项；点外部关闭 / 收起后焦点回到触发胶囊。
+- 🧩 完整保留 v0.14.7 与更早版本全部修复与功能：画布单弹窗严格互斥、点「立即生成」后节点生成中且生成器自动收起、安卓返回键逐层返回（MainActivity OnBackPressedDispatcher + __museHandleBack）、Muse Image 2（muse-image-2.0）与 Muse Video 2（muse-video-2.0）全站默认、更新弹窗「更新 / 修复 / 优化」动态彩色标签卡片、账号邮箱 / 额度 409 自动重新发现、卡密一次激活持久生效、三端下载平台标记、KeepAliveService Android 13 前台服务崩溃修复、Desert Dunes 清透 CSS 液态玻璃（零 WebGL2，html.lg-fallback，canvases=0）。
+- 🧪 新增静态回归测试 .research/v0148-glass-select-tabs-test.ts（GlassSelect / GlassTabs / GlassLens 源码契约 + 390×844 @ DPR 2 Playwright 实测：展开/收起/选择/返回键/外部点击/键盘/拖动切换/静息与移动态样式），并同步 .research/v0146-keepalive-fgs-test.ts 版本断言到 67 / 0.14.8。
+- 版本号 0.14.8（versionCode 67）；Windows 安装包同步升级到 v0.14.8。
+
 v0.14.7：🪟 画布单弹窗互斥 + 生成后自动收起 + 返回键逐层返回 + Muse Image 2 全站升级
 
 - 🪟 修复画布点节点时双弹窗重叠：点节点只开底部生成器抽屉，不再同时弹出节点详情弹窗；点「详情」/菜单打开节点详情时自动收起生成器，展开生成器时自动关闭节点详情，并在渲染层保证两者互斥（同一时刻最多一个窗口）。

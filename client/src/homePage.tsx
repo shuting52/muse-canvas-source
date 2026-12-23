@@ -50,6 +50,7 @@ import {
 } from "./LicenseGateModal";
 import { SettingsModal } from "./settingsModals";
 import { VideoReplicaModal } from "./VideoReplicaModal";
+import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
 import { useMuseBackHandler } from "./backNav";
 import shutingSkillsData from "../public/shuting-skills-index.json";
 import {
@@ -109,6 +110,7 @@ import {
   IconPlay,
   IconPlus,
   IconSearch,
+  IconScript,
   IconSliders,
   IconSparkles,
   IconTrash,
@@ -808,12 +810,13 @@ type HotModel = {
     | "wan"
     | "runway"
     | "midjourney"
-    | "flux";
+    | "flux"
+    | "script";
   name: string;
   desc: string;
   badge: string;
-  /** Which modelByKind bucket this card writes in muse-canvas-gen-prefs-v1. */
-  prefKind?: "video" | "image" | "audio";
+  /** Which modelByKind bucket this option writes in muse-canvas-gen-prefs-v1. */
+  prefKind?: "video" | "image" | "audio" | "script";
   /** v0.11.6: stored genModel value when it differs from the display name. */
   modelValue?: string;
   /** External models route through the user's configured API Key / backend. */
@@ -826,6 +829,7 @@ const HOT_MODELS: HotModel[] = [
   { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
   { id: "image", name: "Muse Image 2", desc: "高质量生图", badge: "2.0 新", prefKind: "image", modelValue: "muse-image-2.0" },
   { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
+  { id: "script", name: "Muse 脚本", desc: "分镜/台词", badge: "分镜", prefKind: "script", modelValue: "Muse 脚本" },
   // 外部视频模型
   { id: "kling", name: "Kling 可灵", desc: "运动镜头", badge: "动漫SOTA", prefKind: "video", external: true },
   { id: "veo3", name: "Veo 3", desc: "电影级视频", badge: "声画同步", prefKind: "video", external: true },
@@ -842,6 +846,7 @@ function hotModelIcon(id: HotModel["id"]) {
   if (id === "video" || id === "muse-video-2.0") return <IconVideo size={22} />;
   if (id === "image") return <IconImage size={22} />;
   if (id === "audio") return <IconAudio size={22} />;
+  if (id === "script") return <IconScript size={22} />;
   if (id === "kling" || id === "veo3" || id === "sora2" || id === "seedance" || id === "wan" || id === "runway") {
     return <IconFilm size={22} />;
   }
@@ -882,6 +887,47 @@ function persistHotModelPick(id: HotModel["id"]): void {
   } catch {
     /* storage unavailable: picker still highlights the choice */
   }
+}
+
+// v0.14.8: the compact 热门模型 GlassSelect option list — Muse first, then the
+// secondary / external models tucked into one quiet「更多模型」group.
+const HOT_MODEL_PRIMARY_IDS: HotModel["id"][] = [
+  "auto",
+  "muse-video-2.0",
+  "image",
+  "audio",
+  "script",
+];
+const HOT_MODEL_LABEL_OVERRIDES: Partial<Record<HotModel["id"], string>> = {
+  auto: "智能调度 · 一键出片",
+  "muse-video-2.0": "Muse Video 2 · 30s 音画同步",
+  image: "Muse Image 2 · 高清生图/改图",
+  audio: "Muse Audio · 配音/音效",
+  script: "Muse 脚本 · 分镜/台词",
+  video: "Muse Video · 镜头视频",
+};
+const HOT_MODEL_SECONDARY_GROUP = "更多模型 · 备用 / 外部 API Key";
+
+function buildHotSelectOptions(): GlassSelectOption[] {
+  const order: HotModel["id"][] = [
+    ...HOT_MODEL_PRIMARY_IDS,
+    ...HOT_MODELS.map((m) => m.id).filter((id) => !HOT_MODEL_PRIMARY_IDS.includes(id)),
+  ];
+  const out: GlassSelectOption[] = [];
+  for (const id of order) {
+    const m = HOT_MODELS.find((x) => x.id === id);
+    if (!m) continue;
+    const primary = HOT_MODEL_PRIMARY_IDS.includes(id);
+    out.push({
+      value: m.id,
+      label: HOT_MODEL_LABEL_OVERRIDES[m.id] ?? `${m.name} · ${m.desc}`,
+      badge: m.id === "auto" ? "默认" : m.badge,
+      group: primary ? undefined : HOT_MODEL_SECONDARY_GROUP,
+      icon: hotModelIcon(m.id),
+      text: `${m.name} ${m.desc}`,
+    });
+  }
+  return out;
 }
 
 const VOICE_PRESETS = [
@@ -1076,6 +1122,8 @@ export function HomePage({
   const [copiedLibrary, setCopiedLibrary] = useState(false);
   const [tileBusy, setTileBusy] = useState<string | null>(null);
   const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
+  const [hotSelectOpen, setHotSelectOpen] = useState(false);
+  const hotSelectOptions = useMemo(() => buildHotSelectOptions(), []);
   const [hotModelHint, setHotModelHint] = useState<string | null>(null);
   const hotModelHintTimer = useRef<number | null>(null);
   useEffect(
@@ -1088,7 +1136,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.7");
+  const [versionName, setVersionName] = useState("0.14.8");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1229,7 +1277,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.7");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.8");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -1314,6 +1362,7 @@ export function HomePage({
     setSettingsModal(null);
     setQuery("");
     setMenuOpen(false);
+    setHotSelectOpen(false);
     tabbarMinimizedRef.current = false;
     setTabbarMinimized(false);
     lastScrollTopRef.current = 0;
@@ -3191,64 +3240,41 @@ export function HomePage({
         )}
       </section>
 
-      {/* 热门模型 */}
+      {/* 热门模型 — v0.14.8 collapsible GlassSelect (liquidglass.onemorethink.dev/docs/select):
+          a single frosted trigger capsule that swells its list out of itself on a
+          12px liquid bridge neck (250ms open / 200ms close, staggered options). */}
       <section className="home-defer mt-4" aria-label="热门模型">
-        <div className="flex items-end justify-between gap-2">
-          <h2 className="text-[17px] font-bold tracking-tight text-white">热门模型</h2>
-          <span className="text-[11px] text-white/35">点一下设为画布默认模型</span>
-        </div>
-        <div className="no-scrollbar mt-3 flex gap-2.5 overflow-x-auto px-0.5 pb-1 pt-3">
-          {HOT_MODELS.map((m) => {
-            const active = modelPick === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                aria-label={`选择模型：${m.name}${active ? "（已选）" : ""}`}
-                aria-pressed={active}
-                onClick={() => {
-                  persistHotModelPick(m.id);
-                  setModelPick(m.id);
-                  if (hotModelHintTimer.current) {
-                    window.clearTimeout(hotModelHintTimer.current);
-                    hotModelHintTimer.current = null;
-                  }
-                  if (m.external) {
-                    setHotModelHint(
-                      `已选「${m.name}」· 外部模型将通过你配置的 API Key / 后端路由生成`,
-                    );
-                    hotModelHintTimer.current = window.setTimeout(
-                      () => setHotModelHint(null),
-                      3600,
-                    );
-                  } else {
-                    setHotModelHint(null);
-                  }
-                }}
-                className={`lg-card relative w-[96px] shrink-0 rounded-[18px] px-1.5 pb-2 pt-1 text-center transition active:scale-[0.97] ${
-                  active ? "glass-active" : ""
-                }`}
-              >
-                <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-cyan-400/90 px-2 py-0.5 text-[9px] font-bold leading-none text-white">
-                  {m.badge}
-                </span>
-                <span
-                  className={`mx-auto mt-1 grid h-9 w-9 place-items-center rounded-[12px] bg-black/40 ${
-                    active ? "text-cyan-200" : "text-white/85"
-                  }`}
-                >
-                  {hotModelIcon(m.id)}
-                </span>
-                <span className="mt-1 block whitespace-nowrap text-[11.5px] font-bold leading-tight text-white">
-                  {m.name}
-                </span>
-                <span className="mt-0.5 block whitespace-nowrap text-[9px] leading-tight text-white/50">
-                  {m.desc}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <GlassSelect
+          label="热门模型"
+          hint="点一下切换默认"
+          aria-label="热门模型选择"
+          value={modelPick}
+          open={hotSelectOpen}
+          onOpenChange={setHotSelectOpen}
+          tempo="quick"
+          options={hotSelectOptions}
+          onValueChange={(next) => {
+            const id = next as HotModel["id"];
+            persistHotModelPick(id);
+            setModelPick(id);
+            const picked = HOT_MODELS.find((m) => m.id === id);
+            if (hotModelHintTimer.current) {
+              window.clearTimeout(hotModelHintTimer.current);
+              hotModelHintTimer.current = null;
+            }
+            if (picked?.external) {
+              setHotModelHint(
+                `已选「${picked.name}」· 外部模型将通过你配置的 API Key / 后端路由生成`,
+              );
+              hotModelHintTimer.current = window.setTimeout(
+                () => setHotModelHint(null),
+                3600,
+              );
+            } else {
+              setHotModelHint(null);
+            }
+          }}
+        />
       </section>
       {hotModelHint && (
         <div
@@ -3858,6 +3884,7 @@ export function HomePage({
   // to 首页. On 首页 with nothing open we return false → Android gets "root"
   // and waits for a second press before leaving the app.
   useMuseBackHandler(() => {
+    if (hotSelectOpen) { setHotSelectOpen(false); return true; }
     if (menuOpen) { setMenuOpen(false); return true; }
     if (menu) { setMenu(null); return true; }
     if (replicaOpen) { setReplicaOpen(false); return true; }
@@ -4899,7 +4926,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.7</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.8</span>
                 </span>
                 {nativeHost === "windows" ? (
                   <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>

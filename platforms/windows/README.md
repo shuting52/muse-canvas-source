@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.14.7（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.8（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 
@@ -37,6 +37,7 @@
 
 ## 版本记录
 
+- **v0.14.8（2026-12-23）**：同步安卓 v0.14.8：首页「热门模型」改为紧凑可收纳的 GlassSelect 玻璃下拉（Muse 最新模型置顶 + 「更多模型」分组、250ms 展开 / 200ms 收起、12px 液态连接颈、选项 24ms 错峰升起、按压落点光晕、返回键优先收起）+ 底栏悬浮胶囊升级 GlassTabs + GlassLens（静息清透胶囊 + 细描边高亮药丸；按压/拖动时水晶透镜浮起跟手、速度拉伸、松手弹性吸附回静息；去掉过厚白边）+ 键盘/读屏支持；Windows UA 更新为 MuseCanvasWindows/0.14.8。
 - **v0.14.7（2026-12-23）**：同步安卓 v0.14.7：画布单弹窗互斥 + 立即生成后自动收起生成器 + 安卓返回键逐层返回 + Muse Image 2（muse-image-2.0）全站默认 + 更新弹窗动态标签卡片 + 账号邮箱/额度接口 409 自动重新发现 + 卡密一次激活持久生效 + 三端下载平台标记修正；Windows UA 更新为 MuseCanvasWindows/0.14.7。
 - **v0.14.6（2026-12-23）**：同步安卓 v0.14.6：修复安卓 13 前台保活服务超时崩溃（`KeepAliveService` 所有路径先 `startForeground()`、已运行更新改原地刷新通知、仅前台启动 FGS、停止用 `stopService`、专用通知小图标 + 极简通知兜底）；界面与功能同 v0.14.5；Windows UA 更新为 MuseCanvasWindows/0.14.6。
 - **v0.14.5（2026-12-23）**：同步安卓 v0.14.5：修复首页输入卡「↑ 发送生成」按钮溢出（图标按钮 h-8 w-8、空白画布 h-9 去「+」、发送生成 h-9 ml-auto 单行，360px + 系统放大字体下也稳居卡片内）；视频复刻弹窗换脸参考图上传改为两行堆叠（全宽「换脸锁脸 · 方案 B」开关 + 全宽圆角虚线上传条「上传换脸参考图（可选）」，不再压成怪椭圆），弹窗内复制全部 / 自动搭到新画布 / 提示词包 / 返工区 nowrap 防挤；Windows UA 更新为 MuseCanvasWindows/0.14.5。

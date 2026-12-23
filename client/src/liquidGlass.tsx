@@ -30,6 +30,7 @@ import {
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
@@ -168,7 +169,25 @@ export function GlassSegmentedItem(_props: ItemElementProps) {
   return null;
 }
 
-/* ---------------- GlassTabBar ---------------- */
+/* ---------------- GlassTabBar + GlassLens ----------------
+   v0.14.8 — liquidglass.onemorethink.dev/docs/tabs interaction & motion
+   rebuilt in pure React pointer physics + CSS (zero WebGL2):
+
+   • Resting (data-glass-moving="false"): the active tab wears a soft
+     translucent frosted highlight (rgba(255,255,255,0.56), 1px
+     rgba(255,255,255,0.68) rim) inside the frosted capsule track.
+   • Press / drag / travel (data-glass-moving="true"): that highlight hides
+     (opacity 0) and the floating crystal GlassLens (data-glass-traveling)
+     lifts up (scale 1.08 × 1.04) and follows the finger via translate3d with
+     subtle velocity stretch (scaleX up to 1.12) and a press-point radial
+     light bloom.
+   • On release the lens springs onto the target tab (cubic-bezier(0.32,
+     1.24, 0.42, 1) = TAB_LENS_SPRING), pauses briefly, then settles back
+     into the flat resting pill.
+
+   Keyboard / ARIA: role="tablist" + role="tab" (roving tabIndex), Left/Right/
+   Home/End move the selection through the same lens travel, Enter/Space click
+   the focused tab. prefers-reduced-motion jumps instantly with no lens. */
 
 type GlassTabBarProps = {
   value: string | null;
@@ -181,8 +200,33 @@ type GlassTabBarProps = {
 
 type TabElementProps = { value: string; icon?: ReactNode; label?: ReactNode; children?: ReactNode };
 
-/** Exact elastic spring for the sliding tab/segment lens. */
+/** Exact elastic spring for the travelling GlassLens. */
 export const TAB_LENS_SPRING = "cubic-bezier(0.32, 1.24, 0.42, 1)";
+
+/** v0.14.8 GlassTabs + GlassLens motion constants (exported for tests). */
+export const TAB_LENS_MOTION = {
+  travelMs: 420,
+  settlePauseMs: 140,
+  pressScaleX: 1.08,
+  pressScaleY: 1.04,
+  maxStretchX: 1.12,
+  dragThresholdPx: 6,
+  /** finger velocity (px/ms) → extra scaleX, capped at maxStretchX */
+  stretchPerVelocity: 0.02,
+  spring: TAB_LENS_SPRING,
+} as const;
+
+type TabDragState = {
+  pointerId: number;
+  key: string | null;
+  startX: number;
+  startY: number;
+  dragging: boolean;
+  lastX: number;
+  lastT: number;
+  vx: number;
+  preview: string | null;
+};
 
 export function GlassTabBar({
   value,
@@ -200,56 +244,111 @@ export function GlassTabBar({
   const keysKey = keys.join("|");
   const activeKey = value !== null && keys.includes(String(value)) ? String(value) : null;
 
-  // v0.14.1: pointer-driven Liquid Glass tab bar — one sliding active lens
-  // pill behind the 4 tab labels. Tap = elastic spring glide; press = lens
-  // swells & brightens (1.06 × 1.09) with a blue refraction sheen; drag =
-  // lens scrubs under the finger with velocity stretch, highlights the tab
-  // underneath in Apple blue, then snaps & activates it on release.
   const barRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const lensRef = useRef<HTMLSpanElement | null>(null);
   const itemEls = useRef<Map<string, HTMLButtonElement>>(new Map());
   const geomRef = useRef<{ w: number } | null>(null);
-  const dragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    dragging: boolean;
-    lastX: number;
-    lastT: number;
-    vx: number;
-    preview: string | null;
-  } | null>(null);
-  const [pressing, setPressing] = useState(false);
-  const [dragKey, setDragKey] = useState<string | null>(null);
+  const dragRef = useRef<TabDragState | null>(null);
 
-  const placeLens = useCallback((key: string | null, xOverride?: number) => {
-    const track = trackRef.current;
-    const lensEl = lensRef.current;
-    if (!track || !lensEl) return;
-    const el = key ? itemEls.current.get(key) : undefined;
-    if (!el) {
-      lensEl.style.opacity = "0";
-      return;
-    }
-    const w = el.offsetWidth;
-    const rawX = xOverride != null ? xOverride : el.offsetLeft;
-    const maxX = Math.max(0, track.offsetWidth - w);
-    const x = Math.max(0, Math.min(maxX, rawX));
-    geomRef.current = { w };
-    lensEl.style.width = `${w}px`;
-    lensEl.style.setProperty("--lens-x", `${x}px`);
-    lensEl.style.setProperty("--lens-sx", "1");
-    lensEl.style.setProperty("--lens-sy", "1");
-    lensEl.style.opacity = "1";
+  // Moving = the GlassLens is out (press · drag · spring travel · settle pause).
+  // Traveling = the lens is springing/settling rather than following a finger.
+  const [moving, setMoving] = useState(false);
+  const movingRef = useRef(false);
+  const [traveling, setTraveling] = useState(false);
+  const travelingRef = useRef(false);
+  const [dragKey, setDragKey] = useState<string | null>(null);
+  const dragKeyRef = useRef<string | null>(null);
+
+  const settleTimer = useRef<number | null>(null);
+  const tapTimer = useRef<number | null>(null);
+  const suppressClick = useRef(false);
+  const activeKeyRef = useRef<string | null>(activeKey);
+  activeKeyRef.current = activeKey;
+  const onValueChangeRef = useRef(onValueChange);
+  onValueChangeRef.current = onValueChange;
+  const reduceMotionRef = useRef(false);
+
+  const applyMoving = useCallback((next: boolean) => {
+    movingRef.current = next;
+    setMoving(next);
+  }, []);
+  const applyTraveling = useCallback((next: boolean) => {
+    travelingRef.current = next;
+    setTraveling(next);
+  }, []);
+  const applyDragKey = useCallback((next: string | null) => {
+    dragKeyRef.current = next;
+    setDragKey(next);
   }, []);
 
+  const clearTimers = useCallback(() => {
+    if (settleTimer.current !== null) {
+      window.clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+    }
+    if (tapTimer.current !== null) {
+      window.clearTimeout(tapTimer.current);
+      tapTimer.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => clearTimers(), [clearTimers]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    reduceMotionRef.current = mq.matches;
+    const onChange = () => {
+      reduceMotionRef.current = mq.matches;
+    };
+    try {
+      mq.addEventListener("change", onChange);
+    } catch {
+      /* older WebView: reduced-motion is read once at mount */
+    }
+    return () => {
+      try {
+        mq.removeEventListener("change", onChange);
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
+  const setLensVars = useCallback((x: number, sx: number, sy: number) => {
+    const lensEl = lensRef.current;
+    if (!lensEl) return;
+    lensEl.style.setProperty("--lens-x", `${x}px`);
+    lensEl.style.setProperty("--lens-sx", sx.toFixed(3));
+    lensEl.style.setProperty("--lens-sy", sy.toFixed(3));
+  }, []);
+
+  const placeLensOnKey = useCallback(
+    (key: string | null, sx = TAB_LENS_MOTION.pressScaleX, sy = TAB_LENS_MOTION.pressScaleY) => {
+      const track = trackRef.current;
+      const lensEl = lensRef.current;
+      if (!track || !lensEl) return;
+      const el = key ? itemEls.current.get(key) : undefined;
+      if (!el) return;
+      const w = el.offsetWidth;
+      geomRef.current = { w };
+      lensEl.style.width = `${w}px`;
+      const maxX = Math.max(0, track.offsetWidth - w);
+      const x = Math.max(0, Math.min(maxX, el.offsetLeft));
+      setLensVars(x, sx, sy);
+    },
+    [setLensVars],
+  );
+
+  // While resting, keep the hidden lens parked on the active tab so the next
+  // press / keyboard travel starts from the right spot.
   useLayoutEffect(() => {
     if (dragRef.current?.dragging) return;
-    placeLens(activeKey);
+    if (!movingRef.current) placeLensOnKey(activeKey);
     const track = trackRef.current;
     const onResize = () => {
-      if (!dragRef.current?.dragging) placeLens(activeKey);
+      if (!movingRef.current) placeLensOnKey(activeKeyRef.current);
     };
     let ro: ResizeObserver | undefined;
     if (track && typeof ResizeObserver !== "undefined") {
@@ -261,9 +360,78 @@ export function GlassTabBar({
       ro?.disconnect();
       window.removeEventListener("resize", onResize);
     };
-  }, [activeKey, keysKey, placeLens]);
+  }, [activeKey, keysKey, placeLensOnKey]);
 
-  const tabKeyAt = (clientX: number): string | null => {
+  const scheduleSettle = useCallback(
+    (delayMs: number) => {
+      if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
+      settleTimer.current = window.setTimeout(() => {
+        settleTimer.current = null;
+        const lensEl = lensRef.current;
+        if (lensEl) lensEl.classList.remove("is-traveling");
+        applyTraveling(false);
+        applyMoving(false);
+        applyDragKey(null);
+      }, delayMs);
+    },
+    [applyDragKey, applyMoving, applyTraveling],
+  );
+
+  const beginTravel = useCallback(
+    (targetKey: string | null, activate: boolean) => {
+      clearTimers();
+      if (!targetKey) return;
+      applyDragKey(null);
+      applyMoving(true);
+      applyTraveling(true);
+      const lensEl = lensRef.current;
+      if (lensEl) {
+        lensEl.classList.add("is-traveling");
+        // Flush styles so the travel transition starts from the current spot.
+        void lensEl.offsetWidth;
+      }
+      placeLensOnKey(targetKey);
+      if (activate && targetKey !== activeKeyRef.current) {
+        suppressClick.current = true;
+        // The synthetic click after a pointer-captured drag lands on the bar
+        // (never on a tab), so release the one-shot guard on the next tick.
+        window.setTimeout(() => {
+          suppressClick.current = false;
+        }, 40);
+        onValueChangeRef.current?.(targetKey);
+      }
+      scheduleSettle(TAB_LENS_MOTION.travelMs + TAB_LENS_MOTION.settlePauseMs);
+    },
+    [applyDragKey, applyMoving, applyTraveling, clearTimers, placeLensOnKey, scheduleSettle],
+  );
+
+  const activateViaKeyboard = useCallback(
+    (key: string) => {
+      if (key === activeKeyRef.current) return;
+      if (reduceMotionRef.current) {
+        onValueChangeRef.current?.(key);
+        return;
+      }
+      clearTimers();
+      const lensEl = lensRef.current;
+      applyDragKey(null);
+      applyMoving(true);
+      applyTraveling(false);
+      if (lensEl) lensEl.classList.remove("is-traveling");
+      placeLensOnKey(activeKeyRef.current);
+      if (lensEl) {
+        void lensEl.offsetWidth;
+        lensEl.classList.add("is-traveling");
+      }
+      applyTraveling(true);
+      placeLensOnKey(key);
+      onValueChangeRef.current?.(key);
+      scheduleSettle(TAB_LENS_MOTION.travelMs + TAB_LENS_MOTION.settlePauseMs);
+    },
+    [applyDragKey, applyMoving, applyTraveling, clearTimers, placeLensOnKey, scheduleSettle],
+  );
+
+  const tabKeyAt = useCallback((clientX: number): string | null => {
     let best: { key: string; dist: number } | null = null;
     let inside: string | null = null;
     for (const [key, el] of itemEls.current) {
@@ -274,21 +442,52 @@ export function GlassTabBar({
       if (!best || dist < best.dist) best = { key, dist };
     }
     return inside ?? best?.key ?? null;
-  };
+  }, []);
+
+  const bloomLensAt = useCallback((clientX: number, clientY: number) => {
+    const lensEl = lensRef.current;
+    if (!lensEl) return;
+    const r = lensEl.getBoundingClientRect();
+    const px = r.width > 0 ? Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100)) : 50;
+    const py = r.height > 0 ? Math.max(0, Math.min(100, ((clientY - r.top) / r.height) * 100)) : 50;
+    lensEl.style.setProperty("--press-x", `${px.toFixed(1)}%`);
+    lensEl.style.setProperty("--press-y", `${py.toFixed(1)}%`);
+    lensEl.classList.remove("is-blooming");
+    void lensEl.offsetWidth;
+    lensEl.classList.add("is-blooming");
+    const holder = lensEl as HTMLSpanElement & { __lensBloomTimer?: number };
+    if (holder.__lensBloomTimer) window.clearTimeout(holder.__lensBloomTimer);
+    holder.__lensBloomTimer = window.setTimeout(() => {
+      lensEl.classList.remove("is-blooming");
+      holder.__lensBloomTimer = undefined;
+    }, 560);
+  }, []);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (reduceMotionRef.current) return;
+    clearTimers();
+    const key = tabKeyAt(e.clientX) ?? activeKeyRef.current;
     dragRef.current = {
       pointerId: e.pointerId,
+      key,
       startX: e.clientX,
       startY: e.clientY,
       dragging: false,
       lastX: e.clientX,
       lastT: typeof performance !== "undefined" ? performance.now() : Date.now(),
       vx: 0,
-      preview: activeKey,
+      preview: key,
     };
-    setPressing(true);
+    applyMoving(true);
+    applyTraveling(false);
+    const lensEl = lensRef.current;
+    if (lensEl) lensEl.classList.remove("is-traveling");
+    // The crystal lens opens where the press lands (selected tab: in place;
+    // another tab: glass grows out of the press while the resting pill fades).
+    placeLensOnKey(key);
+    bloomLensAt(e.clientX, e.clientY);
+    applyDragKey(key !== activeKeyRef.current ? key : null);
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -297,14 +496,13 @@ export function GlassTabBar({
     const dx = e.clientX - d.startX;
     const dy = e.clientY - d.startY;
     if (!d.dragging) {
-      if (Math.abs(dx) < 6 || Math.abs(dx) < Math.abs(dy)) return;
+      if (Math.abs(dx) < TAB_LENS_MOTION.dragThresholdPx || Math.abs(dx) < Math.abs(dy)) return;
       d.dragging = true;
       try {
         barRef.current?.setPointerCapture(e.pointerId);
       } catch {
         /* pointer capture unavailable */
       }
-      barRef.current?.classList.add("is-dragging");
     }
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
     const dt = Math.max(1, now - d.lastT);
@@ -312,20 +510,21 @@ export function GlassTabBar({
     d.lastX = e.clientX;
     d.lastT = now;
     const track = trackRef.current;
-    const lensEl = lensRef.current;
     const geom = geomRef.current;
-    if (!track || !lensEl || !geom) return;
+    if (!track || !lensRef.current || !geom) return;
     const tr = track.getBoundingClientRect();
     const maxX = Math.max(0, tr.width - geom.w);
     const clamped = Math.max(0, Math.min(maxX, e.clientX - tr.left - geom.w / 2));
-    const stretch = Math.max(0.02, Math.min(0.09, Math.abs(d.vx) * 0.028));
-    lensEl.style.setProperty("--lens-x", `${clamped}px`);
-    lensEl.style.setProperty("--lens-sx", (1 + stretch).toFixed(3));
-    lensEl.style.setProperty("--lens-sy", "1.06");
+    // Subtle velocity stretch: scaleX 1.08 → up to 1.12 while the finger flies.
+    const stretch = Math.min(
+      TAB_LENS_MOTION.maxStretchX - TAB_LENS_MOTION.pressScaleX,
+      Math.abs(d.vx) * TAB_LENS_MOTION.stretchPerVelocity,
+    );
+    setLensVars(clamped, TAB_LENS_MOTION.pressScaleX + stretch, TAB_LENS_MOTION.pressScaleY);
     const key = tabKeyAt(e.clientX);
     if (key && key !== d.preview) {
       d.preview = key;
-      setDragKey(key);
+      applyDragKey(key !== activeKeyRef.current ? key : null);
     }
   };
 
@@ -333,38 +532,112 @@ export function GlassTabBar({
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
     dragRef.current = null;
-    setPressing(false);
-    barRef.current?.classList.remove("is-dragging");
-    if (!d.dragging) return; // short tap: the button's own click handles switching
     try {
       barRef.current?.releasePointerCapture(e.pointerId);
     } catch {
       /* already released */
     }
-    const targetKey = d.preview;
-    setDragKey(null);
-    if (!cancelled && targetKey) {
-      placeLens(targetKey);
-      if (targetKey !== activeKey) onValueChange?.(targetKey);
-    } else {
-      placeLens(activeKey);
+    if (!d.dragging) {
+      // Short tap: the button's own click switches the tab. If no click lands
+      // (released outside a tab) spring the lens back to the active tab.
+      clearTimers();
+      tapTimer.current = window.setTimeout(() => {
+        tapTimer.current = null;
+        beginTravel(activeKeyRef.current, false);
+      }, 80);
+      return;
     }
+    const target = cancelled ? activeKeyRef.current : d.preview ?? activeKeyRef.current;
+    beginTravel(target, !cancelled && target !== activeKeyRef.current);
+  };
+
+  const handleTabClick = (key: string, e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    if (tapTimer.current !== null) {
+      window.clearTimeout(tapTimer.current);
+      tapTimer.current = null;
+    }
+    if (reduceMotionRef.current) {
+      if (key !== activeKeyRef.current) onValueChangeRef.current?.(key);
+      return;
+    }
+    if (key === activeKeyRef.current) {
+      if (movingRef.current) {
+        // Pressed the selected tab: the lens opened in place — pause, settle.
+        applyTraveling(true);
+        const lensEl = lensRef.current;
+        if (lensEl) {
+          lensEl.classList.add("is-traveling");
+          void lensEl.offsetWidth;
+        }
+        scheduleSettle(TAB_LENS_MOTION.travelMs + TAB_LENS_MOTION.settlePauseMs);
+      }
+      return;
+    }
+    if (movingRef.current) {
+      // Pointer tap on another tab: the lens is already under the finger.
+      clearTimers();
+      applyDragKey(null);
+      applyTraveling(true);
+      const lensEl = lensRef.current;
+      if (lensEl) {
+        lensEl.classList.add("is-traveling");
+        void lensEl.offsetWidth;
+      }
+      placeLensOnKey(key);
+      onValueChangeRef.current?.(key);
+      scheduleSettle(TAB_LENS_MOTION.travelMs + TAB_LENS_MOTION.settlePauseMs);
+      return;
+    }
+    // Enter / Space keyboard activation: travel the hidden lens from the old
+    // tab to the new one.
+    activateViaKeyboard(key);
+  };
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
+    if (keys.length === 0) return;
+    const currentIdx = activeKeyRef.current ? keys.indexOf(activeKeyRef.current) : -1;
+    let nextIdx: number;
+    if (e.key === "ArrowRight") nextIdx = (currentIdx + 1 + keys.length) % keys.length;
+    else if (e.key === "ArrowLeft") nextIdx = (currentIdx - 1 + keys.length) % keys.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else nextIdx = keys.length - 1;
+    const nextKey = keys[nextIdx];
+    if (!nextKey) return;
+    e.preventDefault();
+    itemEls.current.get(nextKey)?.focus();
+    if (nextKey !== activeKeyRef.current) activateViaKeyboard(nextKey);
   };
 
   return (
     <div
       ref={barRef}
-      className={`lg-glass lg-tabbar${pressing ? " is-pressing" : ""}${className ? ` ${className}` : ""}`}
+      className={`lg-glass lg-tabbar${className ? ` ${className}` : ""}`}
       role="tablist"
       aria-label={rest["aria-label"]}
+      aria-orientation="horizontal"
       data-liquid-glass={rest["data-liquid-glass"]}
+      data-glass-moving={moving ? "true" : "false"}
+      data-glass-traveling={traveling ? "true" : "false"}
+      data-glass-lens="true"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => endPointer(e, false)}
       onPointerCancel={(e) => endPointer(e, true)}
+      onKeyDown={onKeyDown}
     >
       <div className="lg-track" ref={trackRef}>
-        <span ref={lensRef} aria-hidden="true" className="lg-lens lg-lens-tab" />
+        <span
+          ref={lensRef}
+          aria-hidden="true"
+          className="lg-lens lg-lens-tab"
+          data-glass-lens-visual="true"
+        />
         {tabs.map((t) => {
           const key = String(t.props.value);
           const active = key === activeKey;
@@ -378,14 +651,16 @@ export function GlassTabBar({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!active) onValueChange?.(key);
-              }}
+              tabIndex={active ? 0 : -1}
+              data-value={key}
+              onClick={(e) => handleTabClick(key, e)}
               className={`lg-item lg-tab-item${active ? " lg-active" : ""}${
                 dragKey === key && !active ? " lg-tab-preview" : ""
               }`}
             >
+              {active ? (
+                <span className="lg-tab-highlight" data-glass-highlight="true" aria-hidden="true" />
+              ) : null}
               <span className="lg-tab-icon">{t.props.icon}</span>
               <span className="lg-tab-label">{t.props.label ?? t.props.children}</span>
             </button>

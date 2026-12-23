@@ -1511,7 +1511,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.14.7",
+          version: "0.14.8",
           capabilities: {
             data_sources: {},
             device_commands: {},
