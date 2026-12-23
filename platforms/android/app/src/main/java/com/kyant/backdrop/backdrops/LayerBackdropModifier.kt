@@ -55,7 +55,16 @@ private class LayerBackdropNode(
 
     override fun ContentDrawScope.draw() {
         drawContent()
-        recordLayer(backdrop.graphicsLayer, density = requireDensity().density) { backdrop.onDraw(this@draw) }
+        // v0.12.1: recording the backdrop layer is guarded; a zero-size pass or
+        // an OEM RenderNode failure leaves the glass without a backdrop source
+        // instead of crashing (drawBackdrop already no-ops when layer is null).
+        if (size.width > 0f && size.height > 0f && size.width.isFinite() && size.height.isFinite()) {
+            runCatching {
+                recordLayer(backdrop.graphicsLayer, density = requireDensity().density) {
+                    backdrop.onDraw(this@draw)
+                }
+            }
+        }
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {

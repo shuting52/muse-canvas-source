@@ -116,18 +116,25 @@ internal class HighlightNode(
 
             highlightLayer.alpha = highlight.alpha
             highlightLayer.blendMode = highlight.style.blendMode
-            highlightLayer.record(safeSize) {
-                translate(1f, 1f) {
-                    val canvas = drawContext.canvas
-                    canvas.save()
-                    canvas.clipOutline(outline, clipPath)
-                    canvas.drawOutline(outline, paint)
-                    canvas.restore()
+            val recorded = runCatching {
+                highlightLayer.record(safeSize) {
+                    translate(1f, 1f) {
+                        val canvas = drawContext.canvas
+                        canvas.save()
+                        canvas.clipOutline(outline, clipPath)
+                        canvas.drawOutline(outline, paint)
+                        canvas.restore()
+                    }
                 }
-            }
+                true
+            }.getOrDefault(false)
 
-            translate(-1f, -1f) {
-                drawLayer(highlightLayer)
+            if (recorded) {
+                runCatching {
+                    translate(-1f, -1f) {
+                        drawLayer(highlightLayer)
+                    }
+                }
             }
         }
     }
@@ -153,13 +160,16 @@ internal class HighlightNode(
         paint.strokeWidth = ceil(highlight.width.toPx().fastCoerceAtMost(size.minDimension / 2f)) * 2f
         paint.blur(highlight.blurRadius.toPx())
         if (isRuntimeShaderSupported()) {
-            val shader =
+            // v0.12.1: a shader compile/uniform failure leaves paint without a
+            // runtime shader (plain stroke highlight) instead of crashing.
+            val shader = runCatching {
                 with(highlight.style) {
                     createShader(
                         shape = shapeProvider.shape,
                         runtimeShaderCache = runtimeShaderCache
                     )
                 }
+            }.getOrNull()
             paint.setRuntimeShader(shader)
         }
     }

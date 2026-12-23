@@ -11,19 +11,25 @@ fun BackdropEffectScope.blur(
     edgeTreatment: TileMode = TileMode.Clamp
 ) {
     if (!isRenderEffectSupported()) return
-    if (radius <= 0f) return
+    // v0.12.1: reject Zero / NaN / negative radii — RenderEffect.createBlurEffect
+    // throws IllegalArgumentException when a radius is not strictly positive.
+    if (!radius.isFinite() || radius <= 0f) return
+    if (size.width <= 0f || size.height <= 0f || !size.width.isFinite() || !size.height.isFinite()) return
+    val safeRadius = radius.coerceAtLeast(0.01f)
 
     if (edgeTreatment != TileMode.Clamp || renderEffect != null) {
-        if (radius > padding) {
-            padding = radius
+        if (safeRadius > padding) {
+            padding = safeRadius
         }
     }
 
-    renderEffect =
-        BlurEffect(
-            renderEffect,
-            radius,
-            radius,
-            edgeTreatment
-        )
+    runCatching {
+        renderEffect =
+            BlurEffect(
+                renderEffect,
+                safeRadius,
+                safeRadius,
+                edgeTreatment
+            )
+    }
 }

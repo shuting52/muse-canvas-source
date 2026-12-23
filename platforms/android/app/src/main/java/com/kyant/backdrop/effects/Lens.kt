@@ -20,42 +20,52 @@ fun BackdropEffectScope.lens(
     chromaticAberration: Boolean = false
 ) {
     if (!isRuntimeShaderSupported()) return
+    if (!refractionHeight.isFinite() || !refractionAmount.isFinite()) return
     if (refractionHeight <= 0f || refractionAmount <= 0f) return
+    // v0.12.1: zero / NaN size guard — the first draw pass or a collapsed
+    // layout must not upload degenerate uniform values to AGSL.
+    if (!size.width.isFinite() || !size.height.isFinite()) return
+    if (size.width <= 0f || size.height <= 0f) return
 
     if (padding > 0f) {
         padding = (padding - refractionHeight).fastCoerceAtLeast(0f)
     }
 
     val cornerRadii = cornerRadii
-    val effect =
-        if (cornerRadii != null) {
-            val shader =
-                if (!chromaticAberration) {
-                    obtainRuntimeShader(
-                        "Refraction",
-                        RoundedRectRefractionShaderString
-                    )
-                } else {
-                    obtainRuntimeShader(
-                        "RefractionWithDispersion",
-                        RoundedRectRefractionWithDispersionShaderString
-                    )
-                }
-            shader.apply {
-                setFloatUniform("size", size.width, size.height)
-                setFloatUniform("offset", -padding, -padding)
-                setFloatUniform("cornerRadii", cornerRadii)
-                setFloatUniform("refractionHeight", refractionHeight)
-                setFloatUniform("refractionAmount", -refractionAmount)
-                setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
-                if (chromaticAberration) {
-                    setFloatUniform("chromaticAberration", 1f)
-                }
+    if (cornerRadii == null) {
+        // v0.12.1: unsupported shape — simply skip the refraction effect and
+        // keep vibrancy + blur glass instead of failing the draw pass.
+        return
+    }
+    if (cornerRadii.any { !it.isFinite() || it < 0f }) return
+
+    val effect = runCatching {
+        val shader =
+            if (!chromaticAberration) {
+                obtainRuntimeShader(
+                    "Refraction",
+                    RoundedRectRefractionShaderString
+                )
+            } else {
+                obtainRuntimeShader(
+                    "RefractionWithDispersion",
+                    RoundedRectRefractionWithDispersionShaderString
+                )
+            } ?: return
+        shader.apply {
+            setFloatUniform("size", size.width, size.height)
+            setFloatUniform("offset", -padding, -padding)
+            setFloatUniform("cornerRadii", cornerRadii)
+            setFloatUniform("refractionHeight", refractionHeight)
+            setFloatUniform("refractionAmount", -refractionAmount)
+            setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
+            if (chromaticAberration) {
+                setFloatUniform("chromaticAberration", 1f)
             }
-            RuntimeShaderEffect(shader, "content")
-        } else {
-            throwUnsupportedSDFException()
         }
+        RuntimeShaderEffect(shader, "content")
+    }.getOrNull() ?: return
+
     effect(effect)
 }
 
@@ -112,9 +122,3 @@ private val BackdropEffectScope.cornerRadii: FloatArray?
 
         else -> null
     }
-
-private fun throwUnsupportedSDFException(): Nothing {
-    throw UnsupportedOperationException(
-        "Only RoundedRectangularShape or CornerBasedShape is supported in lens effects."
-    )
-}

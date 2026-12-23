@@ -90,20 +90,31 @@ internal class ShadowNode(
 
             configurePaint(shadow)
 
+            if (shadowSize.width <= 0 || shadowSize.height <= 0) {
+                drawContent()
+                return
+            }
             shadowLayer.alpha = shadow.alpha
             shadowLayer.blendMode = shadow.blendMode
-            shadowLayer.record(shadowSize) {
-                translate(radius * 2f + offsetX, radius * 2f + offsetY) {
-                    val canvas = drawContext.canvas
-                    canvas.drawOutline(outline, paint)
-                    canvas.translate(-offsetX, -offsetY)
-                    canvas.drawOutline(outline, ShadowMaskPaint)
-                    canvas.translate(offsetX, offsetY)
+            val recorded = runCatching {
+                shadowLayer.record(shadowSize) {
+                    translate(radius * 2f + offsetX, radius * 2f + offsetY) {
+                        val canvas = drawContext.canvas
+                        canvas.drawOutline(outline, paint)
+                        canvas.translate(-offsetX, -offsetY)
+                        canvas.drawOutline(outline, ShadowMaskPaint)
+                        canvas.translate(offsetX, offsetY)
+                    }
                 }
-            }
+                true
+            }.getOrDefault(false)
 
-            translate(-radius * 2f, -radius * 2f) {
-                drawLayer(shadowLayer)
+            if (recorded) {
+                runCatching {
+                    translate(-radius * 2f, -radius * 2f) {
+                        drawLayer(shadowLayer)
+                    }
+                }
             }
         }
 

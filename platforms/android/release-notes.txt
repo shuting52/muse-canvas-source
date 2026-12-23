@@ -1,17 +1,10 @@
-v0.12.0：原生 Jetpack Compose + Backdrop 2.0.1 真液态玻璃首页（首页 / 画布 / 设置 / 液态玻璃底栏）
+v0.12.1：🚑 紧急修复 v0.12.0 启动闪退 + 崩溃捕手 / WebView 安全模式
 
-- 💎 原生 Compose + Backdrop 2.0.1 真液态玻璃界面（选项 A）：Home / 画布列表 / 设置 + 底部液态玻璃 Tab 栏（首页 / 画布 / 设置）全部由原生 Jetpack Compose 绘制；无限画布编辑器、去水印弹窗、提示词详情、账号池 / 直连 / 授权 WebView 设置区、登录等模态继续由原 WebView 承载 —— WebView 始终在底层存活不销毁，100% 业务逻辑（localStore、IndexedDB、museDirect、账号池、额度、licenseClient、提示词、去水印解析、directAutopilot、avSync、Muse Video 2）零重复零丢失。
-  · 真 `LayerBackdrop` (`rememberLayerBackdrop()` + `Modifier.layerBackdrop(backdrop)`)：深空浅蓝 / 天白渐变 + 漂浮有机彩色光球 + 点阵纹理都画在 backdrop 层里，玻璃卡片 / 液态底栏真实折射、模糊、增艳并弯曲下面正在移动的真实像素。
-  · 液态玻璃效果：`vibrancy() + blur(4dp) + lens(16dp, 32dp)`（底栏指示胶囊额外 `chromaticAberration = true` 彩虹色散 + 弹簧拖动指示器 + 按压高亮/缩放）。
-  · Android 13+（API 33+）：完整 AGSL 实时折射 + 色散；Android 12（API 31–32）：vibrancy + blur + 高光描边；Android 12 以下：清透半透明玻璃表面 + 高光描边（自动降级，绝不崩溃）。
-  · 关于依赖：`io.github.kyant0:backdrop:2.0.1` 官方 Maven AAR 的 `minCompileSdk=37` 且 Kotlin 元数据 2.4（本工程 AGP 8.7.3 / Kotlin 2.0.21 / compileSdk 35），因此按用户提供的 2.0.1 完整源码（Apache-2.0）把 `LayerBackdrop` / `RenderEffect`(API 31+) / AGSL `RuntimeShader`(API 33+) / `Lens` / `Highlight` / `Shadow` 与 `kyant shapes` 1.2.1 精确移植进 `com.kyant.backdrop` / `com.kyant.shapes` 包（算法、着色器、参数一字未改）。
-- 📱 原生界面内容：
-  · 首页：顶栏（App 图标 + Muse无限画布 + 去水印 / 搜索 / 更多玻璃按钮）；超大「新建画布」玻璃 CTA 卡 + 去水印下载快捷药丸 +「Muse Video 2 · 30s 音画同步」徽章；创作精选（真实视频 / 图片提示词：封面、类型徽章、标题、副标题，点开进入 WebView 提示词详情）；最近画布（真实 localStore 画布：标题、节点 / 连线数、时间，点开进入画布，长按或 ··· 弹出原生玻璃操作表：打开 / 重命名 / 删除）。
-  · 画布 Tab：搜索栏 + 新建画布 / 导出备份 / 导入备份 + 画布卡片列表（打开画布 / 重命名 / 删除）。导出备份在安卓走原生 MediaStore 直接写入「下载」目录。
-  · 设置 Tab：Muse 账号池（可用 X / 共 Y、当前账号、额度摘要 → 打开 WebView 账号池并自动刷新额度）；直连模式（状态 → 打开 WebView 直连设置）；后台保活（原生开关直接启停 KeepAliveService 前台服务 + 电池优化白名单状态，点击直达系统白名单弹窗）；授权状态 / 卡密（永远 **** 脱敏，绝不暴露原始卡密 / 设备码 / 服务器地址）；检查更新（调用原生 UpdateChecker）+ v0.12.0（46）；导出备份 / 后端设置。
-  · 授权门禁：WebView 快照 `licenseUnlocked !== true`（未授权 / 需激活 / 授权门弹窗打开）时 Composable 自动隐藏，只露出 WebView 授权弹窗，绝不绕过卡密门禁。
-  · WebView ↔ Compose 桥（`NativeHomeBridge.kt` + `client/src/standalone/nativeHomeBridge.ts`）：WebView 推送轻量 JSON 快照 `window.MuseAndroid.pushHomeSnapshot(json)`；Compose 通过 `window.__museNativeHomeAction(actionJson)` 派发 openCanvas / createCanvas / renameCanvas / deleteCanvas / openWatermarkModal / openPrompt / openSettingsSection / openBackupExport / openBackupImport / openAccountPool / refreshQuotas；进入画布或打开 WebView 弹窗（去水印 / 提示词详情 / 账号池等）时 Compose 隐藏、WebView 全屏显示，关闭后自动回到液态玻璃首页；Web / Windows 无原生宿主时自动 no-op。
-- 🧰 工具链升级：AGP 8.7.3 + Kotlin 2.0.21 + Compose Compiler 2.0.21 + Compose BOM 2024.12.01 + compileSdk 35（CI Gradle 升至 8.9）。
-- 🔐 保留 v0.11.6 全部特性与加固：NOAHVISUALSX 24 张离线 WebP、创作精选 33 张纯提示词、v0.11.6 菜单 pointer-events 修复、零配置内置 BuiltinMediaParser、Muse Video 2（muse-video-2.0，30s）、Ed25519 公钥、**** 脱敏、LicenseGateModal、ErrorBoundary、证书固定（255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）、AndroidKeyStore AES-256-GCM、退避冷却、R8、音画同步、KeepAliveService、directAutopilot 4x 并行。
-- 版本号 0.12.0（versionCode 46），继续使用同一永久发布签名证书（v1+v2+v3）。
-- Windows 安装包同步升级到 v0.12.0。
+- 🚑 修复 v0.12.0「安装后一打开就闪退」的根因：原生 Compose 首页 / 设置页顶栏用 `painterResource(R.mipmap.ic_launcher)` 加载 App 图标，而 API 26+ 上该资源是自适应图标 XML（`mipmap-anydpi-v26/ic_launcher.xml`），Compose 的 `painterResource` 只接受 VectorDrawable XML 或位图，首次组合首页时直接抛 `IllegalArgumentException: Only VectorDrawables and rasterized asset types are supported ex. PNG, JPG, WEBP` 导致闪退。现已改为 `drawable-nodpi/ic_launcher_native.png` + `BitmapFactory.decodeResource`（runCatching 包裹）安全加载，并有渐变 M 徽标兜底。
+- 🧱 修复原生液态玻璃底图结构：`LayerBackdrop` 现在只记录 `AtmosphericCanvas` 背景层，玻璃卡片 / 液态底栏作为兄弟节点叠在上方 —— 不再把 `drawLayer(backdrop.graphicsLayer)` 录进同一个图层（避免自引用 RenderNode 录制 / 绘制环，防止部分 OEM GPU 驱动渲染异常或崩溃）。
+- 🛡️ 原生玻璃渲染全面加固（`com.kyant.backdrop`）：AGSL `RuntimeShader` 编译失败 / uniform 上传失败 / `RenderEffect` 创建失败 / 非圆角形状 `lens()` / 零尺寸或 NaN 尺寸，全部 `runCatching` 降级为 vibrancy + blur 或清透玻璃表面，不再抛异常；`createBlurEffect` 只接受严格正半径；绘制前强制 `width > 0 && height > 0` 守卫；形状轮廓创建立即回退矩形；Highlight / Shadow / InnerShadow / LayerBackdrop 录制与绘制全部守卫。
+- 🧯 新增 `CrashGuard.kt`（`Application` 启动即安装 + `MainActivity.onCreate` 第一行再保险）：`Thread.setDefaultUncaughtExceptionHandler` 在崩溃前把脱敏后的异常类 + 消息 + 前 12 帧堆栈 + 机型/版本/阶段写入 SharedPreferences；下次启动弹出可复制的报错弹窗（「复制报错」一键复制），脱敏规则镜像前端 `redactLicenseSecrets`（64 位 hex / XXXX-XXXX-XXXX 卡密设备码 / 43 位 base64 / Bearer / Cookie / 服务器 URL 一律 `****`）。
+- 🔁 原生层安全模式：如果上次崩溃时原生液态玻璃首页正在显示，或 `NativeHomeController` 初始化失败，同一 versionCode 下次启动自动跳过原生 Compose 层、直接使用可用的 WebView 首页（`hasNativeHome()` 返回 false，WebView 快照不再推送），绝不陷入闪退循环；弹窗里可点「重新启用原生玻璃界面」，安装新版本（versionCode 变化）也会自动恢复。
+- 🔎 保留 v0.12.0 原生 Jetpack Compose + Backdrop 2.0.1 真液态玻璃首页（首页 / 画布 / 设置 / 液态玻璃 Tab 栏）、授权门禁、WebView 承载无限画布 / 去水印 / 提示词 / 账号池、原生保活开关 / 电池白名单 / MediaStore 备份导出；以及 v0.11.6 全部功能与加固（NOAHVISUALSX 24 张离线 WebP、创作精选 33 张纯提示词、BuiltinMediaParser 零配置去水印、Muse Video 2、Ed25519 公钥、**** 脱敏、证书固定、AndroidKeyStore AES-256-GCM、退避冷却、R8、音画同步、KeepAliveService、directAutopilot 4 并发）。
+- 🔐 永久发布签名证书不变（v1+v2+v3，SHA-256 255c9fd4ab151f19f2df9b72f80a8c6cd81c13a08ecfcdf063355ef4027d96d6）。
+- 版本号 0.12.1（versionCode 47）；Windows 安装包同步升级到 v0.12.1。

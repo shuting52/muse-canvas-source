@@ -31,7 +31,7 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
 
     private val runtimeShaderCache = RuntimeShaderCacheImpl()
 
-    override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
+    override fun obtainRuntimeShader(key: String, string: String): RuntimeShader? {
         return runtimeShaderCache.obtainRuntimeShader(key, string)
     }
 
@@ -59,7 +59,14 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     fun apply(effects: BackdropEffectScope.() -> Unit) {
         padding = 0f
         renderEffect = null
-        effects()
+        try {
+            effects()
+        } catch (_: Throwable) {
+            // v0.12.1: never let a RenderEffect / RuntimeShader failure crash
+            // the draw pass — fall back to plain translucent glass.
+            padding = 0f
+            renderEffect = null
+        }
     }
 
     fun reset() {

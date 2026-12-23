@@ -146,6 +146,10 @@ class MainActivity : ComponentActivity() {
 
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
+        // v0.12.1: install the crash catcher as the VERY FIRST line of onCreate
+        // (before super.onCreate) so any startup crash is recorded and the next
+        // launch can fall back to the WebView UI + show the copyable report.
+        runCatching { CrashGuard.install(applicationContext) }
         super.onCreate(savedInstanceState)
 
         // v0.11.2: verify the running APK is signed with our pinned release
@@ -311,7 +315,8 @@ class MainActivity : ComponentActivity() {
 
             // ---- v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home ----
             @android.webkit.JavascriptInterface
-            fun hasNativeHome(): Boolean = true
+            fun hasNativeHome(): Boolean =
+                runCatching { nativeHome?.isAvailable == true }.getOrDefault(false)
 
             /**
              * WebView pushes the lightweight home snapshot JSON; Compose parses
@@ -772,8 +777,15 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
         // v0.12.0: native Compose Liquid Glass Home overlay (initially GONE
         // until the WebView snapshot reports home + license unlocked).
-        runCatching {
-            nativeHome = NativeHomeController(this, webView, root)
+        // v0.12.1: skip it entirely when the last run crashed while native was
+        // visible (safe mode) or when construction fails — WebView keeps working.
+        if (!CrashGuard.isNativeSafeMode(this)) {
+            runCatching {
+                nativeHome = NativeHomeController(this, webView, root)
+            }.onFailure { t ->
+                runCatching { CrashGuard.setNativeSafeMode(this, true) }
+                runCatching { CrashGuard.recordNonFatal(this, "NativeHomeController init", t) }
+            }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -797,6 +809,8 @@ class MainActivity : ComponentActivity() {
         // never let an OEM system-bar quirk crash launch.
         root.post {
             runCatching { applyLightSystemBars() }
+            // v0.12.1: if the previous launch crashed, show the copyable report.
+            runCatching { CrashGuard.showPendingDialogIfAny(this@MainActivity) }
         }
         webView.loadUrl(entryUrl())
         checkUpdate(manual = false)
@@ -1006,6 +1020,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching { NativeHomeController.nativeVisibleNow = false }
         nativeHome = null
         try {
             nativeWs?.shutdown()

@@ -50,20 +50,23 @@ class LayerBackdrop internal constructor(
     ) {
         val coordinates = coordinates ?: return
         val layerCoordinates = layerCoordinates ?: return
-        withTransform({
-            if (layerBlock != null) {
-                with(obtainInverseLayerScope()) { inverseTransform(density, layerBlock) }
-            }
-            val offset =
-                try {
-                    layerCoordinates.localPositionOf(coordinates)
-                } catch (_: Exception) {
-                    // TODO: outer transformations lead to wrong position calculation
-                    coordinates.positionInWindow() - layerCoordinates.positionInWindow()
+        // v0.12.1: GPU / transform failure must never crash the draw pass.
+        runCatching {
+            withTransform({
+                if (layerBlock != null) {
+                    with(obtainInverseLayerScope()) { inverseTransform(density, layerBlock) }
                 }
-            translate(-offset.x, -offset.y)
-        }) {
-            drawLayer(graphicsLayer)
+                val offset =
+                    try {
+                        layerCoordinates.localPositionOf(coordinates)
+                    } catch (_: Exception) {
+                        // TODO: outer transformations lead to wrong position calculation
+                        coordinates.positionInWindow() - layerCoordinates.positionInWindow()
+                    }
+                translate(-offset.x, -offset.y)
+            }) {
+                drawLayer(graphicsLayer)
+            }
         }
     }
 

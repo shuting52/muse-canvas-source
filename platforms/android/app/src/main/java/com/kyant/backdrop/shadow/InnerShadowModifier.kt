@@ -105,30 +105,38 @@ internal class InnerShadowNode(
             shadowLayer.alpha = shadow.alpha
             shadowLayer.blendMode = shadow.blendMode
             if (prevRadius != radius) {
-                shadowLayer.renderEffect =
-                    if (radius > 0f) {
+                shadowLayer.renderEffect = runCatching {
+                    if (radius.isFinite() && radius > 0f) {
                         BlurEffect(radius, radius, TileMode.Decal)
                     } else {
                         null
                     }
+                }.getOrNull()
                 prevRadius = radius
             }
-            shadowLayer.record {
-                val canvas = drawContext.canvas
-                canvas.save()
-                canvas.clipOutline(outline, clipPath)
-                canvas.drawOutline(outline, paint)
-                canvas.translate(offsetX, offsetY)
-                canvas.drawOutline(outline, ShadowMaskPaint)
-                canvas.translate(-offsetX, -offsetY)
-                canvas.restore()
-            }
+            val recorded = runCatching {
+                shadowLayer.record {
+                    val canvas = drawContext.canvas
+                    canvas.save()
+                    canvas.clipOutline(outline, clipPath)
+                    canvas.drawOutline(outline, paint)
+                    canvas.translate(offsetX, offsetY)
+                    canvas.drawOutline(outline, ShadowMaskPaint)
+                    canvas.translate(-offsetX, -offsetY)
+                    canvas.restore()
+                }
+                true
+            }.getOrDefault(false)
 
-            val canvas = drawContext.canvas
-            canvas.save()
-            canvas.clipOutline(outline, clipPath)
-            drawLayer(shadowLayer)
-            canvas.restore()
+            if (recorded) {
+                runCatching {
+                    val canvas = drawContext.canvas
+                    canvas.save()
+                    canvas.clipOutline(outline, clipPath)
+                    drawLayer(shadowLayer)
+                    canvas.restore()
+                }
+            }
         }
     }
 

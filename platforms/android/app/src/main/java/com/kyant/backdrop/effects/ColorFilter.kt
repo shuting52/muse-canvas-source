@@ -11,7 +11,9 @@ import com.kyant.backdrop.isRenderEffectSupported
 fun BackdropEffectScope.colorFilter(colorFilter: ColorFilter) {
     if (!isRenderEffectSupported()) return
 
-    renderEffect = ColorFilterEffect(renderEffect, colorFilter)
+    // v0.12.1: createColorFilterEffect / createChainEffect guarded so a driver
+    // rejection keeps the plain glass instead of crashing.
+    runCatching { renderEffect = ColorFilterEffect(renderEffect, colorFilter) }
 }
 
 fun BackdropEffectScope.opacity(@FloatRange(from = 0.0, to = 1.0) alpha: Float) {

@@ -85,7 +85,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -550,6 +549,8 @@ private fun AtmosphericCanvas(modifier: Modifier = Modifier) {
         label = "orbPhase2",
     )
     Canvas(modifier) {
+        // Guard: zero-size first layout pass would create degenerate gradients.
+        if (size.width <= 0f || size.height <= 0f) return@Canvas
         // Luminous soft light-blue / sky-white floor.
         drawRect(
             brush = Brush.linearGradient(
@@ -835,6 +836,57 @@ private fun formatTime(raw: String): String {
 
 private val coverCache = android.util.LruCache<String, ImageBitmap>(32)
 
+/**
+ * v0.12.1 CRASH FIX: loading the app icon via Compose painterResource on the
+ * mipmap ic_launcher resource crashed on every API 26+ device because the app
+ * icon is an adaptive-icon XML (`mipmap-anydpi-v26/ic_launcher.xml`) and
+ * Compose's painterResource only accepts VectorDrawable XML or raster bitmaps —
+ * it threw `IllegalArgumentException: Only VectorDrawables and rasterized
+ * asset types are supported ex. PNG, JPG, WEBP` on the very first Home
+ * composition.
+ *
+ * Decode a plain raster PNG (`drawable-nodpi/ic_launcher_native.png`) with
+ * BitmapFactory inside runCatching so the icon can never crash the UI.
+ */
+@Composable
+private fun rememberAppIconBitmap(): ImageBitmap? {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_launcher_native)
+                ?.asImageBitmap()
+        }.getOrNull()
+    }
+}
+
+@Composable
+private fun AppIconBadge(size: Dp, corner: Dp) {
+    val icon = rememberAppIconBitmap()
+    val shape = RoundedCornerShape(corner)
+    if (icon != null) {
+        Image(
+            bitmap = icon,
+            contentDescription = null,
+            modifier = Modifier
+                .size(size)
+                .clip(shape),
+        )
+    } else {
+        Box(
+            Modifier
+                .size(size)
+                .clip(shape)
+                .background(Brush.linearGradient(listOf(Color(0xFF8FD0FF), Color(0xFF5B7CFF)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                "M",
+                style = TextStyle(color = Color.White, fontSize = (size.value * 0.5f).sp, fontWeight = FontWeight.Bold),
+            )
+        }
+    }
+}
+
 @Composable
 private fun rememberCover(cover: String): ImageBitmap? {
     val context = LocalContext.current
@@ -881,9 +933,16 @@ fun NativeHomeApp(
     var deleteTarget by remember { mutableStateOf<NativeCanvasSummary?>(null) }
 
     Box(Modifier.fillMaxSize()) {
+        // v0.12.1: ONLY the atmospheric background is recorded into the
+        // LayerBackdrop layer. Glass cards / the tab bar are siblings drawn on
+        // top of it, so the recorded layer never contains drawLayer(backdrop)
+        // itself (a self-referential RenderNode record/draw cycle that can
+        // break GPU rendering / crash on some OEM drivers).
         Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
             AtmosphericCanvas(Modifier.matchParentSize())
-            when (tabIndex) {
+        }
+
+        when (tabIndex) {
                 0 -> HomeTabContent(
                     backdrop = backdrop,
                     snapshot = snapshot,
@@ -917,8 +976,7 @@ fun NativeHomeApp(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 10.dp),
-            )
-        }
+        )
 
         if (showMore) {
             NativeSheetDialog(onDismiss = { showMore = false }) {
@@ -1012,13 +1070,7 @@ private fun HomeTabContent(
 
         // ---- top header ----
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(R.mipmap.ic_launcher),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
+            AppIconBadge(40.dp, 12.dp)
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 BasicText(
@@ -1616,13 +1668,7 @@ private fun SettingsTabContent(
     ) {
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Image(
-                painter = painterResource(R.mipmap.ic_launcher),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp)),
-            )
+            AppIconBadge(42.dp, 12.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 BasicText("设置", style = TitleStyle)

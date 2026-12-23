@@ -31,6 +31,8 @@
 -keep class top.muse.canvas.MediaGalleryBridge { *; }
 -keep class top.muse.canvas.BuiltinMediaParser { *; }
 # v0.12.0 native Compose + Backdrop 2.0.1 Liquid Glass Home.
+-keep class top.muse.canvas.CrashGuard { *; }
+-keep class top.muse.canvas.MuseCanvasApp { *; }
 -keep class top.muse.canvas.NativeHomeController { *; }
 -keep class top.muse.canvas.NativeHomeBridgeKt { *; }
 -keep class top.muse.canvas.NativeHomeSnapshot { *; }

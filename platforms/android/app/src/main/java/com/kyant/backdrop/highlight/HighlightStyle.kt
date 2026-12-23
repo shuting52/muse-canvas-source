@@ -54,16 +54,18 @@ interface HighlightStyle {
             runtimeShaderCache: RuntimeShaderCache
         ): RuntimeShader? {
             return if (isRuntimeShaderSupported()) {
-                runtimeShaderCache.obtainRuntimeShader(
-                    "Default",
-                    DefaultHighlightShaderString
-                ).apply {
-                    setFloatUniform("size", size.width, size.height)
-                    setFloatUniform("cornerRadii", getCornerRadii(shape))
-                    setColorUniform("color", color.copy(alpha = 1f))
-                    setFloatUniform("angle", angle * (PI / 180f).toFloat())
-                    setFloatUniform("falloff", falloff)
-                }
+                runCatching {
+                    runtimeShaderCache.obtainRuntimeShader(
+                        "Default",
+                        DefaultHighlightShaderString
+                    )?.apply {
+                        setFloatUniform("size", size.width, size.height)
+                        setFloatUniform("cornerRadii", getCornerRadii(shape))
+                        setColorUniform("color", color.copy(alpha = 1f))
+                        setFloatUniform("angle", angle * (PI / 180f).toFloat())
+                        setFloatUniform("falloff", falloff)
+                    }
+                }.getOrNull()
             } else {
                 null
             }
@@ -84,15 +86,17 @@ interface HighlightStyle {
             runtimeShaderCache: RuntimeShaderCache
         ): RuntimeShader? {
             return if (isRuntimeShaderSupported()) {
-                runtimeShaderCache.obtainRuntimeShader(
-                    "Ambient",
-                    AmbientHighlightShaderString
-                ).apply {
-                    setFloatUniform("size", size.width, size.height)
-                    setFloatUniform("cornerRadii", getCornerRadii(shape))
-                    setFloatUniform("angle", 45f * (PI / 180f).toFloat())
-                    setFloatUniform("falloff", 1f)
-                }
+                runCatching {
+                    runtimeShaderCache.obtainRuntimeShader(
+                        "Ambient",
+                        AmbientHighlightShaderString
+                    )?.apply {
+                        setFloatUniform("size", size.width, size.height)
+                        setFloatUniform("cornerRadii", getCornerRadii(shape))
+                        setFloatUniform("angle", 45f * (PI / 180f).toFloat())
+                        setFloatUniform("falloff", 1f)
+                    }
+                }.getOrNull()
             } else {
                 null
             }
@@ -114,25 +118,27 @@ interface HighlightStyle {
 
 private fun DrawScope.getCornerRadii(shape: Shape): FloatArray {
     val size = size
-    val maxRadius = size.minDimension / 2f
-    val shape = shape as? CornerBasedShape ?: return FloatArray(4) { maxRadius }
-    val isLtr = layoutDirection == LayoutDirection.Ltr
-    val topLeft =
-        if (isLtr) shape.topStart.toPx(size, this)
-        else shape.topEnd.toPx(size, this)
-    val topRight =
-        if (isLtr) shape.topEnd.toPx(size, this)
-        else shape.topStart.toPx(size, this)
-    val bottomRight =
-        if (isLtr) shape.bottomEnd.toPx(size, this)
-        else shape.bottomStart.toPx(size, this)
-    val bottomLeft =
-        if (isLtr) shape.bottomStart.toPx(size, this)
-        else shape.bottomEnd.toPx(size, this)
-    return floatArrayOf(
-        topLeft.fastCoerceAtMost(maxRadius),
-        topRight.fastCoerceAtMost(maxRadius),
-        bottomRight.fastCoerceAtMost(maxRadius),
-        bottomLeft.fastCoerceAtMost(maxRadius)
-    )
+    val maxRadius = if (size.minDimension.isFinite()) (size.minDimension / 2f).coerceAtLeast(0f) else 0f
+    return runCatching {
+        val shape = shape as? CornerBasedShape ?: return@runCatching FloatArray(4) { maxRadius }
+        val isLtr = layoutDirection == LayoutDirection.Ltr
+        val topLeft =
+            if (isLtr) shape.topStart.toPx(size, this)
+            else shape.topEnd.toPx(size, this)
+        val topRight =
+            if (isLtr) shape.topEnd.toPx(size, this)
+            else shape.topStart.toPx(size, this)
+        val bottomRight =
+            if (isLtr) shape.bottomEnd.toPx(size, this)
+            else shape.bottomStart.toPx(size, this)
+        val bottomLeft =
+            if (isLtr) shape.bottomStart.toPx(size, this)
+            else shape.bottomEnd.toPx(size, this)
+        floatArrayOf(
+            topLeft.fastCoerceAtMost(maxRadius),
+            topRight.fastCoerceAtMost(maxRadius),
+            bottomRight.fastCoerceAtMost(maxRadius),
+            bottomLeft.fastCoerceAtMost(maxRadius)
+        ).map { if (it.isFinite()) it.coerceAtLeast(0f) else 0f }.toFloatArray()
+    }.getOrDefault(FloatArray(4) { maxRadius })
 }

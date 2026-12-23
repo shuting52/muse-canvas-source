@@ -1,6 +1,7 @@
 package com.kyant.backdrop.internal
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -26,19 +27,27 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
             layoutDirection: LayoutDirection,
             density: Density
         ): Outline {
-            val shape = shapeBlock()
-            if (_shape != shape) {
-                _shape = shape
-                _outline = null
-            }
-            if (_outline == null || _size != size || _layoutDirection != layoutDirection || _density != density.density) {
-                _size = size
-                _layoutDirection = layoutDirection
-                _density = density.density
-                _outline = shape.createOutline(size, layoutDirection, density)
-            }
+            // v0.12.1: any shape/outline failure (NaN radius, degenerate size…)
+            // falls back to a plain rectangle instead of crashing the draw pass.
+            return runCatching {
+                val shape = shapeBlock()
+                if (_shape != shape) {
+                    _shape = shape
+                    _outline = null
+                }
+                if (_outline == null || _size != size || _layoutDirection != layoutDirection || _density != density.density) {
+                    _size = size
+                    _layoutDirection = layoutDirection
+                    _density = density.density
+                    _outline = shape.createOutline(size, layoutDirection, density)
+                }
 
-            return _outline!!
+                _outline!!
+            }.getOrElse {
+                val w = if (size.width.isFinite()) size.width.coerceAtLeast(0f) else 0f
+                val h = if (size.height.isFinite()) size.height.coerceAtLeast(0f) else 0f
+                Outline.Rectangle(Rect(0f, 0f, w, h))
+            }
         }
     }
 }

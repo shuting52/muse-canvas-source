@@ -11,7 +11,8 @@ import com.kyant.backdrop.isRuntimeShaderSupported
 fun BackdropEffectScope.effect(effect: RenderEffect) {
     if (!isRenderEffectSupported()) return
 
-    renderEffect = renderEffect.chain(effect)
+    // v0.12.1: createChainEffect can throw on exotic GPU drivers.
+    runCatching { renderEffect = renderEffect.chain(effect) }
 }
 
 fun BackdropEffectScope.runtimeShaderEffect(
@@ -22,10 +23,13 @@ fun BackdropEffectScope.runtimeShaderEffect(
 ) {
     if (!isRuntimeShaderSupported()) return
 
-    val effect =
-        RuntimeShaderEffect(
-            runtimeShader = obtainRuntimeShader(key, shaderString).apply(block),
+    runCatching {
+        val shader = obtainRuntimeShader(key, shaderString) ?: return
+        shader.apply(block)
+        val effect = RuntimeShaderEffect(
+            runtimeShader = shader,
             uniformShaderName = uniformShaderName
         )
-    renderEffect = renderEffect.chain(effect)
+        renderEffect = renderEffect.chain(effect)
+    }
 }

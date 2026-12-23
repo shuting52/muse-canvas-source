@@ -14,14 +14,20 @@ internal fun DrawScope.recordLayer(
     density: Float,
     size: IntSize = this.size.toIntSize(),
     block: DrawScope.() -> Unit
-) {
-    layer.record(size) {
-        val prevDensity = drawContext.density
-        drawContext.density = Density(density)
-        try {
-            this.block()
-        } finally {
-            drawContext.density = prevDensity
+): Boolean {
+    // v0.12.1: a zero / negative / NaN size would make RenderNode.record throw.
+    if (size.width <= 0 || size.height <= 0) return false
+    if (!density.isFinite() || density <= 0f) return false
+    return runCatching {
+        layer.record(size) {
+            val prevDensity = drawContext.density
+            drawContext.density = Density(density)
+            try {
+                this.block()
+            } finally {
+                drawContext.density = prevDensity
+            }
         }
-    }
+        true
+    }.getOrDefault(false)
 }

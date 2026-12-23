@@ -1,4 +1,6 @@
 // v0.12.0 — Native Jetpack Compose + Backdrop 2.0.1 Liquid Glass Home host.
+// v0.12.1 — crash hardening: safe-mode fallback to the WebView home when the
+//           native Compose layer fails to initialise or throws at runtime.
 //
 // Owns the ComposeView overlay above the WebView, reacts to WebView snapshot
 // pushes, dispatches Compose user actions back into the page and handles the
@@ -11,6 +13,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.Toast
@@ -35,8 +38,16 @@ class NativeHomeController(
     var isVisible: Boolean = false
         private set
 
+    /** True once the native layer has failed and handed control back to WebView. */
+    var failed: Boolean = false
+        private set
+
+    /** False after a fallback; MainActivity's hasNativeHome() exposes this to JS. */
+    val isAvailable: Boolean
+        get() = !failed
+
     private val composeView = ComposeView(activity).apply {
-        visibility = android.view.View.GONE
+        visibility = View.GONE
         setContent {
             val snap = snapshotState.value
             if (snap != null) {
@@ -66,13 +77,37 @@ class NativeHomeController(
 
     /** Called on the UI thread whenever the WebView pushes a snapshot. */
     fun onSnapshot(json: String) {
-        val parsed = NativeHomeSnapshot.parse(json) ?: return
-        snapshotState.value = parsed
-        refreshNativeState()
-        val show = parsed.nativeHomeVisible
-        if (show != isVisible) {
-            isVisible = show
-            composeView.visibility = if (show) android.view.View.VISIBLE else android.view.View.GONE
+        if (failed) return
+        val parsed = runCatching { NativeHomeSnapshot.parse(json) }.getOrNull() ?: return
+        runCatching {
+            snapshotState.value = parsed
+            refreshNativeState()
+            val show = parsed.nativeHomeVisible
+            if (show != isVisible) {
+                isVisible = show
+                nativeVisibleNow = show
+                composeView.visibility = if (show) View.VISIBLE else View.GONE
+            }
+        }.onFailure { t ->
+            fallbackToWeb("onSnapshot", t)
+        }
+    }
+
+    /** Hide the native layer and stay on the WebView UI (never crash again this run). */
+    fun fallbackToWeb(tag: String, t: Throwable? = null) {
+        if (failed) return
+        failed = true
+        isVisible = false
+        nativeVisibleNow = false
+        runCatching { composeView.visibility = View.GONE }
+        runCatching { CrashGuard.recordNonFatal(activity, "NativeHome/$tag", t) }
+        // Tell the page native home is off so it shows the WebView home instead.
+        runCatching {
+            dispatchToWeb(
+                JSONObject()
+                    .put("type", "nativeHomeFallback")
+                    .put("reason", CrashGuard.sanitize(t?.javaClass?.name ?: tag).take(80))
+            )
         }
     }
 
@@ -118,6 +153,9 @@ class NativeHomeController(
     }
 
     companion object {
+        /** v0.12.1: true while the native Compose layer is covering the screen. */
+        @Volatile var nativeVisibleNow: Boolean = false
+
         /**
          * Save a UTF-8 text file (JSON backup) to the public Downloads folder
          * via MediaStore on Android 10+, or app-external Downloads on older.
