@@ -3450,3 +3450,475 @@ details summary::-webkit-details-marker {
     transform: none !important;
   }
 }
+
+/* =====================================================================
+   v0.14.9 — 模型选择 / 短剧工作室收纳 / 131 技能库封面与用法标签 /
+   SKILL.md 安全 Markdown 渲染
+   ===================================================================== */
+
+/* ---- GlassSelect v0.14.9: headless home trigger, compact studio fields,
+   API Key status pill + official open-platform link, sticky footer ---- */
+.glass-select:not(.has-head) .gs-trigger {
+  margin-top: 0;
+}
+.glass-select.is-compact .gs-label {
+  font-size: 12.5px;
+}
+.glass-select.is-compact .gs-hint {
+  font-size: 10.5px;
+}
+.glass-select.is-compact .gs-trigger {
+  height: 44px;
+  margin-top: 6px;
+  padding: 0 10px 0 12px;
+  gap: 8px;
+}
+.glass-select.is-compact .gs-trigger-label {
+  font-size: 13px;
+}
+.glass-select.is-compact .gs-chevron {
+  width: 18px;
+  height: 18px;
+}
+.gs-option-desc {
+  white-space: nowrap;
+}
+.gs-option {
+  gap: 8px;
+}
+.gs-option-label {
+  font-size: 13px;
+}
+.gs-key-state,
+.gs-key-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 4px 8px;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.gs-key-state.is-ok {
+  color: #067647;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+}
+.gs-key-cta {
+  color: #0060d1;
+  background: rgba(0, 122, 255, 0.13);
+  border: 1px solid rgba(0, 122, 255, 0.3);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+.gs-key-cta:active {
+  transform: scale(0.95);
+  background: rgba(0, 122, 255, 0.2);
+}
+.gs-key-cta svg {
+  width: 10px;
+  height: 10px;
+}
+.gs-footer {
+  position: sticky;
+  bottom: -8px;
+  z-index: 2;
+  margin: 8px -8px -8px;
+  padding: 10px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 0 0 24px 24px;
+  background: rgba(255, 255, 255, 0.74);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+.model-select-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.model-select-note-main {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: #3f4756;
+}
+.model-select-note-main strong {
+  color: #111827;
+  font-weight: 800;
+}
+.model-select-note-link {
+  margin-left: 4px;
+  color: #0060d1;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.model-select-note-sub {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: #5b6475;
+  word-break: break-all;
+}
+.studio-genre-footer {
+  min-width: 0;
+}
+
+/* ---- 131 技能库: stylized category covers + real-preview support ---- */
+.shuting-skill-cover {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  width: 78px;
+  height: 78px;
+  flex-shrink: 0;
+  padding: 8px 8px 7px;
+  border-radius: 15px;
+  overflow: hidden;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 5px 12px rgba(15, 23, 42, 0.15);
+}
+.shuting-skill-cover.has-image {
+  padding: 0;
+  background: rgba(127, 127, 127, 0.12);
+}
+.shuting-skill-cover.has-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shuting-skill-cover-orb {
+  position: absolute;
+  right: -16px;
+  top: -18px;
+  width: 58px;
+  height: 58px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+}
+.shuting-skill-cover-icon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.shuting-skill-cover-icon svg {
+  width: 22px;
+  height: 22px;
+}
+.shuting-skill-cover-label {
+  position: relative;
+  z-index: 1;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.shuting-skill-cover-tag {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 1;
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  opacity: 0.8;
+}
+.shuting-skill-cover:not(.is-hero) .shuting-skill-cover-tag {
+  display: none;
+}
+.shuting-skill-cover.is-hero {
+  width: 100%;
+  height: 92px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+}
+.shuting-skill-cover.is-hero .shuting-skill-cover-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+}
+.shuting-skill-cover.is-hero .shuting-skill-cover-icon svg {
+  width: 30px;
+  height: 30px;
+}
+.shuting-skill-cover.is-hero .shuting-skill-cover-label {
+  font-size: 17px;
+}
+.shuting-skill-detail-cover {
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+/* ---- usage-guide pill tags ---- */
+.shuting-usage-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+  min-width: 0;
+}
+.shuting-usage-tags.is-compact {
+  margin-top: 5px;
+  gap: 3px;
+}
+.shuting-usage-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 2px 7px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  border: 1px solid transparent;
+}
+.shuting-usage-tags.is-compact .shuting-usage-tag {
+  padding: 1.5px 6px;
+  font-size: 9px;
+}
+.shuting-usage-tag.is-scene {
+  color: #0a6fd6;
+  background: rgba(10, 132, 255, 0.12);
+  border-color: rgba(10, 132, 255, 0.24);
+}
+.shuting-usage-tag.is-input {
+  color: #a15c07;
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.28);
+}
+.shuting-usage-tag.is-output {
+  color: #067647;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.28);
+}
+.shuting-usage-tag.is-cta {
+  color: #6d28d9;
+  background: rgba(139, 92, 246, 0.13);
+  border-color: rgba(139, 92, 246, 0.26);
+}
+
+/* ---- SKILL.md safe Markdown renderer ---- */
+.shuting-skill-md-rendered {
+  background: rgba(127, 127, 127, 0.08);
+  border: 1px solid rgba(127, 127, 127, 0.16);
+  color: inherit;
+}
+.smd-root {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: left;
+}
+.smd-empty {
+  opacity: 0.7;
+}
+.smd-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 3px 0 0;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+  color: inherit;
+}
+.smd-heading::before {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #5ac8fa, #0a84ff);
+  flex-shrink: 0;
+}
+.smd-heading.is-sub {
+  font-size: 12.5px;
+  font-weight: 700;
+  opacity: 0.92;
+}
+.smd-p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.smd-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.smd-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(127, 127, 127, 0.08);
+  border: 1px solid rgba(127, 127, 127, 0.14);
+}
+.smd-step-badge {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #0a6fd6;
+  background: rgba(10, 132, 255, 0.14);
+  border: 1px solid rgba(10, 132, 255, 0.24);
+}
+.smd-step-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.smd-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.smd-li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  word-break: break-word;
+}
+.smd-bullet {
+  width: 5px;
+  height: 5px;
+  margin-top: 8px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #0a84ff;
+}
+.smd-inline-code {
+  display: inline;
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  background: rgba(10, 132, 255, 0.1);
+  border: 1px solid rgba(10, 132, 255, 0.16);
+  color: inherit;
+  white-space: break-spaces;
+  word-break: break-word;
+}
+.smd-strong {
+  font-weight: 800;
+}
+.smd-link {
+  color: #0a6fd6;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.smd-quote {
+  margin: 0;
+  padding: 6px 10px;
+  border-left: 2px solid #0a84ff;
+  border-radius: 0 10px 10px 0;
+  background: rgba(10, 132, 255, 0.08);
+}
+.smd-code-card {
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(127, 127, 127, 0.1);
+  border: 1px solid rgba(127, 127, 127, 0.16);
+}
+.smd-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.14);
+  font-size: 10.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+.smd-copy-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #0a6fd6;
+  background: rgba(10, 132, 255, 0.13);
+  -webkit-tap-highlight-color: transparent;
+}
+.smd-copy-btn:active {
+  transform: scale(0.96);
+}
+.smd-code-body {
+  margin: 0;
+  padding: 9px 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.smd-table {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(127, 127, 127, 0.16);
+}
+.smd-table-row {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  background: rgba(127, 127, 127, 0.06);
+  font-size: 11px;
+}
+.smd-table-row.is-head {
+  font-weight: 800;
+  background: rgba(10, 132, 255, 0.08);
+}
+.smd-table-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  word-break: break-word;
+}
+@media (max-width: 420px) {
+  .shuting-skill-cover {
+    width: 70px;
+    height: 74px;
+  }
+}

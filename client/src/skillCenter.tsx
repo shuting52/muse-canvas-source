@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actionFields } from "./standalone/fields";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
+import { SkillMarkdown } from "./SkillMarkdown";
 
 const FIELDS = actionFields<typeof Actions>();
 import { PC_SKILLS } from "./pcSkills";
@@ -3179,9 +3180,13 @@ export function SkillCenter({
               {detail.kind === "custom" && (
                 <>
                   <h3 className="mt-4 text-sm font-semibold text-cyan-100">技能内容（Agent 按此执行）</h3>
-                  <pre className="mt-2 max-h-[46dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-black/40 p-3 text-xs leading-relaxed text-[#c9d4e6]">
-                    {detail.skill.template}
-                  </pre>
+                  <div
+                    className="mt-2 max-h-[46dvh] overflow-y-auto rounded-2xl p-3"
+                    style={{ background: "rgba(127,127,127,0.10)", border: "1px solid rgba(127,127,127,0.16)" }}
+                    data-skill-rendered="true"
+                  >
+                    <SkillMarkdown source={detail.skill.template} />
+                  </div>
                 </>
               )}
               <div className="mt-5 flex flex-wrap gap-2">

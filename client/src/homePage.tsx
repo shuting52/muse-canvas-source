@@ -50,7 +50,9 @@ import {
 } from "./LicenseGateModal";
 import { SettingsModal } from "./settingsModals";
 import { VideoReplicaModal } from "./VideoReplicaModal";
-import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
+import { ModelSelect, HOT_MODELS, isExternalModelKeyConfigured, type HotModelId } from "./ModelSelect";
+import { SkillMarkdown, markdownToPlainText, plainSkillText } from "./SkillMarkdown";
+import { SkillCover, SkillUsageTags } from "./SkillLibraryVisual";
 import { useMuseBackHandler } from "./backNav";
 import shutingSkillsData from "../public/shuting-skills-index.json";
 import {
@@ -96,7 +98,6 @@ import {
 } from "./creationFlow";
 import {
   IconArrowUp,
-  IconAudio,
   IconBolt,
   IconCanvasTab,
   IconCheck,
@@ -104,18 +105,15 @@ import {
   IconDownload,
   IconEye,
   IconFilm,
-  IconImage,
   IconMore,
   IconPencil,
   IconPlay,
   IconPlus,
   IconSearch,
-  IconScript,
   IconSliders,
   IconSparkles,
   IconTrash,
   IconUpload,
-  IconVideo,
   IconVolume,
   IconWand,
   IconX,
@@ -167,6 +165,8 @@ export type ShutingSkill = {
   category: string;
   sub_skills: number;
   desc: string;
+  /** v0.14.9: real repo preview image URL (raw.githubusercontent.com) when present. */
+  preview?: string;
 };
 const SHUTING_SKILLS = shutingSkillsData as ShutingSkill[];
 const SHUTING_RAW_BASE =
@@ -250,10 +250,6 @@ const DANCE_LOCK_STARTER = [
 const HOME_CACHE_KEY = "muse-canvas-home-cache-v1";
 // This device's own browse counts per work card （打开/查看制作 +1).
 const VIEWS_KEY = "muse-canvas-plaza-views-v1";
-// Generation defaults shared with the canvas (model picker on the home page
-// writes here so new nodes in a canvas default to the chosen Muse model).
-const GEN_PREFS_KEY = "muse-canvas-gen-prefs-v1";
-
 function readHomeCache(): CanvasSummary[] | null {
   try {
     const raw = localStorage.getItem(HOME_CACHE_KEY);
@@ -796,140 +792,6 @@ const FEATURED_SKILLS: FeaturedSkill[] = [
 // 创作精选 uses PROMPT_CATEGORIES (全部 / 视频 / 图片) only.
 const SKILL_CATEGORIES = ["全部", "短剧", "口播", "动画", "电商", "科普", "影视"] as const;
 
-type HotModel = {
-  id:
-    | "auto"
-    | "video"
-    | "muse-video-2.0"
-    | "image"
-    | "audio"
-    | "kling"
-    | "veo3"
-    | "sora2"
-    | "seedance"
-    | "wan"
-    | "runway"
-    | "midjourney"
-    | "flux"
-    | "script";
-  name: string;
-  desc: string;
-  badge: string;
-  /** Which modelByKind bucket this option writes in muse-canvas-gen-prefs-v1. */
-  prefKind?: "video" | "image" | "audio" | "script";
-  /** v0.11.6: stored genModel value when it differs from the display name. */
-  modelValue?: string;
-  /** External models route through the user's configured API Key / backend. */
-  external?: boolean;
-};
-
-const HOT_MODELS: HotModel[] = [
-  { id: "auto", name: "智能调度", desc: "全自动出片", badge: "一键出片" },
-  { id: "muse-video-2.0", name: "Muse Video 2", desc: "30s 音画同步", badge: "30s 新", prefKind: "video", modelValue: "muse-video-2.0" },
-  { id: "video", name: "Muse Video", desc: "镜头视频", badge: "1080P", prefKind: "video" },
-  { id: "image", name: "Muse Image 2", desc: "高质量生图", badge: "2.0 新", prefKind: "image", modelValue: "muse-image-2.0" },
-  { id: "audio", name: "Muse Audio", desc: "配音 · 音色", badge: "智能音色", prefKind: "audio" },
-  { id: "script", name: "Muse 脚本", desc: "分镜/台词", badge: "分镜", prefKind: "script", modelValue: "Muse 脚本" },
-  // 外部视频模型
-  { id: "kling", name: "Kling 可灵", desc: "运动镜头", badge: "动漫SOTA", prefKind: "video", external: true },
-  { id: "veo3", name: "Veo 3", desc: "电影级视频", badge: "声画同步", prefKind: "video", external: true },
-  { id: "sora2", name: "Sora 2", desc: "创意长镜头", badge: "热门视频", prefKind: "video", external: true },
-  { id: "seedance", name: "Seedance 即梦", desc: "丝滑转场", badge: "短剧爆款", prefKind: "video", external: true },
-  { id: "wan", name: "Wan 万相", desc: "写实动作", badge: "开源强", prefKind: "video", external: true },
-  { id: "runway", name: "Runway Gen-4", desc: "专业影视", badge: "运镜控", prefKind: "video", external: true },
-  // 外部图片模型
-  { id: "midjourney", name: "Midjourney", desc: "艺术生图", badge: "美学最强", prefKind: "image", external: true },
-  { id: "flux", name: "Flux", desc: "精准控图", badge: "高还原", prefKind: "image", external: true },
-];
-
-function hotModelIcon(id: HotModel["id"]) {
-  if (id === "video" || id === "muse-video-2.0") return <IconVideo size={22} />;
-  if (id === "image") return <IconImage size={22} />;
-  if (id === "audio") return <IconAudio size={22} />;
-  if (id === "script") return <IconScript size={22} />;
-  if (id === "kling" || id === "veo3" || id === "sora2" || id === "seedance" || id === "wan" || id === "runway") {
-    return <IconFilm size={22} />;
-  }
-  if (id === "midjourney" || id === "flux") return <IconImage size={22} />;
-  return <IconSparkles size={22} />;
-}
-
-// Persist the tapped hot model into the shared canvas generation defaults
-// (muse-canvas-gen-prefs-v1) so new nodes in a canvas start with it.
-function persistHotModelPick(id: HotModel["id"]): void {
-  const picked = HOT_MODELS.find((m) => m.id === id);
-  if (!picked) return;
-  try {
-    const raw = localStorage.getItem(GEN_PREFS_KEY);
-    const prefs = (raw ? JSON.parse(raw) : {}) as Record<string, unknown>;
-    const prev =
-      prefs.modelByKind && typeof prefs.modelByKind === "object"
-        ? { ...(prefs.modelByKind as Record<string, unknown>) }
-        : {};
-    if (id === "auto") {
-      prev.image = "智能模型";
-      prev.video = "智能模型";
-      prev.audio = "智能模型";
-      prev.text = "智能模型";
-    } else if (picked.prefKind) {
-      prev[picked.prefKind] = picked.modelValue ?? picked.name;
-    }
-    localStorage.setItem(
-      GEN_PREFS_KEY,
-      JSON.stringify({
-        ...prefs,
-        modelByKind: prev,
-        ...(picked.external
-          ? { modelRoute: "api-key-backend", lastExternalModel: picked.name }
-          : {}),
-      }),
-    );
-  } catch {
-    /* storage unavailable: picker still highlights the choice */
-  }
-}
-
-// v0.14.8: the compact 热门模型 GlassSelect option list — Muse first, then the
-// secondary / external models tucked into one quiet「更多模型」group.
-const HOT_MODEL_PRIMARY_IDS: HotModel["id"][] = [
-  "auto",
-  "muse-video-2.0",
-  "image",
-  "audio",
-  "script",
-];
-const HOT_MODEL_LABEL_OVERRIDES: Partial<Record<HotModel["id"], string>> = {
-  auto: "智能调度 · 一键出片",
-  "muse-video-2.0": "Muse Video 2 · 30s 音画同步",
-  image: "Muse Image 2 · 高清生图/改图",
-  audio: "Muse Audio · 配音/音效",
-  script: "Muse 脚本 · 分镜/台词",
-  video: "Muse Video · 镜头视频",
-};
-const HOT_MODEL_SECONDARY_GROUP = "更多模型 · 备用 / 外部 API Key";
-
-function buildHotSelectOptions(): GlassSelectOption[] {
-  const order: HotModel["id"][] = [
-    ...HOT_MODEL_PRIMARY_IDS,
-    ...HOT_MODELS.map((m) => m.id).filter((id) => !HOT_MODEL_PRIMARY_IDS.includes(id)),
-  ];
-  const out: GlassSelectOption[] = [];
-  for (const id of order) {
-    const m = HOT_MODELS.find((x) => x.id === id);
-    if (!m) continue;
-    const primary = HOT_MODEL_PRIMARY_IDS.includes(id);
-    out.push({
-      value: m.id,
-      label: HOT_MODEL_LABEL_OVERRIDES[m.id] ?? `${m.name} · ${m.desc}`,
-      badge: m.id === "auto" ? "默认" : m.badge,
-      group: primary ? undefined : HOT_MODEL_SECONDARY_GROUP,
-      icon: hotModelIcon(m.id),
-      text: `${m.name} ${m.desc}`,
-    });
-  }
-  return out;
-}
-
 const VOICE_PRESETS = [
   "智能音色",
   "沉稳男声",
@@ -1121,9 +983,8 @@ export function HomePage({
   const [skillApplyBusy, setSkillApplyBusy] = useState(false);
   const [copiedLibrary, setCopiedLibrary] = useState(false);
   const [tileBusy, setTileBusy] = useState<string | null>(null);
-  const [modelPick, setModelPick] = useState<HotModel["id"]>("auto");
+  const [modelPick, setModelPick] = useState<HotModelId>("auto");
   const [hotSelectOpen, setHotSelectOpen] = useState(false);
-  const hotSelectOptions = useMemo(() => buildHotSelectOptions(), []);
   const [hotModelHint, setHotModelHint] = useState<string | null>(null);
   const hotModelHintTimer = useRef<number | null>(null);
   useEffect(
@@ -1136,7 +997,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.8");
+  const [versionName, setVersionName] = useState("0.14.9");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -1277,7 +1138,7 @@ export function HomePage({
   useEffect(() => {
     try {
       if (window.MuseAndroid?.getVersionName) {
-        setVersionName(window.MuseAndroid.getVersionName() || "0.14.8");
+        setVersionName(window.MuseAndroid.getVersionName() || "0.14.9");
       }
       setCanCheckUpdate(Boolean(window.MuseAndroid?.checkUpdate));
     } catch {
@@ -3240,22 +3101,14 @@ export function HomePage({
         )}
       </section>
 
-      {/* 热门模型 — v0.14.8 collapsible GlassSelect (liquidglass.onemorethink.dev/docs/select):
-          a single frosted trigger capsule that swells its list out of itself on a
-          12px liquid bridge neck (250ms open / 200ms close, staggered options). */}
-      <section className="home-defer mt-4" aria-label="热门模型">
-        <GlassSelect
-          label="热门模型"
-          hint="点一下切换默认"
-          aria-label="热门模型选择"
+      {/* 模型选择 — v0.14.9: label row removed; GlassSelect trigger reads「模型选择 · 当前模型」.
+          Muse 官方模型置顶（Meta Model API 实测清单），外部模型带 API Key 状态 + 官方平台直达。 */}
+      <section className="home-defer mt-4" aria-label="模型选择">
+        <ModelSelect
           value={modelPick}
           open={hotSelectOpen}
           onOpenChange={setHotSelectOpen}
-          tempo="quick"
-          options={hotSelectOptions}
-          onValueChange={(next) => {
-            const id = next as HotModel["id"];
-            persistHotModelPick(id);
+          onChange={(id) => {
             setModelPick(id);
             const picked = HOT_MODELS.find((m) => m.id === id);
             if (hotModelHintTimer.current) {
@@ -3263,8 +3116,11 @@ export function HomePage({
               hotModelHintTimer.current = null;
             }
             if (picked?.external) {
+              const configured = isExternalModelKeyConfigured(id);
               setHotModelHint(
-                `已选「${picked.name}」· 外部模型将通过你配置的 API Key / 后端路由生成`,
+                configured
+                  ? `已选「${picked.name}」· 已配置 API Key，将按你的 Key / 后端路由生成`
+                  : `已选「${picked.name}」· 还没配 API Key，可点右侧「去配Key」到官方开放平台`,
               );
               hotModelHintTimer.current = window.setTimeout(
                 () => setHotModelHint(null),
@@ -3643,29 +3499,23 @@ export function HomePage({
                 aria-label={`查看技能：${item.name}`}
                 onClick={() => void openLibrarySkill(item)}
                 className="shuting-skill-card"
+                data-skill-cover={item.preview ? "real" : "category"}
               >
-                <span className="shuting-skill-badge" aria-hidden="true">
-                  {item.category.includes("Muse") || item.category.includes("视频")
-                    ? "🎬"
-                    : item.category.includes("Loomi")
-                      ? "🎨"
-                      : item.dir.includes("dance")
-                        ? "💃"
-                        : item.dir.includes("lapian")
-                          ? "🎞️"
-                          : "🧩"}
-                </span>
+                <SkillCover skill={item} />
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
-                    <span className="truncate text-[13px] font-bold text-white">{item.name}</span>
+                    <span className="truncate text-[13px] font-bold text-white">
+                      {plainSkillText(item.name)}
+                    </span>
                     <span className="shrink-0 rounded-full bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-white/65">
                       {item.category}
                     </span>
                   </span>
                   <span className="mt-0.5 line-clamp-2 block text-[10.5px] leading-snug text-white/55">
-                    {item.desc || item.dir}
+                    {plainSkillText(item.desc || item.dir)}
                   </span>
-                  <span className="mt-0.5 block text-[9.5px] text-white/35">
+                  <SkillUsageTags skill={item} compact />
+                  <span className="mt-1 block text-[9.5px] text-white/35">
                     {item.dir} · {item.sub_skills} 个子技能
                   </span>
                 </span>
@@ -4239,9 +4089,13 @@ export function HomePage({
               </button>
             </div>
             <div className="lg-modal-body space-y-2.5">
+              <div className="shuting-skill-detail-cover">
+                <SkillCover skill={librarySkill} hero />
+              </div>
               <p className="rounded-[14px] bg-white/[0.06] px-3 py-2 text-[11.5px] leading-relaxed text-white/75">
-                {librarySkill.desc || "（暂无简介）"}
+                {plainSkillText(librarySkill.desc || "（暂无简介）")}
               </p>
+              <SkillUsageTags skill={librarySkill} />
               <div className="flex items-center gap-2">
                 <span className="rounded-full bg-[#8B84FF]/20 px-2.5 py-1 text-[10.5px] font-semibold text-[#C9C5FF]">
                   {libraryMdState === "loading"
@@ -4267,9 +4121,12 @@ export function HomePage({
                 </p>
               )}
               {libraryMdState === "ready" && (
-                <pre className="shuting-skill-md max-h-[38dvh] overflow-y-auto rounded-[14px] bg-black/30 p-3">
-                  {libraryMd}
-                </pre>
+                <div
+                  className="shuting-skill-md-rendered max-h-[38dvh] overflow-y-auto rounded-[14px] p-3"
+                  data-skill-rendered="true"
+                >
+                  <SkillMarkdown source={libraryMd} />
+                </div>
               )}
               {libraryMdState === "loading" && (
                 <div className="flex items-center justify-center gap-2 rounded-[14px] bg-black/25 py-8 text-[11.5px] text-white/55">
@@ -4288,7 +4145,9 @@ export function HomePage({
                   onClick={() => {
                     void (async () => {
                       try {
-                        await navigator.clipboard.writeText(libraryMd || librarySkill.desc);
+                        await navigator.clipboard.writeText(
+                          markdownToPlainText(libraryMd) || plainSkillText(librarySkill.desc),
+                        );
                         setCopiedLibrary(true);
                         window.setTimeout(() => setCopiedLibrary(false), 1500);
                       } catch {
@@ -4926,7 +4785,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.8</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.9</span>
                 </span>
                 {nativeHost === "windows" ? (
                   <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>

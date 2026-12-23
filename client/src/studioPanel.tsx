@@ -23,6 +23,8 @@ import {
   buildStudioAutoContent,
 } from "./standalone/studioAuto";
 import { IconCheck, IconClapper, IconUpload, IconX } from "./icons";
+import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
+import { ModelSelect, HOT_MODELS, type HotModelId } from "./ModelSelect";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -47,9 +49,24 @@ const GENRES = [
   "穿书", "民国", "宫斗", "宅斗", "修仙", "灵异", "神医", "双强",
   "无限流", "赛博朋克", "权谋", "奇幻治愈", "娱乐圈",
 ];
-const STYLES = ["真人写实", "3D动画", "2D漫剧", "国风", "赛博朋克", "电影感"];
+const STYLES = [
+  // 原有 6 种风格
+  "真人写实", "3D动画", "2D漫剧", "国风", "赛博朋克", "电影感",
+  // v0.14.9 新增 14 种实用短剧风格
+  "皮克斯3D", "吉卜力手绘", "日系动漫", "水墨新中式", "港风胶片", "韩系唯美",
+  "美式复古漫画", "黏土定格", "油画厚涂", "极简扁平插画", "暗黑哥特", "梦幻仙境",
+  "纪实抓拍", "赛璐璐复古动画",
+];
 const ASPECTS = ["9:16", "16:9", "1:1", "3:4"] as const;
 const EPISODE_DURATIONS = [60, 90, 120];
+const GENRE_OPTIONS: GlassSelectOption[] = GENRES.map((g) => ({ value: g, label: g, text: g }));
+const STYLE_OPTIONS: GlassSelectOption[] = STYLES.map((st) => ({ value: st, label: st, text: st }));
+const ASPECT_OPTIONS: GlassSelectOption[] = ASPECTS.map((a) => ({ value: a, label: a, text: a }));
+const EPISODE_DURATION_OPTIONS: GlassSelectOption[] = EPISODE_DURATIONS.map((d) => ({
+  value: String(d),
+  label: `${d} 秒`,
+  text: String(d),
+}));
 const MARKETS: Array<{ value: "domestic" | "overseas"; label: string }> = [
   { value: "domestic", label: "国内" },
   { value: "overseas", label: "出海·英文台词" },
@@ -82,10 +99,14 @@ export function StudioPanel({
   const [customGenres, setCustomGenres] = useState<string[]>([]);
   const [customGenreInput, setCustomGenreInput] = useState("");
   const [genreError, setGenreError] = useState("");
+  // v0.14.9: 题材 collapsed into a GlassSelect multi-select popup.
+  const [genreOpen, setGenreOpen] = useState(false);
   const [style, setStyle] = useState("真人写实");
   const [aspect, setAspect] = useState<(typeof ASPECTS)[number]>("9:16");
   const [market, setMarket] = useState<"domestic" | "overseas">("domestic");
   const [episodeDuration, setEpisodeDuration] = useState(90);
+  // v0.14.9: 短剧工作室 模型选择 (default Muse latest: muse-video-2.0 + muse-image-2.0).
+  const [studioModel, setStudioModel] = useState<HotModelId>("muse-video-2.0");
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -120,16 +141,14 @@ export function StudioPanel({
 
   if (!open) return null;
 
-  const toggleGenre = (genre: string) => {
+  // v0.14.9: multi-select keeps the exact max-6 rule + error message.
+  const applyGenreSelection = (next: string[]) => {
+    if (next.length > 6) {
+      setGenreError("题材最多选 6 个，先取消一个再选");
+      return;
+    }
     setGenreError("");
-    setGenres((list) => {
-      if (list.includes(genre)) return list.filter((g) => g !== genre);
-      if (list.length >= 6) {
-        setGenreError("题材最多选 6 个，先取消一个再选");
-        return list;
-      }
-      return [...list, genre];
-    });
+    setGenres(next);
   };
 
   // 自定义题材： no chip fits -> type your own, it becomes a
@@ -218,6 +237,11 @@ export function StudioPanel({
     }
     setError("");
     setSending(true);
+    const pickedModel = HOT_MODELS.find((m) => m.id === studioModel);
+    const studioModelValue =
+      !pickedModel || studioModel === "auto"
+        ? STUDIO_LATEST_MODELS.video
+        : pickedModel.modelValue ?? pickedModel.name;
     const content = buildStudioAutoContent({
       body,
       episodes,
@@ -245,9 +269,8 @@ export function StudioPanel({
         settings: {
           mode: STUDIO_FULLAUTO_MODE,
           mediaKind: "video",
-          // Muse's latest video model: makes direct mode append the explicit
-          // Muse Video 2 (muse-video-2.0) instruction to the Agent prompt.
-          model: STUDIO_LATEST_MODELS.video,
+          // v0.14.9: default Muse Video 2 (muse-video-2.0); follows 模型选择.
+          model: studioModelValue,
           aspect,
           resolution: "720P",
           duration: 10,
@@ -276,6 +299,65 @@ export function StudioPanel({
     `studio-chip${active ? " is-active" : ""}`;
   const label = "mb-1.5 block text-[11px] text-[var(--dim)]";
   const inputCls = "studio-input w-full rounded-2xl px-3.5 py-3 text-sm leading-relaxed";
+  const genreFooter = (
+    <div className="studio-genre-footer">
+      <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#3f4756]">
+        <span>可多选 · 最多 6 个 · 已选 {genres.length}/6</span>
+        {customGenres.length > 0 && (
+          <span className="text-[10px] text-[#5b6475]">自定义 {customGenres.length} 个</span>
+        )}
+      </div>
+      {customGenres.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {customGenres.map((genre) => (
+            <span key={`custom-${genre}`} className="studio-chip is-active gap-1 pr-1.5">
+              {genre}
+              <button
+                type="button"
+                aria-label={`删除自定义题材 ${genre}`}
+                onClick={() => removeCustomGenre(genre)}
+                className="grid h-5 w-5 place-items-center rounded-full bg-black/20 text-[11px] leading-none"
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="mt-2 flex items-center gap-2">
+        <input
+          aria-label="自定义题材输入框"
+          value={customGenreInput}
+          maxLength={12}
+          placeholder="没有合适的题材？自己输入，如：海岛民宿创业"
+          onChange={(e) => {
+            setCustomGenreInput(e.target.value);
+            if (genreError) setGenreError("");
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              addCustomGenre();
+            }
+          }}
+          className="studio-input min-h-10 min-w-0 flex-1 rounded-full px-3.5 text-sm outline-none"
+        />
+        <button
+          type="button"
+          aria-label="添加自定义题材"
+          onClick={addCustomGenre}
+          className="studio-chip is-active min-h-10 shrink-0 px-3.5 text-sm"
+        >
+          添加题材
+        </button>
+      </div>
+      {genreError && (
+        <p role="alert" className="mt-1.5 text-xs leading-relaxed text-rose-600">
+          {genreError}
+        </p>
+      )}
+    </div>
+  );
 
   return (
     <aside
@@ -460,123 +542,73 @@ export function StudioPanel({
           </div>
 
           <div>
-            <span className={label}>题材（可多选，最多 6 个，已选 {genres.length}/6；没有合适的就自定义输入）</span>
-            <div className="studio-chips">
-              {GENRES.map((genre) => (
-                <button
-                  key={genre}
-                  type="button"
-                  aria-label={`题材 ${genre}`}
-                  aria-pressed={genres.includes(genre)}
-                  onClick={() => toggleGenre(genre)}
-                  className={chip(genres.includes(genre))}
-                >
-                  {genre}
-                </button>
-              ))}
-              {customGenres.map((genre) => (
-                <span
-                  key={`custom-${genre}`}
-                  className="studio-chip is-active gap-1 pr-1.5"
-                >
-                  {genre}
-                  <button
-                    type="button"
-                    aria-label={`删除自定义题材 ${genre}`}
-                    onClick={() => removeCustomGenre(genre)}
-                    className="grid h-5 w-5 place-items-center rounded-full bg-black/20 text-[11px] leading-none"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-            <div className="mt-2 flex items-center gap-2">
-              <input
-                aria-label="自定义题材输入框"
-                value={customGenreInput}
-                maxLength={12}
-                placeholder="没有合适的题材？自己输入，如：海岛民宿创业"
-                onChange={(e) => {
-                  setCustomGenreInput(e.target.value);
-                  if (genreError) setGenreError("");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addCustomGenre();
-                  }
-                }}
-                className="studio-input min-h-10 min-w-0 flex-1 rounded-full px-3.5 text-sm outline-none"
-              />
-              <button
-                type="button"
-                aria-label="添加自定义题材"
-                onClick={addCustomGenre}
-                className="studio-chip is-active min-h-10 px-4 text-sm"
-              >
-                添加题材
-              </button>
-            </div>
-            {genreError && (
-              <p role="alert" className="mt-1.5 text-xs leading-relaxed text-rose-300">
+            <GlassSelect
+              label="题材"
+              hint={`可多选 · 最多 6 个 · 已选 ${genres.length}/6`}
+              aria-label="题材（可多选，最多 6 个）"
+              multiple
+              values={genres}
+              onValuesChange={applyGenreSelection}
+              options={GENRE_OPTIONS}
+              triggerText={
+                genres.length
+                  ? `${genres.join("、")} (${genres.length}/6)`
+                  : "题材 · 已选 0/6"
+              }
+              open={genreOpen}
+              onOpenChange={(next) => {
+                setGenreOpen(next);
+                if (!next) setGenreError("");
+              }}
+              compact
+              footer={genreFooter}
+            />
+            {!genreOpen && genreError && (
+              <p role="alert" className="mt-1.5 text-xs leading-relaxed text-rose-600">
                 {genreError}
               </p>
             )}
           </div>
 
           <div>
-            <span className={label}>风格（只选一种，全片统一不混搭）</span>
-            <div className="studio-chips">
-              {STYLES.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  aria-label={`风格 ${s}`}
-                  aria-pressed={style === s}
-                  onClick={() => setStyle(s)}
-                  className={chip(style === s)}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
+            <GlassSelect
+              label="风格"
+              hint="只选一种 · 全片统一不混搭"
+              aria-label="风格（单选）"
+              value={style}
+              onValueChange={setStyle}
+              options={STYLE_OPTIONS}
+              compact
+            />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-3">
             <div className="min-w-0">
-              <span className={label}>画幅</span>
-              <div className="studio-chips">
-                {ASPECTS.map((a) => (
-                  <button
-                    key={a}
-                    type="button"
-                    aria-label={`画幅 ${a}`}
-                    aria-pressed={aspect === a}
-                    onClick={() => setAspect(a)}
-                    className={chip(aspect === a)}
-                  >
-                    {a}
-                  </button>
-                ))}
-              </div>
+              <GlassSelect
+                label="画幅"
+                aria-label="画幅"
+                value={aspect}
+                onValueChange={(next) => {
+                  if (next === "9:16" || next === "16:9" || next === "1:1" || next === "3:4") {
+                    setAspect(next);
+                  }
+                }}
+                options={ASPECT_OPTIONS}
+                compact
+              />
             </div>
             <div className="min-w-0">
-              <span className={label}>单集时长目标</span>
-              <div className="studio-chips">
-                {EPISODE_DURATIONS.map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    aria-label={`单集时长 ${d} 秒`}
-                    aria-pressed={episodeDuration === d}
-                    onClick={() => setEpisodeDuration(d)}
-                    className={chip(episodeDuration === d)}
-                  >
-                    {d} 秒
-                  </button>
-                ))}
-              </div>
+              <GlassSelect
+                label="单集时长目标"
+                aria-label="单集时长目标"
+                value={String(episodeDuration)}
+                onValueChange={(next) => {
+                  const d = Number(next);
+                  if (EPISODE_DURATIONS.includes(d)) setEpisodeDuration(d);
+                }}
+                options={EPISODE_DURATION_OPTIONS}
+                compact
+              />
             </div>
           </div>
 
@@ -596,6 +628,10 @@ export function StudioPanel({
                 </button>
               ))}
             </div>
+          </div>
+
+          <div>
+            <ModelSelect value={studioModel} onChange={setStudioModel} />
           </div>
 
           <div>

@@ -35,6 +35,8 @@ export type GlassSelectOption = {
   value: string;
   /** Main line shown on the trigger and in the list (e.g. Muse Video 2 · 30s 音画同步). */
   label: string;
+  /** v0.14.9: optional trigger text override (e.g. 模型选择 · 智能调度). */
+  triggerLabel?: string;
   /** Compact badge pill (e.g. 30s 新). */
   badge?: string;
   /** Optional second line inside the list row. */
@@ -45,6 +47,11 @@ export type GlassSelectOption = {
   disabled?: boolean;
   /** Typeahead text; defaults to `label`. */
   text?: string;
+  /** v0.14.9: external API-key model status + official open-platform link. */
+  apiKey?: {
+    configured: boolean;
+    url?: string;
+  };
 };
 
 /** Exact Select tempo (onemorethink docs/select: quick = 250 / 200 ms). */
@@ -60,11 +67,11 @@ export const GLASS_SELECT_MOTION = {
 } as const;
 
 export type GlassSelectProps = {
-  /** Section label rendered above the trigger (e.g. 热门模型). */
+  /** Section label rendered above the trigger (e.g. 题材). */
   label?: ReactNode;
-  /** Subtle right-aligned hint beside the label (e.g. 点一下切换默认). */
+  /** Subtle right-aligned hint beside the label (e.g. 可多选 · 最多 6 个). */
   hint?: ReactNode;
-  value: string | null;
+  value?: string | null;
   onValueChange?: (value: string) => void;
   options: GlassSelectOption[];
   placeholder?: string;
@@ -75,6 +82,18 @@ export type GlassSelectProps = {
   onOpenChange?: (open: boolean) => void;
   tempo?: GlassSelectTempo;
   "aria-label"?: string;
+  /** v0.14.9: multi-select mode (题材): picks toggle without closing the list. */
+  multiple?: boolean;
+  values?: string[];
+  onValuesChange?: (values: string[]) => void;
+  /** v0.14.9: override the trigger text (multi-select summary). */
+  triggerText?: string;
+  /** v0.14.9: optional badge pill on the trigger. */
+  triggerBadge?: string;
+  /** v0.14.9: content pinned inside the frosted panel below the options. */
+  footer?: ReactNode;
+  /** v0.14.9: compact styling for side-by-side studio fields. */
+  compact?: boolean;
 };
 
 type Phase = "closed" | "opening" | "open" | "closing";
@@ -100,6 +119,25 @@ const EMPTY_PLACEMENT: Placement = {
   triggerEdgeY: 0,
   ready: false,
 };
+
+/**
+ * v0.14.9: registry of open GlassSelect instances so the Android hardware
+ * back handler can close an open dropdown first (App.tsx calls
+ * closeOpenGlassSelect() before closing the 短剧工作室 panel).
+ */
+const openSelectClosers = new Set<() => void>();
+
+export function closeOpenGlassSelect(): boolean {
+  if (openSelectClosers.size === 0) return false;
+  for (const close of Array.from(openSelectClosers)) {
+    try {
+      close();
+    } catch {
+      /* a broken closer must never block the back chain */
+    }
+  }
+  return true;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -187,6 +225,13 @@ export function GlassSelect({
   open: openProp,
   onOpenChange,
   tempo = "quick",
+  multiple = false,
+  values,
+  onValuesChange,
+  triggerText,
+  triggerBadge,
+  footer,
+  compact = false,
   ...rest
 }: GlassSelectProps) {
   const ariaLabel = rest["aria-label"];
@@ -206,11 +251,20 @@ export function GlassSelect({
     onOpenChangeRef.current?.(next);
   }, []);
 
+  const selectedSet = useMemo(
+    () => new Set(multiple ? values ?? [] : []),
+    [multiple, values],
+  );
+  const selectedValue = value ?? null;
   const selectedIndex = useMemo(
-    () => options.findIndex((o) => o.value === value),
-    [options, value],
+    () =>
+      multiple
+        ? options.findIndex((o) => selectedSet.has(o.value))
+        : options.findIndex((o) => o.value === selectedValue),
+    [options, selectedValue, multiple, selectedSet],
   );
   const selected = selectedIndex >= 0 ? options[selectedIndex] ?? null : null;
+  const hasOptionIcons = useMemo(() => options.some((o) => o.icon != null), [options]);
 
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -243,6 +297,16 @@ export function GlassSelect({
   }, []);
 
   useEffect(() => () => clearTimers(), [clearTimers]);
+
+  /* ---- v0.14.9: expose an open dropdown to the Android back handler ---- */
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    openSelectClosers.add(close);
+    return () => {
+      openSelectClosers.delete(close);
+    };
+  }, [open, setOpen]);
 
   /* ---- open / close state machine (250 ms open · 200 ms close) ---- */
   useLayoutEffect(() => {
@@ -377,6 +441,22 @@ export function GlassSelect({
   const chooseOption = useCallback(
     (opt: GlassSelectOption, index: number, el: HTMLElement | null, point?: { clientX: number; clientY: number }) => {
       if (opt.disabled) return;
+      if (multiple) {
+        const cur = values ?? [];
+        const next = cur.includes(opt.value)
+          ? cur.filter((v) => v !== opt.value)
+          : [...cur, opt.value];
+        onValuesChange?.(next);
+        setActive(index);
+        if (el) {
+          if (point) bloomGlassAt(el, point.clientX, point.clientY);
+          else {
+            const r = el.getBoundingClientRect();
+            bloomGlassAt(el, r.left + r.width / 2, r.top + r.height / 2);
+          }
+        }
+        return;
+      }
       onValueChange?.(opt.value);
       setActive(index);
       if (el) {
@@ -388,7 +468,7 @@ export function GlassSelect({
       }
       setOpen(false);
     },
-    [onValueChange, setActive, setOpen],
+    [multiple, values, onValuesChange, onValueChange, setActive, setOpen],
   );
 
   const moveActive = useCallback(
@@ -411,6 +491,15 @@ export function GlassSelect({
   );
 
   const onPopupKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest("[data-gs-footer]")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAndFocusTrigger();
+      }
+      return;
+    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       moveActive(1);
@@ -461,10 +550,26 @@ export function GlassSelect({
     "--gs-close-ms": `${motion.close}ms`,
   } as CSSProperties;
 
+  const hasHead = label != null || hint != null;
+  const triggerIcon = multiple ? null : selected?.icon ?? null;
+  const triggerLabelText = triggerText
+    ? triggerText
+    : multiple
+      ? selectedSet.size > 0
+        ? selected?.label ?? placeholder
+        : placeholder
+      : selected
+        ? selected.triggerLabel ?? selected.label
+        : placeholder;
+  const triggerBadgeText = triggerBadge ?? (multiple ? undefined : selected?.badge);
+
   return (
     <div
-      className={`glass-select${open ? " is-open" : ""}${className ? ` ${className}` : ""}`}
+      className={`glass-select${open ? " is-open" : ""}${hasHead ? " has-head" : ""}${
+        compact ? " is-compact" : ""
+      }${multiple ? " is-multiple" : ""}${className ? ` ${className}` : ""}`}
       data-glass-select="true"
+      data-multiple={multiple ? "true" : "false"}
       data-open={open ? "true" : "false"}
       data-phase={phase}
     >
@@ -499,13 +604,15 @@ export function GlassSelect({
           }
         }}
       >
-        <span className="gs-trigger-icon" aria-hidden="true">
-          {selected?.icon ?? null}
-        </span>
+        {triggerIcon ? (
+          <span className="gs-trigger-icon" aria-hidden="true">
+            {triggerIcon}
+          </span>
+        ) : null}
         <span className="gs-trigger-body">
-          <span className="gs-trigger-label">{selected ? selected.label : placeholder}</span>
+          <span className="gs-trigger-label">{triggerLabelText}</span>
         </span>
-        {selected?.badge ? <span className="gs-trigger-badge">{selected.badge}</span> : null}
+        {triggerBadgeText ? <span className="gs-trigger-badge">{triggerBadgeText}</span> : null}
         <span className="gs-chevron" aria-hidden="true">
           <ChevronGlyph />
         </span>
@@ -559,7 +666,7 @@ export function GlassSelect({
               {options.map((opt, i) => {
                 const prevGroup = i > 0 ? options[i - 1]?.group : undefined;
                 const showGroup = Boolean(opt.group) && opt.group !== prevGroup;
-                const isSelected = opt.value === value;
+                const isSelected = multiple ? selectedSet.has(opt.value) : opt.value === selectedValue;
                 const glassI = Math.min(i, GLASS_SELECT_MOTION.maxStaggerIndex);
                 const optionStyle = { "--glass-i": glassI } as CSSProperties;
                 return (
@@ -591,14 +698,55 @@ export function GlassSelect({
                         chooseOption(opt, i, e.currentTarget as HTMLElement, e);
                       }}
                     >
-                      <span className="gs-option-icon" aria-hidden="true">
-                        {opt.icon ?? null}
-                      </span>
+                      {opt.icon != null || hasOptionIcons ? (
+                        <span className="gs-option-icon" aria-hidden="true">
+                          {opt.icon ?? null}
+                        </span>
+                      ) : null}
                       <span className="gs-option-body">
                         <span className="gs-option-label">{opt.label}</span>
                         {opt.desc ? <span className="gs-option-desc">{opt.desc}</span> : null}
                       </span>
                       {opt.badge ? <span className="gs-option-badge">{opt.badge}</span> : null}
+                      {opt.apiKey ? (
+                        opt.apiKey.configured ? (
+                          <span
+                            className="gs-key-state is-ok"
+                            data-api-key-state="configured"
+                          >
+                            已配置
+                          </span>
+                        ) : opt.apiKey.url ? (
+                          <a
+                            className="gs-key-cta"
+                            data-api-key-state="unconfigured"
+                            data-api-key-url={opt.apiKey.url}
+                            href={opt.apiKey.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={`去 ${opt.label.split(" · ")[0]} 官方开放平台配置 API Key（新窗口打开）`}
+                            title={opt.apiKey.url}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            去配Key
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M7 17 17 7" />
+                              <path d="M9 7h8v8" />
+                            </svg>
+                          </a>
+                        ) : null
+                      ) : null}
                       <span className="gs-option-check" aria-hidden="true">
                         {isSelected ? <CheckGlyph /> : null}
                       </span>
@@ -606,6 +754,11 @@ export function GlassSelect({
                   </Fragment>
                 );
               })}
+              {footer ? (
+                <div className="gs-footer" data-gs-footer="true">
+                  {footer}
+                </div>
+              ) : null}
             </div>
           </div>,
           document.body,

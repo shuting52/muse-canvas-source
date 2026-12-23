@@ -141,6 +141,7 @@ type DeskMode,
 type TimelineClip,
 } from "./directorDesk";
 import { StudioPanel } from "./studioPanel";
+import { closeOpenGlassSelect } from "./GlassSelect";
 import { VideoReplicaModal } from "./VideoReplicaModal";
 import {
   buildReplicaNodeSpecs,
@@ -4595,6 +4596,7 @@ function GeneratorPanel({
   onClose,
   onPatch,
   onGenerate,
+  onDelete,
   onUpload,
   showToast,
 }: {
@@ -4613,6 +4615,7 @@ function GeneratorPanel({
   onClose: () => void;
   onPatch: (id: string, patch: Partial<CanvasNode>) => void;
   onGenerate: (node: CanvasNode) => void;
+  onDelete?: (node: CanvasNode) => void;
   onUpload: (node: CanvasNode) => void;
   showToast: (msg: string) => void;
 }) {
@@ -4690,6 +4693,15 @@ function GeneratorPanel({
             上游：{upstream.map((u) => u.title).join("、")}
           </span>
         )}
+        <button
+          type="button"
+          aria-label={`删除节点：${node.title}`}
+          title="删除此节点"
+          onClick={() => onDelete?.(node)}
+          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200 sm:h-8 sm:w-8"
+        >
+          <IconTrash size={16} />
+        </button>
         <button type="button" aria-label={collapsed ? "展开生成器" : "收起生成器"} onClick={onToggleCollapse}
           className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)] sm:h-8 sm:w-8">
           {collapsed ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
@@ -5449,6 +5461,13 @@ export function CanvasWorkspace({
   const [confirmClear, setConfirmClear] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [toast, setToast] = useState("");
+  // v0.14.9: single-node delete undo snapshot (non-blocking glass undo pill).
+  const [deleteUndo, setDeleteUndo] = useState<{
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+    count: number;
+  } | null>(null);
+  const deleteUndoTimerRef = useRef<number | undefined>(undefined);
   // Shown when a generation / Agent action hits LOCAL_OFFLINE: one-tap
   // "登录 Muse.ai" right inside the canvas.
   const [museHint, setMuseHint] = useState(false);
@@ -7097,16 +7116,58 @@ export function CanvasWorkspace({
         );
         if (!ids.length) return;
       }
-      // 删除节点直接删、直接自动保存，不再弹确认询问（用户 2026-12-22）。
+      // 删除节点直接删、直接自动保存，不弹任何 window.confirm（旧版 Android
+      // WebView 可能拦截/忽略系统确认框）。v0.14.9: capture an undo snapshot
+      // and show a non-blocking glass 撤销 pill instead of a blocking dialog.
       const idSet = new Set(ids);
+      const removedNodes = stateRef.current.nodes.filter((n) => idSet.has(n.id));
+      const removedEdges = stateRef.current.edges.filter(
+        (e) => idSet.has(e.from) || idSet.has(e.to),
+      );
       markDirty();
       setNodes((list) => list.filter((n) => !idSet.has(n.id)));
       setEdges((list) => list.filter((e) => !idSet.has(e.from) && !idSet.has(e.to)));
       setSelectedIds((cur) => cur.filter((id) => !idSet.has(id)));
+      // Close every sheet/overlay pointing at a deleted node.
+      setDetailNodeId((cur) => (cur && idSet.has(cur) ? null : cur));
+      setVideoModalId((cur) => (cur && idSet.has(cur) ? null : cur));
+      setImageModalId((cur) => (cur && idSet.has(cur) ? null : cur));
+      setNeighborMenu((cur) => (cur && idSet.has(cur.nodeId) ? null : cur));
+      setContextMenu((cur) => (cur && cur.kind === "node" && cur.nodeId && idSet.has(cur.nodeId) ? null : cur));
+      if (removedNodes.length) {
+        setDeleteUndo({ nodes: removedNodes, edges: removedEdges, count: removedNodes.length });
+        if (deleteUndoTimerRef.current) window.clearTimeout(deleteUndoTimerRef.current);
+        deleteUndoTimerRef.current = window.setTimeout(() => setDeleteUndo(null), 6000);
+      }
       showToast(ids.length > 1 ? `已删除 ${ids.length} 个节点` : "节点已删除");
+      // v0.14.9: flush the project save right away (next macrotask after the
+      // React state commit) so a reload cannot resurrect the deleted node.
+      window.setTimeout(() => {
+        if (dirtyRef.current) void doSave();
+      }, 0);
     },
-    [askConfirm, lockedGroupOf, markDirty, showToast],
+    [doSave, lockedGroupOf, markDirty, showToast],
   );
+
+  const undoDeleteNodes = useCallback(() => {
+    const snap = deleteUndo;
+    if (!snap) return;
+    if (deleteUndoTimerRef.current) window.clearTimeout(deleteUndoTimerRef.current);
+    markDirty();
+    setNodes((list) => {
+      const have = new Set(list.map((n) => n.id));
+      return [...list, ...snap.nodes.filter((n) => !have.has(n.id))];
+    });
+    setEdges((list) => {
+      const have = new Set(list.map((e) => e.id));
+      return [...list, ...snap.edges.filter((e) => !have.has(e.id))];
+    });
+    setDeleteUndo(null);
+    showToast(snap.count > 1 ? `已恢复 ${snap.count} 个节点` : "已恢复节点");
+    window.setTimeout(() => {
+      if (dirtyRef.current) void doSave();
+    }, 0);
+  }, [deleteUndo, doSave, markDirty, showToast]);
 
   const duplicateNodes = useCallback(
     (ids: string[]) => {
@@ -13435,7 +13496,11 @@ export function CanvasWorkspace({
     if (ecommerceMasterOpen) { setEcommerceMasterOpen(false); return true; }
     if (dramaMasterOpen) { setDramaMasterOpen(false); return true; }
     if (replicaOpen) { setReplicaOpen(false); return true; }
-    if (studioOpen) { setStudioOpen(false); return true; }
+    if (studioOpen) {
+      if (closeOpenGlassSelect()) return true;
+      setStudioOpen(false);
+      return true;
+    }
     if (agentOpen) { closeAgentPanel(); return true; }
     if (startCardsOpen && nodes.length > 0) { setStartCardsOpen(false); return true; }
     if (contextMenu) { setContextMenu(null); return true; }
@@ -15328,6 +15393,7 @@ export function CanvasWorkspace({
             onClose={() => setSelectedIds([])}
             onPatch={patchNode}
             onGenerate={(n) => void handleGenerate(n, undefined, undefined, { closeSheet: true })}
+            onDelete={(n) => deleteNodes([n.id])}
             onUpload={(node) => {
               uploadTargetRef.current = node.id;
               mediaInputRef.current?.click();
@@ -16164,6 +16230,24 @@ export function CanvasWorkspace({
           </div>
         )}
 
+        {deleteUndo && (
+          <div
+            role="status"
+            aria-label="删除后可撤销"
+            className="glass-strong absolute bottom-safe-offset-24 left-1/2 z-[72] flex -translate-x-1/2 items-center gap-3 rounded-full px-4 py-2 text-sm font-medium text-white shadow-xl"
+          >
+            <span>{deleteUndo.count > 1 ? `已删除 ${deleteUndo.count} 个节点` : "节点已删除"}</span>
+            <button
+              type="button"
+              aria-label="撤销删除节点"
+              onClick={undoDeleteNodes}
+              className="min-h-8 rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-white transition hover:bg-white/25 active:scale-95"
+            >
+              撤销
+            </button>
+          </div>
+        )}
+
         {headLockBatch && (
           <div
             role="status"
@@ -16665,6 +16749,15 @@ export function CanvasWorkspace({
                 {detailGroup ? ` · ${detailGroup.title}` : " · 未编组"}
               </p>
             </div>
+            <button
+              type="button"
+              aria-label={`删除此节点：${detailNode.title}`}
+              title="删除此节点"
+              onClick={() => deleteNodes([detailNode.id])}
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200"
+            >
+              <IconTrash size={16} />
+            </button>
             <button
               type="button"
               aria-label="关闭节点详情"
