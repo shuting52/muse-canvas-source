@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("MuseDesktop", {
   logoutMuse: () => ipcRenderer.invoke("muse-logout"),
   museFetch: (url, optionsJson) => ipcRenderer.invoke("muse-fetch", url, optionsJson),
   fetchWithCookie: (url, optionsJson) => ipcRenderer.invoke("muse-fetch-with-cookie", url, optionsJson),
+  downloadRefImage: (url, optionsJson) => ipcRenderer.invoke("ref-image-download", url, optionsJson),
   licensePost: (url, bodyJson) => ipcRenderer.invoke("license-post", url, bodyJson),
   getLicenseMachine: () => ipcRenderer.invoke("license-machine"),
   // v0.14.12 客户端下载: in-app direct download (no browser, no repo URL in UI).

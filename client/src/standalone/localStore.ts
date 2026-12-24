@@ -14,7 +14,11 @@ const STORE_KEY = "muse-canvas-local-store-v1";
 const API_KEYS_STORAGE_KEY = "muse-canvas-api-keys-v1";
 // ~1.5MB binary as base64: keeps the whole store comfortably inside the
 // usual ~5MB localStorage quota (data URLs live in the canvas documents).
-const MAX_LOCAL_MEDIA_BASE64_CHARS = 2_000_000;
+// v0.14.13: phone photos are often 3–10 MB, and reference images must
+// persist as real image data (not a reload-lost blob: preview) so they can
+// be attached to Muse. Large data URLs are moved into IndexedDB on save
+// (mediaStore.externalizeLargeMediaInNodes) and never stay in localStorage.
+const MAX_LOCAL_MEDIA_BASE64_CHARS = 20_000_000;
 
 type JsonRecord = Record<string, unknown>;
 
@@ -520,7 +524,7 @@ function uploadMedia(args: JsonRecord): unknown {
   }
   if (dataBase64.length > MAX_LOCAL_MEDIA_BASE64_CHARS) {
     throw new ActionError(
-      "离线本地模式下单个素材约 1.5MB 以内才能存进本机画布。换个小一点的图片/视频，或点右上角「后端」配置后端地址后再上传。",
+      "离线本地模式下单个素材约 15MB 以内才能存进本机画布。换个小一点的图片/视频，或点右上角「后端」配置后端地址后再上传。",
       413,
       "LOCAL_UPLOAD_TOO_BIG",
     );

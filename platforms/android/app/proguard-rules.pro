@@ -22,6 +22,7 @@
 # Classes exposed to / invoked from the WebView bridge (kept tightly).
 -keep class top.muse.canvas.MainActivity$* { *; }
 -keep class top.muse.canvas.NativeWsBridge { *; }
+-keep class top.muse.canvas.RefImageDownloader { *; }
 -keep class top.muse.canvas.MuseAccountPool { *; }
 -keep class top.muse.canvas.LicenseBridge { *; }
 -keep class top.muse.canvas.KeepAliveService { *; }

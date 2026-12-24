@@ -1052,7 +1052,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.12");
+  const [versionName, setVersionName] = useState("0.14.13");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -4945,7 +4945,7 @@ export function HomePage({
             title: `安卓 App · v${versionName}`,
             iconClass: "bg-gradient-to-br from-[#33A8FF] to-[#0F7AF5] text-black",
           },
-          { kind: "windows", title: "Windows · v0.14.12", iconClass: "bg-white text-black" },
+          { kind: "windows", title: "Windows · v0.14.13", iconClass: "bg-white text-black" },
         ];
         const dl = clientDownload;
         return (

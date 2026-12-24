@@ -734,7 +734,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.14.12",
+            "User-Agent": "MuseCanvasWindows/0.14.13",
           },
           timeout: 12000,
         },
@@ -840,6 +840,28 @@ ipcMain.handle("client-download", async (event, kind) => {
 });
 
 ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
+// v0.14.13: CORS-free reference-image download for Muse direct mode.
+async function refImageDownloadJson(url, optionsJson) {
+  try {
+    if (!/^https?:\/\//i.test(String(url || ""))) {
+      return JSON.stringify({ ok: false, status: 0, error: "只支持 http(s) 图片地址" });
+    }
+    const opts = optionsJson ? JSON.parse(optionsJson) : {};
+    const maxBytes = Math.min(30 * 1024 * 1024, Number(opts.maxBytes) || 20 * 1024 * 1024);
+    const res = await fetch(url, { redirect: "follow" });
+    if (!res.ok) return JSON.stringify({ ok: false, status: res.status, error: `下载失败（HTTP ${res.status}）` });
+    const mime = (res.headers.get("content-type") || "").split(";", 1)[0].trim().toLowerCase();
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length) return JSON.stringify({ ok: false, status: res.status, error: "下载到的图片是空文件" });
+    if (buf.length > maxBytes) return JSON.stringify({ ok: false, status: res.status, error: "图片超过大小上限" });
+    return JSON.stringify({ ok: true, status: res.status, mime, bytes: buf.length, base64: buf.toString("base64") });
+  } catch (e) {
+    return JSON.stringify({ ok: false, status: 0, error: (e && e.message) || "下载失败" });
+  }
+}
+ipcMain.handle("ref-image-download", async (_event, url, optionsJson) =>
+  refImageDownloadJson(url, optionsJson),
+);
 ipcMain.handle("muse-fetch-with-cookie", async (_event, url, optionsJson) =>
   museFetchWithCookieJson(url, optionsJson),
 );

@@ -732,6 +732,35 @@ class MainActivity : ComponentActivity() {
             }
 
             /**
+             * v0.14.13: reference-image download for Muse direct mode. Any
+             * http(s) image URL (pose library / CDN / GitHub) is fetched on
+             * the background network executor, bypassing WebView CORS, and
+             * answered via `window.__museFetchCallback(reqId, resultJson)`
+             * with JSON { ok, status, mime, base64, bytes, error? }.
+             */
+            @android.webkit.JavascriptInterface
+            fun downloadRefImageAsync(reqId: String, url: String, optionsJson: String) {
+                val submitted = MuseAccountPool.submitNetworkTask {
+                    val resultJson = try {
+                        RefImageDownloader.downloadBlocking(url, optionsJson)
+                    } catch (t: Throwable) {
+                        JSONObject()
+                            .put("ok", false).put("status", 0).put("base64", "")
+                            .put("error", t.message ?: t.javaClass.simpleName).toString()
+                    }
+                    deliverFetchCallback(reqId, resultJson)
+                }
+                if (!submitted) {
+                    deliverFetchCallback(
+                        reqId,
+                        JSONObject()
+                            .put("ok", false).put("status", 0).put("base64", "")
+                            .put("error", "请求队列繁忙，请稍后再试").toString(),
+                    )
+                }
+            }
+
+            /**
              * v0.9.9: non-blocking museFetch. Enqueues the request on the
              * bounded background executor and returns immediately; the JSON
              * result is delivered on the UI thread via

@@ -54,6 +54,15 @@ interface MuseNativeBridge {
    * result is delivered via `window.__museFetchCallback(reqId, resultJson)`.
    */
   fetchWithCookieAsync?: (reqId: string, url: string, optionsJson: string) => void;
+  /**
+   * v0.14.13: Android native CORS-free image download for Muse reference
+   * attachments (any https image URL → base64). Result JSON
+   * { ok, status, mime, base64, bytes, error? } arrives via
+   * `window.__museFetchCallback(reqId, resultJson)`.
+   */
+  downloadRefImageAsync?: (reqId: string, url: string, optionsJson: string) => void;
+  /** Windows Electron: same reference-image download, Promise JSON. */
+  downloadRefImage?: (url: string, optionsJson: string) => string | Promise<string>;
   /** Electron only: subscribe to auth-changed pushes from the main process. */
   onAuthChanged?: (cb: () => void) => void;
   /**

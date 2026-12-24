@@ -1017,7 +1017,7 @@ function assembleConfigPrompt(
     lines.push("", "【@引用展开】");
     for (const ref of refs) {
       lines.push(
-        `- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 600)}` : ""}${ref.mediaUrl && !ref.mediaUrl.startsWith("blob:") ? `（媒体：${ref.mediaUrl}）` : ""}`,
+        `- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 600)}` : ""}${ref.mediaUrl && /^https?:\/\//i.test(ref.mediaUrl) ? `（媒体：${ref.mediaUrl}）` : ""}`,
       );
     }
   }
@@ -1033,7 +1033,7 @@ function assembleConfigPrompt(
               ? "参考视频（已设为参考，参考其动作/运镜/节奏生成）"
               : "参考视频";
       lines.push(
-        `- ${kindLabel}「${parent.title}」${parent.mediaUrl && !parent.mediaUrl.startsWith("blob:") ? `（媒体：${parent.mediaUrl}）` : "（还没生成/上传）"}${parent.content.trim() ? `，说明：${parent.content.trim().slice(0, 300)}` : ""}`,
+        `- ${kindLabel}「${parent.title}」${parent.mediaUrl && /^https?:\/\//i.test(parent.mediaUrl) ? `（媒体：${parent.mediaUrl}）` : "（见参考媒体/附件）"}${parent.content.trim() ? `，说明：${parent.content.trim().slice(0, 300)}` : ""}`,
       );
     }
   }
@@ -7980,6 +7980,15 @@ export function CanvasWorkspace({
     (node: CanvasNode, extraRefs: CanvasNode[] = []) => {
       const s = stateRef.current;
       const meta = TYPE_META[node.type];
+      // v0.14.13: never paste giant data:/idb-media: URLs into the prompt text
+      // (they used to eat the 30000-char prompt budget and bury the actual
+      // instructions). Only real http(s) media URLs belong in the text.
+      const textMediaUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : "");
+      // Direct mode resolves blob: local previews itself when attaching
+      // reference images; server/space mode still cannot read blob: URLs.
+      const keepBlobRefUrl = getMuseConnectionMode() === "direct";
+      const refMediaUrl = (u: string) =>
+        u.startsWith("blob:") ? (keepBlobRefUrl ? u : "") : u;
       const upstream = upstreamOf(node.id);
       const refs = s.nodes.filter(
         (n) => n.id !== node.id && node.content.includes(`@${n.title}`),
@@ -8024,21 +8033,23 @@ export function CanvasWorkspace({
       if (refs.length) {
         lines.push(``, `@引用的节点：`);
         for (const ref of refs) {
-          lines.push(`- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 400)}` : ""}${ref.mediaUrl && !ref.mediaUrl.startsWith("blob:") ? `（媒体：${ref.mediaUrl}）` : ""}`);
+          const mu = textMediaUrl(ref.mediaUrl);
+          lines.push(`- @${ref.title}（${TYPE_META[ref.type].label}）${ref.content.trim() ? `：${ref.content.trim().slice(0, 400)}` : ""}${mu ? `（媒体：${mu}）` : ""}`);
         }
       }
       if (upstream.length) {
         lines.push(``, `上游节点（上下文）：`);
         for (const up of upstream) {
           const text = up.content.trim().slice(0, 500);
-          lines.push(`- ${TYPE_META[up.type].label}「${up.title}」${text ? `：${text}` : ""}${up.mediaUrl && !up.mediaUrl.startsWith("blob:") ? `（媒体：${up.mediaUrl}）` : ""}`);
+          const mu = textMediaUrl(up.mediaUrl);
+          lines.push(`- ${TYPE_META[up.type].label}「${up.title}」${text ? `：${text}` : ""}${mu ? `（媒体：${mu}）` : ""}`);
           if (up.type === "script" && up.shots.length) {
             for (const shot of up.shots) lines.push(`  · 镜${shot.no} ${shot.shot}：${shot.visual}`);
           }
         }
       }
-      if (node.mediaUrl && !node.mediaUrl.startsWith("blob:")) {
-        lines.push(``, `当前节点已有媒体（在此基础上改）：${node.mediaUrl}`);
+      if (textMediaUrl(node.mediaUrl)) {
+        lines.push(``, `当前节点已有媒体（在此基础上改）：${textMediaUrl(node.mediaUrl)}`);
       }
 
       // Timeline 一键合成： upstream shot clips in episode/shot order
@@ -8075,12 +8086,12 @@ export function CanvasWorkspace({
             ? ` 裁剪 ${edit.trimStart.toFixed(1)}-${edit.trimEnd === null ? "结尾" : `${edit.trimEnd.toFixed(1)}`}s 转场：${edit.transition}${edit.audioOffsetMs ? ` 音画偏移：${formatAudioOffsetMs(edit.audioOffsetMs)}` : ""}`
             : "";
           lines.push(
-            `${i + 1}. 片段「${clip.title}」(id:${clip.id})${editText}${clip.mediaUrl && !clip.mediaUrl.startsWith("blob:") ? `（媒体：${clip.mediaUrl}）` : "（还没生成）"}`,
+            `${i + 1}. 片段「${clip.title}」(id:${clip.id})${editText}${clip.mediaUrl && /^https?:\/\//i.test(clip.mediaUrl) ? `（媒体：${clip.mediaUrl}）` : "（见参考媒体）"}`,
           );
         });
         for (const dub of dubs) {
           lines.push(
-            `配音：${dub.title}${dub.mediaUrl && !dub.mediaUrl.startsWith("blob:") ? `（媒体：${dub.mediaUrl}）` : "（还没生成）"}`,
+            `配音：${dub.title}${dub.mediaUrl && /^https?:\/\//i.test(dub.mediaUrl) ? `（媒体：${dub.mediaUrl}）` : "（见参考媒体）"}`,
           );
         }
         // v0.11.0: paired dialogue + duration + audio pacing anchor (音画同步).
@@ -8101,7 +8112,7 @@ export function CanvasWorkspace({
           nodeId: n.id,
           title: n.title,
           type: n.type,
-          url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+          url: refMediaUrl(n.mediaUrl),
           content: n.content.trim().slice(0, 2000),
           role: referenceRoleOf(n),
           semantics: n.refSemantics,
@@ -8114,12 +8125,21 @@ export function CanvasWorkspace({
         };
       }
 
+      // v0.14.13: explicit extraRefs keep their caller order (e.g. 合成台
+      // slots: 我的照片 → 服装 → 姿势 → 版式参考) so 参考图1…N in the
+      // prompt always matches the attached image order; role rank only orders
+      // the remaining (@-mentioned / upstream) references.
+      const extraOrder = new Map(extraRefs.map((n, i) => [n.id, i]));
       const referenceNodes = [...extraRefs, ...refs, ...upstream]
         .filter((n, i, arr) => arr.findIndex((m) => m.id === n.id) === i)
-        .sort(
-          (a, b) =>
-            referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b)),
-        );
+        .sort((a, b) => {
+          const ai = extraOrder.get(a.id);
+          const bi = extraOrder.get(b.id);
+          if (ai !== undefined && bi !== undefined) return ai - bi;
+          if (ai !== undefined) return -1;
+          if (bi !== undefined) return 1;
+          return referenceRoleRank(referenceRoleOf(a)) - referenceRoleRank(referenceRoleOf(b));
+        });
       const swapKindByParent = new Map(
         s.edges
           .filter((e) => e.to === node.id && e.kind)
@@ -8129,7 +8149,7 @@ export function CanvasWorkspace({
         nodeId: n.id,
         title: n.title,
         type: n.type,
-        url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+        url: refMediaUrl(n.mediaUrl),
         content: n.content.trim().slice(0, 2000),
         role: referenceRoleOf(n),
         semantics: n.refSemantics,
@@ -8419,7 +8439,12 @@ export function CanvasWorkspace({
             nodeId: n.id,
             title: n.title,
             type: n.type,
-            url: n.mediaUrl.startsWith("blob:") ? "" : n.mediaUrl,
+            url:
+              n.mediaUrl.startsWith("blob:")
+                ? getMuseConnectionMode() === "direct"
+                  ? n.mediaUrl
+                  : ""
+                : n.mediaUrl,
             content: n.content.trim().slice(0, 2000),
             role: referenceRoleOf(n),
             semantics: n.refSemantics,
@@ -8453,7 +8478,9 @@ export function CanvasWorkspace({
         showToast(
           e instanceof ActionError && e.code === "LOCAL_OFFLINE"
             ? "离线本地模式：登录 Muse.ai 即可直接生成（点上方「登录 Muse.ai」），或在主页「··· → 后端」填后端地址"
-            : "生成任务没发出去，生成配置节点上可以重试",
+            : e instanceof ActionError && e.code === "REF_ATTACH_FAILED"
+              ? message
+              : "生成任务没发出去，生成配置节点上可以重试",
         );
         return false;
       }
@@ -8815,7 +8842,9 @@ export function CanvasWorkspace({
         showToast(
           e instanceof ActionError && e.code === "LOCAL_OFFLINE"
             ? "离线本地模式：登录 Muse.ai 即可直接生成（点上方「登录 Muse.ai」），或在主页「··· → 后端」填后端地址"
-            : "生成任务没发出去，节点上可以重试",
+            : e instanceof ActionError && e.code === "REF_ATTACH_FAILED"
+              ? message
+              : "生成任务没发出去，节点上可以重试",
         );
         return false;
       }
@@ -10937,7 +10966,10 @@ export function CanvasWorkspace({
           url = up.url;
           thumbUrl = up.thumbUrl || "";
         }
-        if (!url) continue;
+        if (!url) {
+          if (!slot.file) throw new Error(`参考素材「${slot.title}」没有图片地址，无法送给 Muse`);
+          throw new Error(`参考素材「${slot.title}」上传失败，未能存进画布`);
+        }
         const refNode = blankNode("image", x, origin.y, {
           title: `${slot.title} · ${stamp}`.slice(0, 40),
           content: slot.prompt,
@@ -10967,14 +10999,18 @@ export function CanvasWorkspace({
       addNodes([...refNodes, targetNode], edges, true);
       setSelectedIds([targetNode.id]);
       window.setTimeout(() => locateNodeRef.current?.(targetNode), 80);
+      let composeStarted = true;
       await withGenerateGate(
         1,
         "生成前确认",
         `将用 Muse Image 2（muse-image-2.0）生成「${req.title}」，附 ${refNodes.length} 张参考图。确认开始？`,
         async () => {
-          await handleGenerate(targetNode, refNodes);
+          composeStarted = await handleGenerate(targetNode, refNodes);
         },
       );
+      if (!composeStarted) {
+        throw new Error("参考图没能真实附带发送，本次合成已取消（看上方错误提示）");
+      }
       showToast(
         req.mode === "three-view"
           ? "同款三视图已送入画布并开始生成（Muse Image 2）"

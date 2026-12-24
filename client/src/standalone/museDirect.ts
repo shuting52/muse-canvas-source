@@ -71,6 +71,17 @@ import {
 } from "./museAccountPool";
 import { externalizeMediaUrl } from "./mediaStore";
 import {
+  bindingEntryFromRef,
+  buildChatStreamItems,
+  buildReferenceBindingBlock,
+  isAttachableImageReference,
+  resolveDirectReferenceAttachments,
+  verifyChatImageBudget,
+  verifyChatStreamItemsForImages,
+  type ReferenceBindingEntry,
+  type ResolvedRefImage,
+} from "./refImages";
+import {
   STUDIO_BLUEPRINT_RULE,
   STUDIO_FULLAUTO_MODEL_RULE,
   STUDIO_LATEST_MODELS,
@@ -360,6 +371,8 @@ type ApplicationRequestInit = {
   path: string;
   headers?: Array<[string, string]>;
   body?: Uint8Array;
+  /** v0.14.13: false = body follows in ServiceFrame.body_chunk frames. */
+  endBody?: boolean;
 };
 
 function encodeApplicationRequest(req: ApplicationRequestInit): Uint8Array {
@@ -373,8 +386,14 @@ function encodeApplicationRequest(req: ApplicationRequestInit): Uint8Array {
     );
   }
   if (req.body && req.body.length > 0) parts.push(pbBytesField(4, req.body));
-  parts.push(pbVarintField(5, true));
+  parts.push(pbVarintField(5, req.endBody === false ? 0 : 1));
   return concatBytes(...parts);
+}
+
+/** ServiceFrame{stream_id=1, body_chunk=4: BodyChunk{data=1, end_body=2}} */
+function encodeServiceFrameBodyChunk(streamId: number, data: Uint8Array, endBody: boolean): Uint8Array {
+  const chunk = concatBytes(pbBytesField(1, data), pbVarintField(2, endBody ? 1 : 0));
+  return concatBytes(pbVarintField(1, streamId), pbBytesField(4, chunk));
 }
 
 function encodeServiceFrameRequest(streamId: number, requestBytes: Uint8Array): Uint8Array {
@@ -389,6 +408,9 @@ function encodeServiceRequest(service: number, serviceFrameBytes: Uint8Array): U
 }
 
 const MAX_TRANSPORT_CHUNK = 48 * 1024;
+/** v0.14.13: request bodies above this use ServiceFrame body_chunk frames. */
+const REQUEST_INLINE_BODY_MAX = 32 * 1024;
+const REQUEST_BODY_CHUNK = 16 * 1024;
 
 type NoiseTransportFrame = {
   chunkId: bigint;
@@ -1191,6 +1213,19 @@ class DirectGateway {
     }
   }
 
+  /** v0.14.13: one ServiceFrame.body_chunk frame (for request bodies > 32 KiB,
+   * e.g. /chat/stream carrying reference images). Mirrors the Muse web
+   * client's chunked upload protocol. */
+  private sendBodyChunkFrame(streamId: number, data: Uint8Array, endBody: boolean): void {
+    this.chunkCounter += 1;
+    const chunkId = BigInt(Date.now()) * 1024n + BigInt(this.chunkCounter % 1024);
+    const sf = encodeServiceFrameBodyChunk(streamId, data, endBody);
+    const sr = encodeServiceRequest(0, sf);
+    for (const frame of encodeTransportFrames(chunkId, sr)) {
+      this.sendRaw(this.sendCipher.encrypt(new Uint8Array(), frame));
+    }
+  }
+
   private handleIncoming(cipherBytes: Uint8Array): void {
     const plain = this.recvCipher.decrypt(new Uint8Array(), cipherBytes);
     const ntf = decodeTransportFrame(plain);
@@ -1382,7 +1417,18 @@ class DirectGateway {
         for (const [k, v] of Object.entries(headers)) hdrs.push([k, v]);
       }
       try {
-        this.sendRequestFrame(0, id, { verb, path, headers: hdrs, body: bodyBytes });
+        if (bodyBytes && bodyBytes.length > REQUEST_INLINE_BODY_MAX) {
+          // v0.14.13: chunked request body (reference-image chat messages).
+          // The web client sends an empty-body request with end_body=false,
+          // then BodyChunk frames of 16 KiB each on the same stream id.
+          this.sendRequestFrame(0, id, { verb, path, headers: hdrs, endBody: false });
+          for (let off = 0; off < bodyBytes.length; off += REQUEST_BODY_CHUNK) {
+            const chunk = bodyBytes.subarray(off, off + REQUEST_BODY_CHUNK);
+            this.sendBodyChunkFrame(id, chunk, off + chunk.length >= bodyBytes.length);
+          }
+        } else {
+          this.sendRequestFrame(0, id, { verb, path, headers: hdrs, body: bodyBytes });
+        }
       } catch (e) {
         if (st.timer) clearTimeout(st.timer);
         this.streams.delete(id);
@@ -1511,7 +1557,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.14.12",
+          version: "0.14.13",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2752,6 +2798,14 @@ type AskMuseOptions = {
   timezone?: string;
   sessionId?: string;
   firstDeltaTimeoutMs?: number;
+  /**
+   * v0.14.13: real reference-image attachments sent in the SAME
+   * `/chat/stream` turn as `items: [{type:"image", filename, mime_type,
+   * data_base64}…, {type:"text", text}]`. When present they are verified
+   * before sending; a broken attachment aborts instead of falling back to
+   * text-only generation.
+   */
+  images?: ResolvedRefImage[];
 };
 
 type AskMuseResult = {
@@ -2929,8 +2983,18 @@ export async function askMuseDirect(
       // The web client sends `items` + node_id + capabilities (muse-cli
       // PROTOCOL.md “Quoting a message”); `message` is accepted by older
       // builds as well, so send both for resilience.
+      // v0.14.13: reference images ride in the SAME items array as real
+      // image attachments (Muse ignores the top-level `message` when images
+      // are attached, so the text MUST also be an item).
+      const attachedImages = Array.isArray(opts.images) ? opts.images : [];
+      if (attachedImages.length && !text.trim()) {
+        throw new Error("带参考图的请求必须同时附带文字提示词");
+      }
+      verifyChatImageBudget(attachedImages, utf8Encode(text).length);
+      const items = buildChatStreamItems(text, attachedImages);
+      verifyChatStreamItemsForImages(items, attachedImages.length, text);
       const body: Record<string, unknown> = {
-        items: [{ type: "text", text }],
+        items,
         message: text,
         node_id: clientId,
         capabilities: CHAT_CAPABILITIES,
@@ -2946,7 +3010,7 @@ export async function askMuseDirect(
       if (!aborted) opts.signal?.addEventListener("abort", onAbort);
 
       void gateway
-        .requestJson("POST", "/chat/stream", body, 60000)
+        .requestJson("POST", "/chat/stream", body, attachedImages.length ? 120000 : 60000)
         .then((res) => {
           if (res.status >= 400) {
             const errBody = res.text ? excerpt(res.text, 300) : "";
@@ -2961,6 +3025,16 @@ export async function askMuseDirect(
             const errVal = data.error;
             if (typeof errVal === "string" && errVal.trim() && !mid) {
               streamError = errVal.trim();
+              notify();
+            }
+            // v0.14.13: if the server echoes an attachments list, it must
+            // carry every reference image we sent.
+            if (
+              attachedImages.length &&
+              Array.isArray(data.attachments) &&
+              data.attachments.length < attachedImages.length
+            ) {
+              streamError = `Muse 只收下了 ${data.attachments.length}/${attachedImages.length} 张参考图，已中止本次生成`;
               notify();
             }
           }
@@ -4405,7 +4479,11 @@ export function normalizeMuseVideo2Ratio(aspect: string): string {
   return map[raw] ?? "16:9";
 }
 
-function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
+function buildGenerationPrompt(
+  args: Record<string, unknown>,
+  job: DirectJob,
+  attached?: ResolvedRefImage[],
+): string {
   const nodeType = job.nodeType;
   const params = job.params;
   const aspect = typeof params.aspect === "string" ? params.aspect : "智能";
@@ -4420,10 +4498,27 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
     .map((t) => t.trim())
     .filter(Boolean)
     .slice(0, 8);
-  const refNote =
-    refs.length > 0
-      ? `\n（注：这条请求在画布里带了参考素材${refTitles.length ? `：${refTitles.map((t) => `「${t}」`).join("、")}` : ""}；直连模式暂不支持把本地参考图上传到 Muse 对话，请用上面的文字描述来生成。）`
+  // v0.14.13: every reference IMAGE is attached as a real binary image item
+  // in this same /chat/stream request and explicitly bound as 参考图1…N with
+  // its role. `attached` carries the resolved attachments; when omitted (test
+  // hook / legacy callers) the same numbered binding is derived from
+  // referenceMedia so the prompt still names each image's index and role.
+  const attachedImages = Array.isArray(attached) ? attached : [];
+  const imageRefs = refs.filter(isAttachableImageReference);
+  const mediaForAttach =
+    nodeType === "image" || nodeType === "video" || nodeType === "compose";
+  const bindingEntries: ReferenceBindingEntry[] = attachedImages.length
+    ? attachedImages
+    : mediaForAttach
+      ? imageRefs.map((r, i) => bindingEntryFromRef(r, i))
+      : [];
+  const bindingBlock = bindingEntries.length ? buildReferenceBindingBlock(bindingEntries) : "";
+  const otherRefsNote =
+    refs.length > 0 && !bindingEntries.length
+      ? `\n（注：这条请求在画布里带了参考素材${refTitles.length ? `：${refTitles.map((t) => `「${t}」`).join("、")}` : ""}；文字类参考请按上面的描述使用。）`
       : "";
+  const refNote = `${bindingBlock}${otherRefsNote}`;
+  const attachedCount = attachedImages.length || bindingEntries.length;
   if (nodeType === "image") {
     return (
       `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n` +
@@ -4446,9 +4541,13 @@ function buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): s
     if (isMuseVideo2) {
       const videoDuration = clampMuseVideo2Duration(duration);
       const ratio = normalizeMuseVideo2Ratio(aspect);
+      const attachedHint =
+        attachedCount > 0
+          ? `本消息已真实附带 ${attachedCount} 张参考图（参考图1…参考图${attachedCount}，即 @Image1…@Image${attachedCount}）。`
+          : "";
       const refHint =
         refs.length > 0
-          ? `参考素材已随本请求带入${refTitles.length ? `（${refTitles.map((t) => `「${t}」`).join("、")}）` : ""}：参考图请按 @Image1…@Image20 引用，参考视频按 @Video1…@Video5，参考音频按 @Audio1…@Audio5；保留 @Video1 原声用 "Keep @Video1's original audio unchanged."，照搬 @Audio1 配乐用 "Copy the audio from @Audio1 as is."（不可与 previous_video 连用）。`
+          ? `${attachedHint}参考素材已随本请求带入${refTitles.length ? `（${refTitles.map((t) => `「${t}」`).join("、")}）` : ""}：参考图请按 @Image1…@Image20 引用，参考视频按 @Video1…@Video5，参考音频按 @Audio1…@Audio5；保留 @Video1 原声用 "Keep @Video1's original audio unchanged."，照搬 @Audio1 配乐用 "Copy the audio from @Audio1 as is."（不可与 previous_video 连用）。`
           : "参考素材：后续补参考图/参考视频/参考音频时请用 @Image1…@Image20 / @Video1…@Video5 / @Audio1…@Audio5 引用；保留 @Video1 原声用 \"Keep @Video1's original audio unchanged.\"，照搬 @Audio1 配乐用 \"Copy the audio from @Audio1 as is.\"（不可与 previous_video 连用）；需要无缝延续上一段视频时用 previous_video。";
       return (
         `请直接用你的视频生成工具生成一条视频（最终输出 MP4 视频文件），不要只写脚本、分镜或提示词，也不要反问。\n` +
@@ -4917,6 +5016,31 @@ async function directEnqueueGeneration(
     args.params && typeof args.params === "object"
       ? (args.params as Record<string, unknown>)
       : {};
+  const rawReferenceMedia = Array.isArray(args.referenceMedia) ? args.referenceMedia : [];
+  // v0.14.13: resolve EVERY reference image into a real attachment BEFORE
+  // the job is created / sent. A failure aborts the enqueue with an honest,
+  // specific error — no silent text-only fallback that burns the user's
+  // Muse quota on an unconditioned image.
+  const wantsReferenceAttachments =
+    nodeType === "image" || nodeType === "video" || nodeType === "compose";
+  let attachedImages: ResolvedRefImage[] = [];
+  if (wantsReferenceAttachments) {
+    try {
+      attachedImages = await resolveDirectReferenceAttachments(rawReferenceMedia);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new ActionError(msg, 400, "REF_ATTACH_FAILED");
+    }
+  }
+  // Keep the persisted job row small: the attachment bytes live only in the
+  // in-memory closure below, never in localStorage.
+  const slimReferenceMedia = rawReferenceMedia.map((r) => {
+    if (!r || typeof r !== "object") return r;
+    const rec = r as Record<string, unknown>;
+    const url = typeof rec.url === "string" ? rec.url : "";
+    if (url.length <= 2048) return rec;
+    return { ...rec, url: "" };
+  });
   const job: DirectJob = {
     id: `djob-${Date.now().toString(36)}-${randomBytes(3).reduce((s, b) => s + b.toString(16).padStart(2, "0"), "")}`,
     canvasId,
@@ -4934,7 +5058,7 @@ async function directEnqueueGeneration(
       // v0.11.0: paired dialogue/duration/audio pacing anchor for video prompts.
       avPacing: params.avPacing ?? null,
     },
-    referenceMedia: Array.isArray(args.referenceMedia) ? args.referenceMedia : [],
+    referenceMedia: slimReferenceMedia,
     status: "running",
     agentRunId: typeof args.agentRunId === "string" ? args.agentRunId : null,
     resultMediaUrl: "",
@@ -4975,7 +5099,7 @@ async function directEnqueueGeneration(
 
   void (async () => {
     try {
-      const instruction = buildGenerationPrompt(args, job);
+      const instruction = buildGenerationPrompt(args, job, attachedImages);
       const isMedia = nodeType === "image" || nodeType === "video" || nodeType === "audio" || nodeType === "compose";
       const timings = generationTimings;
       const jobDurationSec =
@@ -4997,6 +5121,7 @@ async function directEnqueueGeneration(
         const askStartedAt = Date.now();
         const r = await getDirectTurnDriver().ask(instruction, {
           timeoutMs,
+          images: attachedImages.length ? attachedImages : undefined,
           // Generated media arrives as a separate assistant presentation after
           // the text reply (~20s for an image); keep listening briefly, then
           // fail honestly instead of spinning forever.
@@ -5363,8 +5488,12 @@ export const __museDirectTestHooks = {
     return out;
   },
   /* v0.11.6: prompt builder access for /workspace/.research/muse-video-2-test.ts */
-  buildGenerationPrompt(args: Record<string, unknown>, job: DirectJob): string {
-    return buildGenerationPrompt(args, job);
+  buildGenerationPrompt(
+    args: Record<string, unknown>,
+    job: DirectJob,
+    attached?: ResolvedRefImage[],
+  ): string {
+    return buildGenerationPrompt(args, job, attached);
   },
   defaultGenerationTimings(): typeof DEFAULT_GENERATION_TIMINGS {
     return { ...DEFAULT_GENERATION_TIMINGS };
