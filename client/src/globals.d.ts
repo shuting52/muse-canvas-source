@@ -93,6 +93,15 @@ interface MuseNativeBridge {
   licensePost?: (url: string, bodyJson: string) => string | Promise<string>;
   /** Save a UTF-8 text backup (JSON) to the device Downloads folder. */
   saveTextFile?: (fileName: string, content: string, mimeType: string) => void;
+  /**
+   * v0.14.12 客户端下载: start a direct in-app download of the Android APK
+   * (kind="android") or the Windows installer (kind="windows") — no browser
+   * navigation, no GitHub URL shown. Returns JSON { ok, kind, error? } sync on
+   * Android; progress arrives via `window.__museClientDownloadProgress`.
+   */
+  downloadClientPackage?: (kind: string) => string | Promise<string>;
+  /** Electron only: subscribe to client-download progress pushes (JSON string). */
+  onClientDownloadProgress?: (cb: (payloadJson: string) => void) => void;
 }
 
 interface Window {
@@ -111,6 +120,8 @@ interface Window {
   __museAccountReloginCancelled?: (accountId?: string) => void;
   /** v0.9.9 async native HTTP bridge callback: (reqId, resultJson). */
   __museFetchCallback?: (reqId: string, resultJson: string) => void;
+  /** v0.14.12 客户端下载 progress: JSON { kind, progress, status, message?, savedPath? }. */
+  __museClientDownloadProgress?: (payloadJson: string) => void;
 }
 
 declare module "*.css";

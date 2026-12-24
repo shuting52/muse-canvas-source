@@ -143,7 +143,11 @@ type TimelineClip,
 import { StudioPanel } from "./studioPanel";
 import { closeOpenGlassSelect } from "./GlassSelect";
 import { VideoReplicaModal } from "./VideoReplicaModal";
-import { PoseAtlasModal, type PoseAtlasPick } from "./PoseAtlasModal";
+import {
+  PoseAtlasModal,
+  type PoseAtlasComposeRequest,
+  type PoseAtlasPick,
+} from "./PoseAtlasModal";
 import {
   buildReplicaNodeSpecs,
   type ReplicaBuildPayload,
@@ -3284,11 +3288,12 @@ function NodeCard({
           type="button"
           aria-label={`添加下游节点：${node.title}`}
           title="添加下游节点（也可以从右侧圆点拖线到空白处）"
-          className="glass-circle absolute z-20 grid place-items-center rounded-full text-white"
+          data-node-quick-add="true"
+          className="glass-circle node-quick-add absolute z-20 grid place-items-center rounded-full text-white"
           style={{
-            width: 46,
-            height: 46,
-            left: w + 30 / k,
+            width: 30,
+            height: 30,
+            left: w + 22 / k,
             top: py,
             transform: `translate(-50%, -50%) scale(${1 / k})`,
           }}
@@ -3304,7 +3309,7 @@ function NodeCard({
             onAddDownstream(node);
           }}
         >
-          <IconPlus size={22} />
+          <IconPlus size={14} />
         </button>
       )}
 
@@ -4624,6 +4629,12 @@ function GeneratorPanel({
   const meta = TYPE_META[node.type];
   const Icon = meta.icon;
   const [menu, setMenu] = useState<{ kind: "at" | "slash"; query: string; start: number } | null>(null);
+  // v0.14.12: reference-library assets stay bound behind a clean label — the
+  // upstream atlas URL is never rendered as visible text in the bottom panel.
+  const [linkEditing, setLinkEditing] = useState(false);
+  const isLibraryBoundMedia = /^https?:\/\/(?:[a-z0-9-]+\.)*ai-pose-gallery\.anhao\.app\//i.test(
+    node.mediaUrl,
+  );
 
   const detectMenu = (value: string, cursor: number) => {
     const before = value.slice(0, cursor);
@@ -4883,17 +4894,55 @@ function GeneratorPanel({
           >
             {meta.media && node.type !== "compose" && (
               <>
-                <label className="canvas-gen-link">
+                <label className={`canvas-gen-link${isLibraryBoundMedia ? " is-bound" : ""}`}>
                   <span className="shrink-0 text-[var(--dim)]">
                     <IconLink size={11} />
                   </span>
-                  <input
-                    aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
-                    value={node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl}
-                    {...FIELDS.saveCanvas.nodes.mediaUrl}
-                    placeholder="粘贴链接…"
-                    onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
-                  />
+                  {isLibraryBoundMedia && !linkEditing ? (
+                    <button
+                      type="button"
+                      aria-label={`${node.title} 已绑定参考图（点击替换或清除链接）`}
+                      data-library-bound-link="true"
+                      onClick={() => setLinkEditing(true)}
+                      className="min-w-0 flex-1 truncate whitespace-nowrap bg-transparent text-left text-[10px] font-semibold text-[var(--text)] outline-none"
+                    >
+                      已绑定参考图
+                    </button>
+                  ) : (
+                    <input
+                      aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
+                      value={
+                        isLibraryBoundMedia
+                          ? ""
+                          : node.mediaUrl.startsWith("blob:")
+                            ? ""
+                            : node.mediaUrl
+                      }
+                      {...FIELDS.saveCanvas.nodes.mediaUrl}
+                      autoFocus={isLibraryBoundMedia && linkEditing}
+                      placeholder={isLibraryBoundMedia ? "粘贴新链接替换…" : "粘贴链接…"}
+                      onBlur={() => {
+                        if (isLibraryBoundMedia) setLinkEditing(false);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && isLibraryBoundMedia) setLinkEditing(false);
+                      }}
+                      onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
+                    />
+                  )}
+                  {isLibraryBoundMedia && linkEditing && (
+                    <button
+                      type="button"
+                      aria-label={`清除 ${node.title} 已绑定的参考图链接`}
+                      onClick={() => {
+                        onPatch(node.id, { mediaUrl: "", posterUrl: "", thumbUrl: "", localOnly: false, status: "draft" });
+                        setLinkEditing(false);
+                      }}
+                      className="shrink-0 whitespace-nowrap rounded-full bg-white/10 px-1.5 text-[9.5px] font-semibold text-[var(--dim)]"
+                    >
+                      清除
+                    </button>
+                  )}
                 </label>
                 <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)} className="canvas-gen-chip">
                   <IconUpload size={11} /> 上传
@@ -10865,6 +10914,74 @@ export function CanvasWorkspace({
       return run();
     },
     [askConfirm],
+  );
+
+  // v0.14.12 参考库 · 合成台 → 画布：同款三视图 / 自由组合合成
+  // 参考图（我的照片 / 人像 / 服装 / 姿势 / 角色卡）真实上传或直接用参考库 HD 图，
+  // 自动创建 muse-image-2.0 图片节点并立即开始生成。
+  const composeAtlasGenerate = useCallback(
+    async (req: PoseAtlasComposeRequest) => {
+      if (!req.slots.length) throw new Error("至少需要一个参考素材");
+      if (stateRef.current.nodes.length + req.slots.length + 2 > 490) {
+        throw new Error("这张画布节点快满了，换一张画布再合成。");
+      }
+      const origin = toolChainOrigin();
+      const stamp = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+      const refNodes: CanvasNode[] = [];
+      let x = origin.x;
+      for (const slot of req.slots) {
+        let url = slot.imageUrl || "";
+        let thumbUrl = slot.thumbUrl || "";
+        if (!url && slot.file) {
+          const up = await uploadToSpace(slot.file);
+          url = up.url;
+          thumbUrl = up.thumbUrl || "";
+        }
+        if (!url) continue;
+        const refNode = blankNode("image", x, origin.y, {
+          title: `${slot.title} · ${stamp}`.slice(0, 40),
+          content: slot.prompt,
+          mediaUrl: url,
+          thumbUrl,
+          status: "done",
+          aspect: "3:4",
+          asset: true,
+          genKind: "image",
+          genModel: MUSE_IMAGE2_MODEL_ID,
+        });
+        refNodes.push(refNode);
+        x += nodeW(refNode) + 120;
+      }
+      if (!refNodes.length) {
+        throw new Error("参考素材没有成功准备好（检查上传网络再试）");
+      }
+      const targetNode = blankNode("image", x, origin.y, {
+        title: `${req.title} · ${stamp}`.slice(0, 40),
+        content: req.prompt,
+        aspect: req.aspect,
+        genKind: "image",
+        genModel: MUSE_IMAGE2_MODEL_ID,
+        count: 1,
+      });
+      const edges = refNodes.map((r) => ({ id: uid(), from: r.id, to: targetNode.id }));
+      addNodes([...refNodes, targetNode], edges, true);
+      setSelectedIds([targetNode.id]);
+      window.setTimeout(() => locateNodeRef.current?.(targetNode), 80);
+      await withGenerateGate(
+        1,
+        "生成前确认",
+        `将用 Muse Image 2（muse-image-2.0）生成「${req.title}」，附 ${refNodes.length} 张参考图。确认开始？`,
+        async () => {
+          await handleGenerate(targetNode, refNodes);
+        },
+      );
+      showToast(
+        req.mode === "three-view"
+          ? "同款三视图已送入画布并开始生成（Muse Image 2）"
+          : "自由组合合成已送入画布并开始生成（Muse Image 2）",
+      );
+    },
+    [addNodes, handleGenerate, showToast, toolChainOrigin, uploadToSpace, withGenerateGate],
   );
 
   // 电商工坊 (2026-12-20 全面优化）: two input modes, one chain.
@@ -17639,6 +17756,7 @@ export function CanvasWorkspace({
         }
         onAddToCanvas={addPoseAtlasToCanvas}
         onFillSelected={fillSelectedNodeFromPoseAtlas}
+        onComposeGenerate={composeAtlasGenerate}
         showToast={showToast}
       />
 

@@ -1,5 +1,9 @@
 // v0.14.3 — Native Canvas 「视频复刻」 Crystal-clear Liquid Glass modal
 // (v0.14.4: restyled to light clear glass over the desert-dunes wallpaper).
+// v0.14.12 — 3-in-1 powerhouse: 自动拆镜时间轴（逐镜缩略图 / 机位·动作·构图 /
+// 仅重做这一段 / 锁定不重跑 / 拆分·合并·切点微调）+ 参考库联动（角色卡 /
+// 服装 / 姿势含 Depth / 人像）+ 热舞卡点（BPM / 拍点 / 重拍坠落 + 节奏卡点 /
+// 锁脸一致性强化 / 多段首尾衔接）。
 //
 // Works from three entry points:
 //   • Home screen 2×2 「视频复刻」 tile
@@ -15,6 +19,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { api } from "./api";
 import { fileToBase64 } from "./standalone/client";
+import { PoseAtlasModal, type PoseAtlasPick } from "./PoseAtlasModal";
+import {
+  ATLAS_KIND_LABEL,
+  type AtlasKind,
+} from "./standalone/poseAtlas";
 import {
   ABSTRACT_TRANSLATIONS,
   MUSE_PITFALLS,
@@ -24,18 +33,34 @@ import {
   buildReplicaNodeSpecs,
   buildReplicaPromptPack,
   buildTargetedRework,
+  captureShotThumb,
   emptyReplicaAnalysis,
+  formatShotClock,
+  formatShotRange,
+  generationSegmentsFromShots,
+  mergeShotsWithNext,
+  resizeShotBoundary,
+  snapShotsToBeats,
+  splitShotAt,
   type ReplicaAnalysis,
   type ReplicaBuildPayload,
+  type ReplicaFlags,
   type ReplicaIssue,
   type ReplicaMode,
   type ReplicaPromptPack,
+  type ReplicaReferenceInfo,
+  type ReplicaSegment,
+  type ReplicaShot,
 } from "./standalone/videoReplica";
 import {
   IconCheck,
+  IconClapper,
   IconCopy,
   IconImage,
+  IconLock,
+  IconMusic,
   IconSparkles,
+  IconUnlock,
   IconUpload,
   IconVideo,
   IconWand,
@@ -135,6 +160,17 @@ export function VideoReplicaModal({
   const [reworkIssue, setReworkIssue] = useState<ReplicaIssue>("push-in");
   const [reworkRange, setReworkRange] = useState("");
   const [reworkText, setReworkText] = useState("");
+  // v0.14.12 — shot timeline / 参考库 / 卡点状态
+  const [shots, setShots] = useState<ReplicaShot[]>([]);
+  const [showShotGrid, setShowShotGrid] = useState(false);
+  const [reworkOnlyShot, setReworkOnlyShot] = useState<number | null>(null);
+  const [flags, setFlags] = useState<ReplicaFlags>({
+    beatSync: false,
+    faceLock: true,
+    continuity: true,
+  });
+  const [atlasPick, setAtlasPick] = useState<PoseAtlasPick | null>(null);
+  const [atlasPickerKind, setAtlasPickerKind] = useState<AtlasKind | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const faceInputRef = useRef<HTMLInputElement | null>(null);
   const objectUrlRef = useRef<string>("");
@@ -153,6 +189,11 @@ export function VideoReplicaModal({
     }
     setFaceFile(null);
     setFacePreview("");
+    setShots([]);
+    setShowShotGrid(false);
+    setReworkOnlyShot(null);
+    setAtlasPick(null);
+    setAtlasPickerKind(null);
     if (initialVideoUrl) {
       setVideoUrl(initialVideoUrl);
       setVideoName(initialVideoTitle || "画布视频");
@@ -161,10 +202,12 @@ export function VideoReplicaModal({
       analyzeVideoSource(initialVideoUrl, { fileName: initialVideoTitle || "画布视频" })
         .then((res) => {
           setAnalysis(res);
+          setShots(res.shots ?? []);
           setAnalysisError("");
         })
         .catch((err: unknown) => {
           setAnalysis(null);
+          setShots([]);
           setAnalysisError(err instanceof Error ? err.message : "分析失败，试试上传本地视频文件。");
         })
         .finally(() => setAnalyzing(false));
@@ -179,11 +222,14 @@ export function VideoReplicaModal({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        if (atlasPickerKind != null) return; // PoseAtlasModal closes itself first
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, onClose, atlasPickerKind]);
 
   useEffect(
     () => () => {
@@ -199,14 +245,18 @@ export function VideoReplicaModal({
     setVideoUrl(url);
     setVideoName(file.name);
     setAnalysis(null);
+    setShots([]);
+    setReworkOnlyShot(null);
     setAnalysisError("");
     setReworkText("");
     setAnalyzing(true);
     try {
       const res = await analyzeVideoSource(file, { fileName: file.name });
       setAnalysis(res);
+      setShots(res.shots ?? []);
     } catch (err) {
       setAnalysis(null);
+      setShots([]);
       setAnalysisError(err instanceof Error ? err.message : "分析失败，换一个 MP4/MOV/WebM 试试。");
     } finally {
       setAnalyzing(false);
@@ -220,10 +270,33 @@ export function VideoReplicaModal({
     }
     if (facePreview) URL.revokeObjectURL(facePreview);
     setFaceError("");
+    setAtlasPick(null);
     setFaceFile(file);
     setFacePreview(URL.createObjectURL(file));
     setFaceSwap(true);
   };
+
+  const aspectInfo = analysis ?? emptyReplicaAnalysis();
+  const aspectLabel = aspectInfo.aspectLabel;
+  const aspectRatio = aspectInfo.aspectRatio;
+
+  // v0.14.12: shot timeline → ≤10 s generation segments (keeps shot no. + lock).
+  const effectiveSegments: ReplicaSegment[] = useMemo(() => {
+    if (shots.length) return generationSegmentsFromShots(shots);
+    return analysis?.segments ?? [];
+  }, [shots, analysis]);
+
+  const referenceInfo: ReplicaReferenceInfo | null = useMemo(() => {
+    if (atlasPick) {
+      return {
+        source: "atlas",
+        kindLabel: ATLAS_KIND_LABEL[atlasPick.kind],
+        title: atlasPick.title,
+        prompt: atlasPick.prompt,
+      };
+    }
+    return faceFile ? { source: "face" } : null;
+  }, [atlasPick, faceFile]);
 
   const pack: ReplicaPromptPack | null = useMemo(() => {
     if (!analysis || !analysis.duration) return null;
@@ -231,9 +304,14 @@ export function VideoReplicaModal({
       mode,
       analysis,
       faceSwap,
-      faceRefName: faceFile?.name,
+      faceRefName: faceFile?.name ?? (atlasPick ? `参考库·${atlasPick.title}` : undefined),
+      segments: effectiveSegments.length ? effectiveSegments : undefined,
+      flags,
+      reference: referenceInfo,
+      reworkOnlyShot,
     });
-  }, [analysis, mode, faceSwap, faceFile]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis, mode, faceSwap, faceFile, atlasPick, shots, flags, reworkOnlyShot, effectiveSegments, referenceInfo]);
 
   const doCopy = async (key: string, text: string) => {
     const ok = await copyText(text);
@@ -241,8 +319,13 @@ export function VideoReplicaModal({
     window.setTimeout(() => setCopied((cur) => (cur === key ? null : cur)), 1600);
   };
 
+  const hasReference = faceSwap && Boolean(faceFile || atlasPick);
+
   const uploadFaceRef = async (): Promise<string> => {
-    if (!faceSwap || !faceFile) return "";
+    if (!faceSwap) return "";
+    // 参考库选图：直接用真实 HD 图 URL，无需再上传。
+    if (atlasPick) return atlasPick.imageUrl;
+    if (!faceFile) return "";
     setFaceUploading(true);
     setFaceError("");
     try {
@@ -263,10 +346,10 @@ export function VideoReplicaModal({
     setBuildError("");
     try {
       let faceRefUrl = "";
-      if (faceSwap && faceFile) {
+      if (hasReference) {
         faceRefUrl = await uploadFaceRef();
         if (!faceRefUrl) {
-          setBuildError("换脸参考图没传上去：检查网络或取消换脸再试。");
+          setBuildError("参考图没传上去：检查网络或取消参考图再试。");
           setBuilding(false);
           return;
         }
@@ -281,8 +364,19 @@ export function VideoReplicaModal({
         mode,
         faceSwap: Boolean(faceSwap && faceRefUrl),
         faceRefUrl,
-        faceRefName: faceFile?.name ?? "",
+        faceRefName: atlasPick ? `参考库·${atlasPick.title}` : faceFile?.name ?? "",
         title,
+        segments: effectiveSegments.length ? effectiveSegments : undefined,
+        reworkOnlyShot,
+        atlasRef: atlasPick
+          ? {
+              kindLabel: ATLAS_KIND_LABEL[atlasPick.kind],
+              title: atlasPick.title,
+              prompt: atlasPick.prompt,
+              imageUrl: atlasPick.imageUrl,
+              thumbUrl: atlasPick.thumbnailUrl,
+            }
+          : null,
       };
       await onBuild(payload);
       onClose();
@@ -299,27 +393,107 @@ export function VideoReplicaModal({
       issue: reworkIssue,
       timeRange: reworkRange,
       mode,
-      analysis,
+      analysis: effectiveSegments.length ? { ...analysis, segments: effectiveSegments } : analysis,
       previousPrompt: pack?.planA ?? "",
       faceSwap,
     });
     setReworkText(res.patch);
   };
 
+  // ---- v0.14.12 shot timeline actions ----
+  const toggleShotLock = (idx: number) => {
+    setShots((prev) =>
+      prev.map((s, i) => (i === idx ? { ...s, locked: !s.locked } : s)),
+    );
+  };
+
+  const toggleReworkShot = (shotNo: number) => {
+    const s = shots.find((x) => x.index === shotNo);
+    if (!s) return;
+    if (reworkOnlyShot === shotNo) {
+      setReworkOnlyShot(null);
+      return;
+    }
+    setReworkOnlyShot(shotNo);
+    setReworkRange(`第 ${s.index} 段 · ${formatShotRange(s.start, s.end)}（${s.duration.toFixed(1)}s）`);
+    setReworkText("");
+  };
+
+  const splitShot = (idx: number) => {
+    const s = shots[idx];
+    if (!s) return;
+    const mid = (s.start + s.end) / 2;
+    const next = splitShotAt(shots, idx, mid, aspectLabel, aspectRatio);
+    if (next === shots) return;
+    setShots(next);
+    const created = next[idx + 1];
+    if (created && videoUrl) {
+      void captureShotThumb(videoUrl, Math.max(0.02, created.start + 0.02)).then((t) => {
+        if (!t.thumbDataUrl) return;
+        setShots((cur) => cur.map((x) => (x.index === created.index ? { ...x, ...t } : x)));
+      });
+    }
+  };
+
+  const mergeShot = (idx: number) => {
+    setShots((prev) => mergeShotsWithNext(prev, idx, aspectLabel, aspectRatio));
+  };
+
+  const tweakCut = (idx: number, value: number) => {
+    setShots((prev) => resizeShotBoundary(prev, idx, value, aspectLabel, aspectRatio));
+  };
+
+  const toggleFlag = (key: keyof ReplicaFlags) => {
+    const turningOn = !flags[key];
+    if (
+      key === "beatSync" &&
+      turningOn &&
+      analysis &&
+      analysis.audioBeats.length > 0 &&
+      shots.length > 1
+    ) {
+      setShots((cur) => snapShotsToBeats(cur, analysis.audioBeats, aspectLabel, aspectRatio));
+    }
+    setFlags((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleAtlasPick = (pick: PoseAtlasPick) => {
+    if (facePreview) URL.revokeObjectURL(facePreview);
+    setFaceFile(null);
+    setFacePreview("");
+    setFaceError("");
+    setAtlasPick(pick);
+    setFaceSwap(true);
+    setAtlasPickerKind(null);
+  };
+
   if (!open) return null;
 
   const usedAnalysis = analysis ?? emptyReplicaAnalysis();
+  const lockedCount = shots.filter((s) => s.locked).length;
   const nodePreview = pack && analysis ? buildReplicaNodeSpecs({
     pack,
     analysis,
     mode,
-    faceSwap: Boolean(faceSwap && faceFile),
-    faceRefUrl: faceSwap && faceFile ? "pending-upload" : "",
-    faceRefName: faceFile?.name ?? "",
+    faceSwap: Boolean(hasReference),
+    faceRefUrl: hasReference ? (atlasPick ? atlasPick.imageUrl : "pending-upload") : "",
+    faceRefName: atlasPick ? `参考库·${atlasPick.title}` : faceFile?.name ?? "",
     title: "preview",
+    segments: effectiveSegments.length ? effectiveSegments : undefined,
+    reworkOnlyShot,
+    atlasRef: atlasPick
+      ? {
+          kindLabel: ATLAS_KIND_LABEL[atlasPick.kind],
+          title: atlasPick.title,
+          prompt: atlasPick.prompt,
+          imageUrl: atlasPick.imageUrl,
+          thumbUrl: atlasPick.thumbnailUrl,
+        }
+      : null,
   }) : null;
 
   return (
+    <>
     <div
       className="lg-modal-scrim fixed inset-0 z-[80] flex items-center justify-center p-3"
       role="presentation"
@@ -341,7 +515,7 @@ export function VideoReplicaModal({
               <IconVideo size={17} /> 视频复刻
             </h2>
             <p className="mt-0.5 text-[10.5px] leading-tight text-white/55">
-              1 段视频一键同款 / 换脸 · 10% 网格拆解 · 定向返工
+              自动拆镜逐段重做 · 参考库联动 · BPM 卡点锁脸防崩
             </p>
           </div>
           <button
@@ -390,6 +564,7 @@ export function VideoReplicaModal({
               <div className="flex items-center gap-2.5 rounded-[18px] border border-white/[0.10] bg-white/[0.05] p-2">
                 <video
                   src={videoUrl}
+                  poster={analysis?.shots?.[0]?.thumbDataUrl || analysis?.keyframes?.[0]?.dataUrl || undefined}
                   muted
                   playsInline
                   preload="metadata"
@@ -496,6 +671,64 @@ export function VideoReplicaModal({
                 {faceSwap ? "已开启" : "未开启"}
               </span>
             </button>
+            {/* v0.14.12: 参考库一次性槽位（角色卡 / 服装 / 姿势含 Depth / 人像） */}
+            <div className="replica-atlas-slots" role="group" aria-label="从参考库选参考图">
+              {(
+                [
+                  ["character", "选角色卡"],
+                  ["costume", "选服装"],
+                  ["pose", "选姿势（含 Depth）"],
+                  ["portrait", "选人像"],
+                ] as Array<[AtlasKind, string]>
+              ).map(([kind, label]) => (
+                <button
+                  key={kind}
+                  type="button"
+                  aria-label={label}
+                  data-replica-atlas-slot={kind}
+                  aria-pressed={atlasPick?.kind === kind}
+                  onClick={() => setAtlasPickerKind(kind)}
+                  className={`replica-atlas-slot ${atlasPick?.kind === kind ? "is-active" : ""}`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {atlasPick && (
+              <div className="replica-atlas-picked" data-replica-atlas-picked={atlasPick.kind}>
+                <img
+                  src={atlasPick.thumbnailUrl || atlasPick.imageUrl}
+                  alt={`参考库参考图：${atlasPick.title}`}
+                  className="h-10 w-10 shrink-0 rounded-[10px] object-cover ring-1 ring-white/25"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[11.5px] font-semibold text-white">
+                    {ATLAS_KIND_LABEL[atlasPick.kind]} · {atlasPick.title}
+                  </p>
+                  <p className="line-clamp-2 text-[9.5px] leading-snug text-white/55">
+                    {atlasPick.prompt}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-col gap-1">
+                  <button
+                    type="button"
+                    aria-label="更换参考库参考图"
+                    onClick={() => setAtlasPickerKind(atlasPick.kind)}
+                    className="min-h-7 whitespace-nowrap rounded-full border border-white/15 px-2.5 text-[10px] font-semibold text-white/75"
+                  >
+                    换图
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="清除参考库参考图"
+                    onClick={() => setAtlasPick(null)}
+                    className="min-h-7 whitespace-nowrap rounded-full border border-white/15 px-2.5 text-[10px] font-semibold text-white/60"
+                  >
+                    清除
+                  </button>
+                </div>
+              </div>
+            )}
             {facePreview ? (
               <div className="flex w-full min-w-0 items-center gap-2 rounded-2xl border border-white/20 bg-white/[0.05] px-3 py-2">
                 <img
@@ -535,7 +768,274 @@ export function VideoReplicaModal({
             </p>
           )}
 
-          {/* 4) Analysis + 10% grid preview */}
+          {/* 4b) v0.14.12 自动拆镜 · 逐段重做 */}
+          <section
+            aria-label="自动拆镜时间轴"
+            data-replica-timeline="true"
+            className="rounded-[18px] border border-white/[0.10] bg-white/[0.04] p-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[12px] font-bold text-white">
+                <IconClapper size={13} /> 自动拆镜 · 逐段重做
+              </span>
+              <span
+                className="rounded-full bg-white/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-white/70"
+                data-replica-shot-count={shots.length}
+              >
+                {shots.length ? `${shots.length} 镜` : "待检测"}
+              </span>
+              <span className="flex-1" />
+              <button
+                type="button"
+                aria-label="切换 10% 构图网格"
+                aria-pressed={showShotGrid}
+                data-replica-shot-grid={showShotGrid ? "on" : "off"}
+                onClick={() => setShowShotGrid((v) => !v)}
+                className={`min-h-7 shrink-0 whitespace-nowrap rounded-full border px-2 text-[10px] font-semibold transition ${
+                  showShotGrid
+                    ? "border-white/45 bg-white/20 text-white"
+                    : "border-white/15 bg-white/[0.05] text-white/65"
+                }`}
+              >
+                {showShotGrid ? "10% 网格 · 开" : "10% 网格"}
+              </button>
+            </div>
+            {reworkOnlyShot != null && (
+              <div
+                className="replica-rework-only mt-1.5 flex items-center gap-2 rounded-[12px] bg-[#0A84FF]/15 px-2 py-1"
+                role="status"
+                data-replica-rework-only={reworkOnlyShot}
+              >
+                <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-white">
+                  仅重做镜头 {reworkOnlyShot} · 其余镜头保留原片
+                </span>
+                <button
+                  type="button"
+                  aria-label="取消仅重做这一段"
+                  onClick={() => setReworkOnlyShot(null)}
+                  className="min-h-6 shrink-0 rounded-full border border-white/20 px-2 text-[9.5px] font-semibold text-white/75"
+                >
+                  取消
+                </button>
+              </div>
+            )}
+            {shots.length === 0 ? (
+              <p className="mt-1.5 text-[10px] leading-snug text-white/50">
+                {analyzing
+                  ? "正在逐帧检测镜头切点…"
+                  : "上传视频后自动检测镜头切点：每镜首帧缩略图 / 时长 / 机位·动作·构图提示词。"}
+              </p>
+            ) : (
+              <div className="replica-shot-list mt-2 flex flex-col gap-1" role="list" aria-label="镜头列表">
+                {shots.map((s, idx) => (
+                  <article
+                    key={`${s.index}-${s.start}`}
+                    role="listitem"
+                    className={`replica-shot-card rounded-[14px] border p-1 ${
+                      s.locked
+                        ? "is-locked border-amber-300/35 bg-amber-200/[0.08]"
+                        : "border-white/[0.10] bg-white/[0.04]"
+                    }`}
+                    data-replica-shot={s.index}
+                    data-shot-locked={s.locked ? "true" : "false"}
+                    data-shot-start={s.start}
+                    data-shot-end={s.end}
+                  >
+                    <div className="flex min-w-0 items-start gap-2">
+                      <figure className="shrink-0">
+                        <img
+                          src={
+                            showShotGrid
+                              ? s.gridThumbUrl || s.thumbDataUrl
+                              : s.thumbDataUrl || s.gridThumbUrl
+                          }
+                          alt={`镜头 ${s.index} 首帧${showShotGrid ? "（10% 构图网格）" : ""}`}
+                          className="h-[54px] w-[40px] rounded-[10px] border border-white/20 object-cover"
+                          data-shot-thumb="true"
+                          data-grid={showShotGrid ? "on" : "off"}
+                        />
+                      </figure>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[11.5px] font-bold text-white">镜头 {s.index}</span>
+                          <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold text-white/65">
+                            {formatShotRange(s.start, s.end)} · {s.duration.toFixed(1)}s
+                          </span>
+                          {s.locked && (
+                            <span className="rounded-full bg-amber-300/25 px-1.5 py-0.5 text-[9px] font-bold text-amber-100">
+                              锁定不重跑
+                            </span>
+                          )}
+                        </div>
+                        <p className="replica-shot-line" data-shot-prompt="camera">
+                          <b>机位</b>
+                          {s.prompt.camera}
+                        </p>
+                        <p className="replica-shot-line" data-shot-prompt="action">
+                          <b>动作</b>
+                          {s.prompt.action}
+                        </p>
+                        <p className="replica-shot-line" data-shot-prompt="composition">
+                          <b>构图</b>
+                          {s.prompt.composition}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="replica-shot-actions mt-1.5 flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`仅重做镜头 ${s.index}`}
+                        aria-pressed={reworkOnlyShot === s.index}
+                        data-replica-rework-shot={s.index}
+                        onClick={() => toggleReworkShot(s.index)}
+                        className={`replica-shot-btn ${reworkOnlyShot === s.index ? "is-active" : ""}`}
+                      >
+                        {reworkOnlyShot === s.index ? "仅重做这一段 · 已选" : "仅重做这一段"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`锁定不重跑镜头 ${s.index}`}
+                        aria-pressed={s.locked}
+                        data-replica-lock-shot={s.index}
+                        onClick={() => toggleShotLock(idx)}
+                        className={`replica-shot-btn inline-flex items-center gap-1 ${s.locked ? "is-locked" : ""}`}
+                      >
+                        {s.locked ? <IconLock size={10} /> : <IconUnlock size={10} />}
+                        {s.locked ? "已锁定" : "锁定不重跑"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`拆分镜头 ${s.index}`}
+                        data-replica-split-shot={s.index}
+                        onClick={() => splitShot(idx)}
+                        className="replica-shot-btn"
+                      >
+                        拆分
+                      </button>
+                      {idx < shots.length - 1 && (
+                        <button
+                          type="button"
+                          aria-label={`镜头 ${s.index} 与下一镜合并`}
+                          data-replica-merge-shot={s.index}
+                          onClick={() => mergeShot(idx)}
+                          className="replica-shot-btn"
+                        >
+                          合并下一镜
+                        </button>
+                      )}
+                    </div>
+                    {idx < shots.length - 1 && (
+                      <label className="replica-cut-row mt-1 flex items-center gap-1.5 text-[9.5px] text-white/55">
+                        <span className="shrink-0">切点微调</span>
+                        <input
+                          type="range"
+                          aria-label={`微调镜头 ${s.index} 切点`}
+                          data-replica-cut-slider={s.index}
+                          min={Number((s.start + 0.2).toFixed(2))}
+                          max={Number(((shots[idx + 1]?.end ?? s.end) - 0.2).toFixed(2))}
+                          step={0.1}
+                          value={s.end}
+                          onChange={(e) => tweakCut(idx, Number(e.target.value))}
+                        />
+                        <span className="w-[36px] shrink-0 text-right tabular-nums">
+                          {formatShotClock(s.end)}
+                        </span>
+                      </label>
+                    )}
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 4c) v0.14.12 热舞卡点 / BPM 节拍分析 & 锁脸防崩增强 */}
+          <section
+            aria-label="热舞卡点与节拍分析"
+            data-replica-beat="true"
+            className="rounded-[18px] border border-white/[0.10] bg-white/[0.04] p-2"
+          >
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[12px] font-bold text-white">
+                <IconMusic size={13} /> 热舞卡点 · 节拍分析
+              </span>
+              {analysis?.audioBpm ? (
+                <span
+                  className="replica-bpm-pill rounded-full bg-[#0A84FF]/20 px-2 py-0.5 text-[10px] font-bold text-[#0A84FF]"
+                  data-replica-bpm={analysis.audioBpm}
+                >
+                  {analysis.audioBpm} BPM
+                </span>
+              ) : (
+                <span className="rounded-full bg-white/10 px-1.5 py-0.5 text-[9.5px] text-white/55">
+                  {analysis ? (analysis.hasAudio === false ? "无音轨" : "未检测到节拍") : "待分析"}
+                </span>
+              )}
+            </div>
+            {analysis ? (
+              analysis.hasAudio === false ? (
+                <p className="mt-1 text-[10px] leading-snug text-white/55">
+                  原片无音轨：已跳过 BPM / 拍点分析（节奏卡点模式会按切点卡点，不虚构 BPM）。
+                </p>
+              ) : analysis.audioBpm || analysis.audioBeats.length > 0 ? (
+                <>
+                  <p
+                    className="mt-1 text-[10px] leading-snug text-white/65"
+                    data-replica-beats={analysis.audioBeats.length}
+                  >
+                    拍点：
+                    {analysis.audioBeats
+                      .slice(0, 8)
+                      .map((t) => `${t.toFixed(2)}s`)
+                      .join(" / ")}
+                    {analysis.audioBeats.length > 8 ? " …" : ""}
+                  </p>
+                  <p
+                    className="mt-0.5 text-[10px] leading-snug text-white/65"
+                    data-replica-drops={analysis.audioDrops.length}
+                  >
+                    重拍坠落：
+                    {analysis.audioDrops.length
+                      ? analysis.audioDrops.map((t) => `${t.toFixed(1)}s`).join(" / ")
+                      : "未检测到明显重拍"}
+                  </p>
+                </>
+              ) : (
+                <p className="mt-1 text-[10px] leading-snug text-white/55">
+                  未检测到稳定节拍 / 浏览器无法解码音轨（已优雅降级，不影响其他功能）。
+                </p>
+              )
+            ) : (
+              <p className="mt-1 text-[10px] leading-snug text-white/50">
+                上传视频后自动用 Web Audio 分析 BPM / 拍点 / 重拍坠落。
+              </p>
+            )}
+            <div className="replica-flags mt-1.5 flex flex-wrap gap-1" role="group" aria-label="增强开关">
+              {(
+                [
+                  ["beatSync", "节奏卡点模式", "拍点对齐切点与动作"],
+                  ["faceLock", "锁脸一致性强化", "防五官漂移 / 融化"],
+                  ["continuity", "多段首尾衔接", "上段末帧接续下一段"],
+                ] as Array<[keyof ReplicaFlags, string, string]>
+              ).map(([key, label, hint]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(flags[key])}
+                  aria-label={label}
+                  title={hint}
+                  data-replica-flag={key}
+                  onClick={() => toggleFlag(key)}
+                  className={`replica-flag-btn ${flags[key] ? "is-on" : ""}`}
+                >
+                  <span className="replica-flag-dot" aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {/* 4d) Analysis + 10% grid preview */}
           <section aria-label="原片拆解" className="rounded-[18px] border border-white/[0.10] bg-white/[0.04] p-2.5">
             <div className="flex items-center gap-2">
               <span className="text-[12px] font-bold text-white">原片拆解</span>
@@ -655,7 +1155,13 @@ export function VideoReplicaModal({
             <p className="-mt-1 px-0.5 text-[10px] leading-snug text-white/45">
               将自动创建 {nodePreview.nodes.length} 个节点并连线：原片拆解速览 → 干净首帧（Muse Image 2）→{" "}
               {nodePreview.videoIndices.length} 个 Muse Video 2 复刻节点
-              {faceSwap && faceFile ? "（附换脸参考图）" : ""}
+              {atlasPick
+                ? `（附参考库参考图 · ${ATLAS_KIND_LABEL[atlasPick.kind]}）`
+                : faceSwap && faceFile
+                  ? "（附换脸参考图）"
+                  : ""}
+              {lockedCount ? ` · 已锁定 ${lockedCount} 镜保留原片` : ""}
+              {reworkOnlyShot != null ? ` · 仅重做镜头 ${reworkOnlyShot}` : ""}
             </p>
           )}
 
@@ -784,5 +1290,16 @@ export function VideoReplicaModal({
         </div>
       </div>
     </div>
+    {/* v0.14.12: 参考库 picker (renders above the 视频复刻 sheet, z-index 90) */}
+    <PoseAtlasModal
+      open={atlasPickerKind != null}
+      onClose={() => setAtlasPickerKind(null)}
+      selectedNode={null}
+      onAddToCanvas={() => {}}
+      onFillSelected={() => {}}
+      pickerKind={atlasPickerKind}
+      onPick={handleAtlasPick}
+    />
+    </>
   );
 }

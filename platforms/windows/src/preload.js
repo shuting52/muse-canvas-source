@@ -16,6 +16,20 @@ contextBridge.exposeInMainWorld("MuseDesktop", {
   fetchWithCookie: (url, optionsJson) => ipcRenderer.invoke("muse-fetch-with-cookie", url, optionsJson),
   licensePost: (url, bodyJson) => ipcRenderer.invoke("license-post", url, bodyJson),
   getLicenseMachine: () => ipcRenderer.invoke("license-machine"),
+  // v0.14.12 客户端下载: in-app direct download (no browser, no repo URL in UI).
+  downloadClientPackage: (kind) => ipcRenderer.invoke("client-download", kind),
+  onClientDownloadProgress: (cb) => {
+    if (typeof cb !== "function") return;
+    const listener = (_event, payloadJson) => {
+      try {
+        cb(payloadJson);
+      } catch {
+        /* ignore callback errors */
+      }
+    };
+    ipcRenderer.on("client-download-progress", listener);
+    return () => ipcRenderer.removeListener("client-download-progress", listener);
+  },
   onAuthChanged: (cb) => {
     if (typeof cb !== "function") return;
     const listener = (_event, status) => {

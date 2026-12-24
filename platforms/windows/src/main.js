@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, shell, ipcMain, session } = require("electron");
+const { app, BrowserWindow, Menu, dialog, shell, ipcMain, session, net } = require("electron");
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
@@ -734,7 +734,7 @@ function licensePostJson(url, bodyJson) {
             "Content-Type": "application/json",
             Accept: "application/json",
             "Content-Length": Buffer.byteLength(body),
-            "User-Agent": "MuseCanvasWindows/0.14.11",
+            "User-Agent": "MuseCanvasWindows/0.14.12",
           },
           timeout: 12000,
         },
@@ -768,6 +768,76 @@ function licensePostJson(url, bodyJson) {
 }
 ipcMain.handle("license-post", async (_event, url, bodyJson) => licensePostJson(url, bodyJson));
 ipcMain.handle("license-machine", async () => JSON.stringify(licenseMachineIdentity()));
+
+// v0.14.12 客户端下载（应用内直下，不跳浏览器、不暴露仓库地址）：
+// downloads the Android APK or the Windows installer into the OS Downloads
+// folder and streams progress back to the page via 「client-download-progress」.
+const CLIENT_DOWNLOAD_URLS = {
+  android: "https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk",
+  windows: "https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe",
+};
+ipcMain.handle("client-download", async (event, kind) => {
+  const k = kind === "windows" ? "windows" : "android";
+  const url = CLIENT_DOWNLOAD_URLS[k];
+  const fileName = k === "android" ? "muse-canvas.apk" : "MuseCanvasWindows.exe";
+  const send = (payload) => {
+    try {
+      event.sender.send("client-download-progress", JSON.stringify(payload));
+    } catch {
+      /* window closed */
+    }
+  };
+  try {
+    const dir = app.getPath("downloads");
+    fs.mkdirSync(dir, { recursive: true });
+    const basePath = path.join(dir, fileName);
+    const outPath = fs.existsSync(basePath)
+      ? path.join(dir, fileName.replace(/(\.[^.]+)$/, `-${Date.now()}$1`))
+      : basePath;
+    await new Promise((resolve, reject) => {
+      const req = net.request({ url, redirect: "follow" });
+      req.on("response", (res) => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          reject(new Error(`下载服务器返回 ${res.statusCode}`));
+          return;
+        }
+        const total = Number(res.headers["content-length"]) || 0;
+        let done = 0;
+        let lastPct = -1;
+        const file = fs.createWriteStream(outPath);
+        res.on("data", (chunk) => {
+          file.write(chunk);
+          done += chunk.length;
+          const pct = total > 0 ? Math.min(99, Math.floor((done * 100) / total)) : -1;
+          if (pct !== lastPct) {
+            lastPct = pct;
+            send({ kind: k, progress: pct, status: "downloading", message: "正在下载…" });
+          }
+        });
+        res.on("end", () => file.end(() => resolve()));
+        res.on("error", (e) => {
+          file.destroy();
+          reject(e);
+        });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    send({
+      kind: k,
+      progress: 100,
+      status: "done",
+      message: `已保存到系统「下载」文件夹：${outPath}`,
+      savedPath: outPath,
+    });
+    return JSON.stringify({ ok: true, kind: k, savedPath: outPath });
+  } catch (e) {
+    const msg = (e && e.message) || "下载失败";
+    send({ kind: k, progress: 0, status: "error", message: msg });
+    return JSON.stringify({ ok: false, kind: k, error: msg });
+  }
+});
 
 ipcMain.handle("muse-fetch", async (_event, url, optionsJson) => museFetchJson(url, optionsJson));
 ipcMain.handle("muse-fetch-with-cookie", async (_event, url, optionsJson) =>

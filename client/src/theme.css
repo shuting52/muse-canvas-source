@@ -4919,3 +4919,440 @@ select.canvas-gen-chip option {
     animation: none;
   }
 }
+
+/* ================================================================== */
+/* v0.14.12 — 视频复刻 3-in-1 全家桶 + 客户端下载 modal              */
+/* ================================================================== */
+
+/* 参考库 one-tap slots inside 视频复刻 face/subject area */
+.lg-app .replica-atlas-slots {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+.lg-app .replica-atlas-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 30px;
+  padding: 2px 2px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.42);
+  color: #1f3b5c;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.08;
+  white-space: normal;
+  word-break: keep-all;
+  overflow: hidden;
+  transition: background-color 0.16s ease, transform 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .replica-atlas-slot:active {
+  transform: scale(0.96);
+}
+.lg-app .replica-atlas-slot.is-active {
+  background: linear-gradient(180deg, #5ac8fa 0%, #0a84ff 100%);
+  border-color: rgba(255, 255, 255, 0.55);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(10, 132, 255, 0.28);
+}
+.lg-app .replica-atlas-picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(10, 132, 255, 0.3);
+  background: rgba(255, 255, 255, 0.42);
+}
+
+/* Shot timeline cards */
+.lg-app .replica-shot-card {
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .replica-shot-line {
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 1.28;
+  color: #3f4756;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.lg-app .replica-shot-line b {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: rgba(10, 132, 255, 0.12);
+  color: #0a6fd6;
+  font-size: 8.5px;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+.lg-app .replica-shot-btn {
+  min-height: 24px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.52);
+  color: #374151;
+  font-size: 9.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .replica-shot-btn:active {
+  transform: scale(0.95);
+}
+.lg-app .replica-shot-btn.is-active {
+  border-color: rgba(10, 132, 255, 0.55);
+  background: linear-gradient(180deg, #5ac8fa 0%, #0a84ff 100%);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(10, 132, 255, 0.26);
+}
+.lg-app .replica-shot-btn.is-locked {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(251, 191, 36, 0.28);
+  color: #92400e;
+}
+.lg-app .replica-cut-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  height: 16px;
+  accent-color: #0a84ff;
+}
+
+/* Beat flags */
+.lg-app .replica-flag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.42);
+  color: #3f4756;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-app .replica-flag-btn:active {
+  transform: scale(0.96);
+}
+.lg-app .replica-flag-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+.lg-app .replica-flag-btn.is-on {
+  border-color: rgba(10, 132, 255, 0.45);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(214, 233, 255, 0.5) 100%);
+  color: #0a6fd6;
+  box-shadow: 0 4px 12px rgba(0, 122, 255, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+}
+.lg-app .replica-flag-btn.is-on .replica-flag-dot {
+  background: #0a84ff;
+  box-shadow: 0 0 6px rgba(10, 132, 255, 0.7);
+}
+
+/* 参考库 picker hint + primary grow button */
+.pose-atlas-picker-hint {
+  margin: 6px 0 0;
+  padding: 5px 9px;
+  border-radius: 12px;
+  background: rgba(10, 132, 255, 0.1);
+  border: 1px solid rgba(10, 132, 255, 0.2);
+  color: #1f4f86;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.pose-atlas-btn-grow {
+  flex: 1;
+}
+
+/* 客户端下载 modal (v0.14.12) */
+.client-download-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: inherit;
+  text-align: left;
+  transition: background-color 0.16s ease, transform 0.14s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.client-download-row:active {
+  transform: scale(0.99);
+}
+.client-download-row:disabled {
+  opacity: 0.75;
+}
+.client-download-progress {
+  margin-top: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+.client-download-progress > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #33a8ff, #0f7af5);
+  transition: width 0.2s ease;
+}
+.client-download-status {
+  margin-top: 10px;
+  padding: 7px 11px;
+  border-radius: 14px;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+  color: #a7f3d0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.client-download-status.is-error {
+  background: rgba(244, 63, 94, 0.14);
+  border-color: rgba(244, 63, 94, 0.32);
+  color: #fecdd3;
+}
+
+/* v0.14.12 — 参考库 → 合成台（同款三视图 / 自由组合合成） */
+.pose-compose-controls {
+  padding: 8px 12px 0;
+}
+.pose-compose-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+}
+.pose-compose-mode-btn {
+  min-height: 30px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: #3f4756;
+  font-size: 11.5px;
+  font-weight: 700;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.pose-compose-mode-btn:active {
+  transform: scale(0.97);
+}
+.pose-compose-mode-btn.is-active {
+  background: linear-gradient(180deg, #5ac8fa 0%, #0a84ff 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(10, 132, 255, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+.pose-compose-picking {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border-radius: 12px;
+  background: rgba(10, 132, 255, 0.1);
+  border: 1px solid rgba(10, 132, 255, 0.22);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #1f4f86;
+}
+.pose-compose-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pose-compose-lead {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #3f4756;
+}
+.pose-compose-lead b {
+  color: #0a6fd6;
+}
+.pose-compose-slot {
+  padding: 7px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background: rgba(255, 255, 255, 0.4);
+}
+.pose-compose-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.pose-compose-slot-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #111827;
+}
+.pose-compose-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  min-height: 18px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #5b6475;
+}
+.pose-compose-tag.is-required {
+  background: rgba(10, 132, 255, 0.14);
+  color: #0a6fd6;
+}
+.pose-compose-upload,
+.pose-compose-pick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 12px;
+  border: 1px dashed rgba(10, 132, 255, 0.36);
+  background: rgba(255, 255, 255, 0.46);
+  color: #1f3b5c;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  transition: transform 0.14s ease, background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+.pose-compose-pick {
+  border-style: solid;
+  border-color: rgba(15, 23, 42, 0.1);
+}
+.pose-compose-upload:active,
+.pose-compose-pick:active {
+  transform: scale(0.98);
+}
+.pose-compose-slot-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+.pose-compose-photo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.pose-compose-photo-img {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  background: rgba(15, 23, 42, 0.08);
+  flex-shrink: 0;
+}
+.pose-compose-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.55);
+  color: #374151;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.pose-compose-preview-wrap {
+  margin-top: 2px;
+  padding: 7px 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(15, 23, 42, 0.05);
+}
+.pose-compose-preview-label {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #111827;
+}
+.pose-compose-preview-meta {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #0a6fd6;
+}
+.pose-compose-preview {
+  margin: 5px 0 0;
+  max-height: 132px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #1f2937;
+  scrollbar-width: none;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+.pose-compose-preview::-webkit-scrollbar {
+  display: none;
+}
+.pose-compose-error {
+  margin: 4px 0 0;
+  padding: 5px 9px;
+  border-radius: 12px;
+  background: rgba(244, 63, 94, 0.12);
+  color: #b91c1c;
+  font-size: 10.5px;
+}
+
+/* v0.14.12 — sleek compact node quick-add 「+」 button (30px, crisp thin +) */
+.node-quick-add {
+  box-shadow:
+    0 4px 12px rgba(15, 23, 42, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.88) !important;
+  border-color: rgba(255, 255, 255, 0.8) !important;
+}
+.node-quick-add svg {
+  stroke-width: 1.45;
+}
+
+/* v0.14.12 — library-bound link chip keeps the full 「已绑定参考图」 label visible */
+.canvas-gen-link.is-bound {
+  flex: 1 0 92px;
+  min-width: 92px;
+  max-width: 120px;
+  gap: 2px;
+  padding: 0 6px;
+}
+.canvas-gen-link.is-bound > span:first-child {
+  display: none;
+}
+.canvas-gen-link.is-bound [data-library-bound-link] {
+  font-size: 10px;
+  letter-spacing: -0.01em;
+}

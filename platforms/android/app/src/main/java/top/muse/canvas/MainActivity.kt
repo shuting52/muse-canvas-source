@@ -12,6 +12,7 @@ package top.muse.canvas
 
 import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -315,6 +316,24 @@ class MainActivity : ComponentActivity() {
 
             @android.webkit.JavascriptInterface
             fun getVersionCode(): Int = BuildConfig.VERSION_CODE
+
+            /**
+             * v0.14.12 客户端下载: direct in-app download of the Android APK
+             * (kind="android") or the Windows installer (kind="windows").
+             * Uses Android DownloadManager (system notification + public
+             * Downloads folder) and streams progress to
+             * `window.__museClientDownloadProgress(json)` — never opens an
+             * external browser and never exposes the repository URL.
+             */
+            @android.webkit.JavascriptInterface
+            fun downloadClientPackage(kind: String): String =
+                runCatching { startClientPackageDownload(kind) }
+                    .getOrElse { e ->
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", e.message ?: "无法开始下载")
+                            .toString()
+                    }
 
             /** Save exported JSON backups into the device Downloads folder. */
             @android.webkit.JavascriptInterface
@@ -985,6 +1004,225 @@ class MainActivity : ComponentActivity() {
             out.absolutePath
         }
         runOnUiThread { toast("已导出备份：$path") }
+    }
+
+    /**
+     * v0.14.12 客户端下载: resolve the release URL + saved file name for the
+     * requested client kind (never displayed in the Web UI).
+     */
+    private fun clientDownloadTarget(kind: String): Pair<String, String> =
+        if (kind == "windows") {
+            "https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe" to
+                "MuseCanvasWindows.exe"
+        } else {
+            "https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk" to
+                "muse-canvas-v${BuildConfig.VERSION_NAME}.apk"
+        }
+
+    private fun dispatchClientDownloadProgress(
+        kind: String,
+        progress: Int,
+        status: String,
+        message: String = "",
+        savedPath: String = "",
+    ) {
+        val payload = JSONObject()
+            .put("kind", kind)
+            .put("progress", progress)
+            .put("status", status)
+            .put("message", message)
+            .apply { if (savedPath.isNotEmpty()) put("savedPath", savedPath) }
+        val jsArg = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            try {
+                webView.evaluateJavascript(
+                    "window.__museClientDownloadProgress && window.__museClientDownloadProgress($jsArg)",
+                    null,
+                )
+            } catch (_: Exception) {
+                /* page may be gone */
+            }
+            when (status) {
+                "done" -> toast(message.ifBlank { "已保存到系统「下载」文件夹" })
+                "error" -> toast("下载失败：${message.ifBlank { "未知错误" }}")
+            }
+        }
+    }
+
+    private fun startClientPackageDownload(kind: String): String {
+        val normKind = if (kind == "windows") "windows" else "android"
+        val (url, fileName) = clientDownloadTarget(normKind)
+        val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        if (dm != null) {
+            try {
+                val mime = if (normKind == "windows") {
+                    "application/octet-stream"
+                } else {
+                    "application/vnd.android.package-archive"
+                }
+                val req = DownloadManager.Request(Uri.parse(url))
+                    .setTitle(fileName)
+                    .setDescription("Muse无限画布 客户端下载")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    .setMimeType(mime)
+                val id = dm.enqueue(req)
+                dispatchClientDownloadProgress(normKind, -1, "downloading", "已加入系统下载")
+                thread {
+                    var lastPct = -1
+                    while (true) {
+                        try {
+                            Thread.sleep(500)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        val cursor = try {
+                            dm.query(DownloadManager.Query().setFilterById(id))
+                        } catch (_: Exception) {
+                            null
+                        } ?: break
+                        try {
+                            if (!cursor.moveToFirst()) break
+                            val status = cursor.getInt(
+                                cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS),
+                            )
+                            val done = cursor.getLong(
+                                cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                            )
+                            val total = cursor.getLong(
+                                cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
+                            )
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                dispatchClientDownloadProgress(
+                                    normKind,
+                                    100,
+                                    "done",
+                                    "已保存到系统「下载」文件夹：下载/$fileName",
+                                    "下载/$fileName",
+                                )
+                                break
+                            }
+                            if (status == DownloadManager.STATUS_FAILED) {
+                                val reason = cursor.getInt(
+                                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON),
+                                )
+                                dispatchClientDownloadProgress(
+                                    normKind,
+                                    0,
+                                    "error",
+                                    "系统下载失败（code $reason）",
+                                )
+                                break
+                            }
+                            val pct = if (total > 0) {
+                                ((done * 100) / total).toInt().coerceIn(0, 99)
+                            } else {
+                                -1
+                            }
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                dispatchClientDownloadProgress(normKind, pct, "downloading", "正在下载…")
+                            }
+                        } finally {
+                            cursor.close()
+                        }
+                    }
+                }
+                return JSONObject()
+                    .put("ok", true)
+                    .put("kind", normKind)
+                    .put("fileName", fileName)
+                    .toString()
+            } catch (_: Exception) {
+                // fall through to the in-app stream fallback
+            }
+        }
+        thread { streamClientPackageToDownloads(normKind, url, fileName) }
+        return JSONObject()
+            .put("ok", true)
+            .put("kind", normKind)
+            .put("fileName", fileName)
+            .toString()
+    }
+
+    /** Fallback: background HTTP stream to public Downloads with progress callbacks. */
+    private fun streamClientPackageToDownloads(kind: String, url: String, fileName: String) {
+        var uri: Uri? = null
+        try {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            try {
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 20000
+                conn.readTimeout = 60000
+                val code = conn.responseCode
+                if (code !in 200..299) throw Exception("下载服务器返回 $code")
+                val total = conn.contentLengthLong
+                val mime = if (kind == "windows") {
+                    "application/octet-stream"
+                } else {
+                    "application/vnd.android.package-archive"
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    }
+                    uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: throw IllegalStateException("无法在下载目录创建文件")
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        copyStreamWithProgress(conn.inputStream, out, total, kind)
+                    } ?: throw IllegalStateException("无法写入下载目录")
+                } else {
+                    val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                        ?: File(filesDir, "downloads")
+                    dir.mkdirs()
+                    val f = File(dir, fileName)
+                    FileOutputStream(f).use { out ->
+                        copyStreamWithProgress(conn.inputStream, out, total, kind)
+                    }
+                }
+                dispatchClientDownloadProgress(
+                    kind,
+                    100,
+                    "done",
+                    "已保存到系统「下载」文件夹：下载/$fileName",
+                    "下载/$fileName",
+                )
+            } finally {
+                conn.disconnect()
+            }
+        } catch (e: Exception) {
+            try {
+                uri?.let { contentResolver.delete(it, null, null) }
+            } catch (_: Exception) {
+                /* ignore cleanup errors */
+            }
+            dispatchClientDownloadProgress(kind, 0, "error", e.message ?: "下载失败")
+        }
+    }
+
+    private fun copyStreamWithProgress(
+        input: java.io.InputStream,
+        out: java.io.OutputStream,
+        total: Long,
+        kind: String,
+    ) {
+        val buf = ByteArray(64 * 1024)
+        var done = 0L
+        var lastPct = -1
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            done += n
+            val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 99) else -1
+            if (pct != lastPct) {
+                lastPct = pct
+                dispatchClientDownloadProgress(kind, pct, "downloading", "正在下载…")
+            }
+        }
+        out.flush()
     }
 
     /**

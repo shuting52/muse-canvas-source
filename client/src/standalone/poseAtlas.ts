@@ -1184,3 +1184,105 @@ export function clearPoseAtlasCache(): void {
     /* ignore */
   }
 }
+
+// ------------------------------------------------------------------ 合成台 (v0.14.12)
+// 同款三视图 / 自由组合合成（人像 + 服装 + 姿势 + 角色卡）提示词构建器。
+
+export type AtlasComposeSourceInfo = {
+  source: "photo" | "atlas";
+  title?: string;
+  prompt?: string;
+  useDepth?: boolean;
+};
+
+export type AtlasThreeViewInput = {
+  characterRef?: { title: string; prompt: string } | null;
+};
+
+export type AtlasMixInput = {
+  portrait?: AtlasComposeSourceInfo | null;
+  outfit?: AtlasComposeSourceInfo | null;
+  pose?: AtlasComposeSourceInfo | null;
+  character?: AtlasComposeSourceInfo | null;
+};
+
+/** Mode A · 同款三视图：我的照片 → 3:2 角色设定卡（三视图 + 单品拆解 + 5 色色卡）。 */
+export function buildAtlasThreeViewPrompt(input: AtlasThreeViewInput): string {
+  const ref = input.characterRef;
+  return [
+    "【同款三视图 · 角色设定卡｜3:2 横版】",
+    "以「我的照片」作为唯一人物身份锚：严格保持我的照片中的面部五官、脸型、眼型、鼻梁、唇形、发型、神态与肤色，是同一个人；不要换脸、不要瘦脸滤镜、不要过度磨皮。",
+    "",
+    "输出一张 3:2 横版角色设定卡（浅色干净纯色背景，统一柔光，无文字、无水印、无 Logo、无边框）：",
+    "① 左侧约 60%：同一人物的「正面 / 侧面（90°） / 背面」三视图完整全身站立，头顶到脚底完整入画、不裁切，自然放松站姿，三视图中的服装、发型、身形比例完全一致；",
+    "② 右侧约 40%：服装单品拆解与材质特写——外套 / 内搭 / 下装 / 鞋履 / 配饰分件平铺，写实呈现面料纹理、缝线、纽扣与光泽；",
+    "③ 右下方：5 色色卡（从服装主色中提取 5 个纯色色块并排，不写文字）；",
+    "④ 画质：写实棚拍级质感，自然皮肤纹理与毛孔、真实布料垂坠，光影统一；",
+    "⑤ 严格禁止：文字、数字、标签、水印、Logo、签名、边框、多手指、肢体穿模、改变人物身份。",
+    ...(ref
+      ? [
+          "",
+          `【参考角色卡版式 · ${ref.title}】`,
+          "仅参考它的版式构图、分栏比例、画风质感与配色氛围；人物身份必须换成「我的照片」里的人。",
+          ref.prompt,
+        ]
+      : []),
+  ].join("\n");
+}
+
+/** Mode B · 自由组合合成（任意子集：人像 + 服装 + 姿势 + 角色卡风格）。 */
+export function buildAtlasMixPrompt(input: AtlasMixInput): string {
+  const { portrait, outfit, pose, character } = input;
+  const lines: string[] = ["【自由组合合成｜写实成片】"];
+  if (!portrait && !outfit && !pose && !character) {
+    return "【自由组合合成】先上传「我的照片」或从 人像 / 服装 / 姿势 / 角色卡 中选用参考素材，提示词会自动生成。";
+  }
+  lines.push("把以下参考素材整合为一张写实成片，各槽位按下面的优先级生效：");
+  if (portrait) {
+    lines.push(
+      "",
+      "【人物身份锁 · 我的照片 / 人像】",
+      portrait.source === "atlas" && portrait.prompt
+        ? portrait.prompt
+        : `严格保持「${portrait.title || "我的照片"}」中人物的面部五官、脸型、眼型、鼻梁、唇形、发型、神态与肤色一致，是同一个人；不要换脸、不要过度磨皮。`,
+    );
+  }
+  if (outfit) {
+    lines.push(
+      "",
+      "【服装替换 · 服装参考】",
+      outfit.source === "atlas" && outfit.prompt
+        ? outfit.prompt
+        : `把人物服装换成「${outfit.title || "上传的服装参考"}」中的款式、配色、面料与细节，保持自然垂坠与真实褶皱。`,
+      "服装替换只改穿搭，不改变人物身份与脸型。",
+    );
+  }
+  if (pose) {
+    const depthNote =
+      pose.source === "atlas" && pose.useDepth
+        ? "以 Depth 深度图为准锁定人体比例、景别与前后遮挡关系；"
+        : "";
+    lines.push(
+      "",
+      "【姿势与构图 · 姿势参考（含 Depth）】",
+      depthNote +
+        (pose.source === "atlas" && pose.prompt
+          ? pose.prompt
+          : `按「${pose.title || "上传的姿势参考"}」的姿势、肢体朝向、镜头景别与构图复现，手部五指自然、肢体不穿模、脚底不打滑。`),
+      "人物身份与服装仍按上面的槽位执行，姿势只决定动作、角度与构图。",
+    );
+  }
+  if (character) {
+    lines.push(
+      "",
+      "【角色卡风格 · 可选】",
+      character.prompt || `参考「${character.title || "角色卡"}」的画风与质感氛围。`,
+      "仅参考画风质感与版式氛围，不替换人物身份。",
+    );
+  }
+  lines.push(
+    "",
+    "【成片要求】写实摄影质感，自然皮肤纹理与细微毛孔，柔和清晰的主光，背景干净，构图完整不裁切；禁止文字、字幕、水印、Logo、边框、多手指、肢体穿模、换脸、五官漂移与塑料磨皮。",
+  );
+  return lines.join("\n");
+}

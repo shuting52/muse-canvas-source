@@ -31,6 +31,9 @@ import {
   IconLayers,
   IconSearch,
   IconSparkles,
+  IconTrash,
+  IconUpload,
+  IconUser,
   IconX,
 } from "./icons";
 import {
@@ -44,7 +47,9 @@ import {
   atlasItemTitle,
   atlasKindHint,
   atlasNodeTitle,
+  buildAtlasMixPrompt,
   buildAtlasPrompt,
+  buildAtlasThreeViewPrompt,
   getPoseAtlasStats,
   mergeAtlasFacets,
   searchPoseAtlas,
@@ -72,6 +77,39 @@ export interface PoseAtlasSelectedNode {
   type: string;
   locked: boolean;
 }
+
+/** v0.14.12 — 合成台：一个参考槽（本地照片或参考库选用）。 */
+export type PoseAtlasComposeSlot = {
+  role: "face" | "portrait" | "outfit" | "pose" | "characterRef" | "character";
+  title: string;
+  prompt: string;
+  imageUrl?: string;
+  thumbUrl?: string;
+  file?: File;
+  useDepth?: boolean;
+};
+
+/** v0.14.12 — 合成台：一键送入画布并生成（muse-image-2.0）。 */
+export type PoseAtlasComposeRequest = {
+  mode: "three-view" | "mix";
+  title: string;
+  prompt: string;
+  aspect: "16:9" | "9:16";
+  slots: PoseAtlasComposeSlot[];
+};
+
+type AtlasTab = AtlasKind | "compose";
+type ComposeMode = "three-view" | "mix";
+type ComposePickTarget = "characterRef" | "portrait" | "costume" | "pose" | "character";
+type ComposePhoto = { file: File; previewUrl: string; name: string };
+
+const COMPOSE_USE_LABEL: Record<ComposePickTarget, string> = {
+  characterRef: "选用为角色卡版式",
+  portrait: "选用为人像",
+  costume: "选用为服装参考",
+  pose: "选用为姿势参考",
+  character: "选用为角色卡风格",
+};
 
 export function makeAtlasPick(item: AtlasItem, useDepth: boolean): PoseAtlasPick {
   const { imageUrl, thumbnailUrl } = atlasImageUrls(item, useDepth);
@@ -269,6 +307,9 @@ export function PoseAtlasModal({
   onAddToCanvas,
   onFillSelected,
   showToast,
+  pickerKind = null,
+  onPick,
+  onComposeGenerate,
 }: {
   open: boolean;
   onClose: () => void;
@@ -276,8 +317,35 @@ export function PoseAtlasModal({
   onAddToCanvas: (pick: PoseAtlasPick) => void;
   onFillSelected: (pick: PoseAtlasPick) => void;
   showToast?: (msg: string) => void;
+  /** v0.14.12: picker mode used inside 视频复刻 — opens on this tab. */
+  pickerKind?: AtlasKind | null;
+  /** v0.14.12: picker mode callback — selecting fills the 视频复刻 reference slot. */
+  onPick?: (pick: PoseAtlasPick) => void;
+  /** v0.14.12 合成台: 一键送入画布并生成（muse-image-2.0）。 */
+  onComposeGenerate?: (req: PoseAtlasComposeRequest) => Promise<void> | void;
 }): ReactElement | null {
-  const [tab, setTab] = useState<AtlasKind>("character");
+  const picker = Boolean(onPick);
+  const [tab, setTab] = useState<AtlasTab>("character");
+  const pickerKindRef = useRef<AtlasKind | null>(null);
+  // ---- v0.14.12 合成台 state ----
+  const [composeMode, setComposeMode] = useState<ComposeMode>("three-view");
+  const [composeFace, setComposeFace] = useState<ComposePhoto | null>(null);
+  const [composeFaceRef, setComposeFaceRef] = useState<PoseAtlasPick | null>(null);
+  const [composePortrait, setComposePortrait] = useState<PoseAtlasPick | null>(null);
+  const [composePortraitPhoto, setComposePortraitPhoto] = useState<ComposePhoto | null>(null);
+  const [composeCostume, setComposeCostume] = useState<PoseAtlasPick | null>(null);
+  const [composeCostumePhoto, setComposeCostumePhoto] = useState<ComposePhoto | null>(null);
+  const [composePose, setComposePose] = useState<PoseAtlasPick | null>(null);
+  const [composePosePhoto, setComposePosePhoto] = useState<ComposePhoto | null>(null);
+  const [composeCharacter, setComposeCharacter] = useState<PoseAtlasPick | null>(null);
+  const [composePickTarget, setComposePickTarget] = useState<ComposePickTarget | null>(null);
+  const [composeBusy, setComposeBusy] = useState(false);
+  const [composeError, setComposeError] = useState("");
+  const composePhotoUrlsRef = useRef<string[]>([]);
+  const composeFaceInputRef = useRef<HTMLInputElement | null>(null);
+  const composePortraitInputRef = useRef<HTMLInputElement | null>(null);
+  const composeCostumeInputRef = useRef<HTMLInputElement | null>(null);
+  const composePoseInputRef = useRef<HTMLInputElement | null>(null);
   const [safeMode, setSafeMode] = useState(true);
   const [tabs, setTabs] = useState<Record<AtlasKind, TabState>>(initialTabs);
   const [stats, setStats] = useState<AtlasStats | null>(null);
@@ -394,6 +462,34 @@ export function PoseAtlasModal({
     [],
   );
 
+  // v0.14.12 picker mode: jump to the requested library tab on open.
+  useEffect(() => {
+    if (!open) {
+      pickerKindRef.current = null;
+      return;
+    }
+    if (pickerKind && pickerKindRef.current !== pickerKind) {
+      pickerKindRef.current = pickerKind;
+      setTab(pickerKind);
+      setDetail(null);
+    }
+  }, [open, pickerKind]);
+
+  // v0.14.12 compose: revoke local photo preview URLs on unmount.
+  useEffect(
+    () => () => {
+      for (const u of composePhotoUrlsRef.current) {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          /* ignore */
+        }
+      }
+      composePhotoUrlsRef.current = [];
+    },
+    [],
+  );
+
   // Open: try MCP stats once per mount; load the active tab's first page.
   useEffect(() => {
     if (!open) {
@@ -411,6 +507,7 @@ export function PoseAtlasModal({
           /* fallback facets will fill chips as tabs load */
         });
     }
+    if (tab === "compose") return;
     const cur = tabsRef.current[tab];
     if (!cur.loaded && !cur.loading) void fetchTab(tab, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -481,9 +578,10 @@ export function PoseAtlasModal({
   );
 
   const switchTab = useCallback(
-    (kind: AtlasKind): void => {
+    (kind: AtlasKind | "compose"): void => {
       setTab(kind);
       setDetail(null);
+      if (kind === "compose") return;
       const cur = tabsRef.current[kind];
       if (!cur.loaded && !cur.loading) void fetchTab(kind, false);
     },
@@ -522,7 +620,7 @@ export function PoseAtlasModal({
       }
       return nextTabs;
     });
-    void fetchTab(tab, false, { items: [], total: 0 }, next);
+    if (tab !== "compose") void fetchTab(tab, false, { items: [], total: 0 }, next);
   }, [fetchTab, tab]);
 
   const openDetail = useCallback((item: AtlasItem): void => {
@@ -533,8 +631,9 @@ export function PoseAtlasModal({
     setCopied(false);
   }, []);
 
-  const active = tabs[tab];
-  const chipRows = useMemo(() => atlasChipRows(tab, stats), [tab, stats]);
+  const activeKind: AtlasKind = tab === "compose" ? "character" : tab;
+  const active = tabs[activeKind];
+  const chipRows = useMemo(() => atlasChipRows(activeKind, stats), [activeKind, stats]);
 
   const tabCount = useCallback(
     (kind: AtlasKind): number | null => {
@@ -568,6 +667,223 @@ export function PoseAtlasModal({
     [showToast],
   );
 
+  // ---- v0.14.12 合成台 helpers ----
+  const makeComposePhoto = useCallback((file: File): ComposePhoto => {
+    const previewUrl = URL.createObjectURL(file);
+    composePhotoUrlsRef.current.push(previewUrl);
+    return { file, previewUrl, name: file.name };
+  }, []);
+
+  const dropComposePhoto = (cur: ComposePhoto | null) => {
+    if (!cur) return;
+    try {
+      URL.revokeObjectURL(cur.previewUrl);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const enterComposePick = (target: ComposePickTarget, kind: AtlasKind) => {
+    setComposeError("");
+    setComposePickTarget(target);
+    switchTab(kind);
+  };
+
+  const applyComposePick = (pick: PoseAtlasPick) => {
+    const target = composePickTarget;
+    if (!target) return;
+    if (target === "characterRef") setComposeFaceRef(pick);
+    else if (target === "portrait") {
+      dropComposePhoto(composePortraitPhoto);
+      setComposePortraitPhoto(null);
+      setComposePortrait(pick);
+    } else if (target === "costume") {
+      dropComposePhoto(composeCostumePhoto);
+      setComposeCostumePhoto(null);
+      setComposeCostume(pick);
+    } else if (target === "pose") {
+      dropComposePhoto(composePosePhoto);
+      setComposePosePhoto(null);
+      setComposePose(pick);
+    } else if (target === "character") setComposeCharacter(pick);
+    setComposePickTarget(null);
+    setDetail(null);
+    setTab("compose");
+  };
+
+  const composePrompt = useMemo(() => {
+    if (composeMode === "three-view") {
+      return buildAtlasThreeViewPrompt({
+        characterRef: composeFaceRef
+          ? { title: composeFaceRef.title, prompt: composeFaceRef.prompt }
+          : null,
+      });
+    }
+    return buildAtlasMixPrompt({
+      portrait: composePortrait
+        ? { source: "atlas", title: composePortrait.title, prompt: composePortrait.prompt }
+        : composePortraitPhoto
+          ? { source: "photo", title: composePortraitPhoto.name }
+          : null,
+      outfit: composeCostume
+        ? { source: "atlas", title: composeCostume.title, prompt: composeCostume.prompt }
+        : composeCostumePhoto
+          ? { source: "photo", title: composeCostumePhoto.name }
+          : null,
+      pose: composePose
+        ? {
+            source: "atlas",
+            title: composePose.title,
+            prompt: composePose.prompt,
+            useDepth: composePose.useDepth,
+          }
+        : composePosePhoto
+          ? { source: "photo", title: composePosePhoto.name }
+          : null,
+      character: composeCharacter
+        ? { source: "atlas", title: composeCharacter.title, prompt: composeCharacter.prompt }
+        : null,
+    });
+  }, [
+    composeMode,
+    composeFaceRef,
+    composePortrait,
+    composePortraitPhoto,
+    composeCostume,
+    composeCostumePhoto,
+    composePose,
+    composePosePhoto,
+    composeCharacter,
+  ]);
+
+  const composeSlots = useMemo<PoseAtlasComposeSlot[]>(() => {
+    const slots: PoseAtlasComposeSlot[] = [];
+    if (composeMode === "three-view") {
+      if (composeFace) {
+        slots.push({
+          role: "face",
+          title: "我的照片（身份锁）",
+          prompt:
+            "用户上传的真实照片：以这张照片中人物的面部五官、脸型、发型、神态与肤色为唯一身份锚，严格保持是同一个人。",
+          file: composeFace.file,
+        });
+      }
+      if (composeFaceRef) {
+        slots.push({
+          role: "characterRef",
+          title: `参考角色卡版式 · ${composeFaceRef.title}`,
+          prompt: composeFaceRef.prompt,
+          imageUrl: composeFaceRef.imageUrl,
+          thumbUrl: composeFaceRef.thumbnailUrl,
+        });
+      }
+      return slots;
+    }
+    if (composePortrait) {
+      slots.push({
+        role: "portrait",
+        title: `人像 · ${composePortrait.title}`,
+        prompt: `人物身份锚（参考库人像）：${composePortrait.prompt}`,
+        imageUrl: composePortrait.imageUrl,
+        thumbUrl: composePortrait.thumbnailUrl,
+      });
+    } else if (composePortraitPhoto) {
+      slots.push({
+        role: "portrait",
+        title: `我的照片 · ${composePortraitPhoto.name}`,
+        prompt: "用户上传的真实照片：以这张照片中人物的面部五官、脸型、发型、神态为唯一身份锚，严格保持是同一个人。",
+        file: composePortraitPhoto.file,
+      });
+    }
+    if (composeCostume) {
+      slots.push({
+        role: "outfit",
+        title: `服装 · ${composeCostume.title}`,
+        prompt: `服装参考（参考库服装）：${composeCostume.prompt}`,
+        imageUrl: composeCostume.imageUrl,
+        thumbUrl: composeCostume.thumbnailUrl,
+      });
+    } else if (composeCostumePhoto) {
+      slots.push({
+        role: "outfit",
+        title: `服装参考 · ${composeCostumePhoto.name}`,
+        prompt: "用户上传的服装参考图：把人物服装换成参考中的款式、配色、面料与细节。",
+        file: composeCostumePhoto.file,
+      });
+    }
+    if (composePose) {
+      slots.push({
+        role: "pose",
+        title: `姿势${composePose.useDepth ? "（Depth 深度图）" : ""} · ${composePose.title}`,
+        prompt: `姿势参考（参考库姿势${composePose.useDepth ? " · Depth 深度图" : ""}）：${composePose.prompt}`,
+        imageUrl: composePose.imageUrl,
+        thumbUrl: composePose.thumbnailUrl,
+        useDepth: composePose.useDepth,
+      });
+    } else if (composePosePhoto) {
+      slots.push({
+        role: "pose",
+        title: `姿势参考 · ${composePosePhoto.name}`,
+        prompt: "用户上传的姿势参考图：按参考图的姿势、肢体朝向、镜头景别与构图复现。",
+        file: composePosePhoto.file,
+      });
+    }
+    if (composeCharacter) {
+      slots.push({
+        role: "character",
+        title: `角色卡风格 · ${composeCharacter.title}`,
+        prompt: `角色卡风格参考：${composeCharacter.prompt}`,
+        imageUrl: composeCharacter.imageUrl,
+        thumbUrl: composeCharacter.thumbnailUrl,
+      });
+    }
+    return slots;
+  }, [
+    composeMode,
+    composeFace,
+    composeFaceRef,
+    composePortrait,
+    composePortraitPhoto,
+    composeCostume,
+    composeCostumePhoto,
+    composePose,
+    composePosePhoto,
+    composeCharacter,
+  ]);
+
+  const handleComposeGenerate = async (): Promise<void> => {
+    if (composeBusy || !onComposeGenerate) return;
+    if (composeMode === "three-view" && !composeFace) {
+      setComposeError("先上传「我的照片」作为身份锚");
+      return;
+    }
+    if (!composeSlots.length) {
+      setComposeError("先上传照片或从参考库选用至少一个素材");
+      return;
+    }
+    setComposeBusy(true);
+    setComposeError("");
+    try {
+      await onComposeGenerate({
+        mode: composeMode,
+        title: composeMode === "three-view" ? "同款三视图 · 角色设定卡" : "自由组合合成",
+        prompt: composePrompt,
+        aspect: composeMode === "three-view" ? "16:9" : "9:16",
+        slots: composeSlots,
+      });
+      showToast?.(
+        composeMode === "three-view"
+          ? "同款三视图已送入画布并开始生成（muse-image-2.0）"
+          : "自由组合合成已送入画布并开始生成（muse-image-2.0）",
+      );
+      onClose();
+    } catch (e) {
+      setComposeError(e instanceof Error ? e.message : "送入画布失败，请重试");
+    } finally {
+      setComposeBusy(false);
+    }
+  };
+
   if (!open) return null;
 
   const detailUrls = detail ? atlasImageUrls(detail, useDepth) : null;
@@ -585,6 +901,8 @@ export function PoseAtlasModal({
       className="lg-modal-scrim fixed inset-0 z-[80] flex items-center justify-center p-3"
       role="presentation"
       data-pose-atlas-modal="true"
+      data-pose-atlas-picker={picker ? "true" : undefined}
+      style={picker ? { zIndex: 90 } : undefined}
       onClick={onClose}
     >
       <div
@@ -613,12 +931,18 @@ export function PoseAtlasModal({
           )}
           <div className="min-w-0 flex-1">
             <h2 className="lg-modal-title">
-              {detail ? atlasItemTitle(detail) : "参考库"}
+              {detail ? atlasItemTitle(detail) : tab === "compose" ? "合成台" : "参考库"}
             </h2>
             <p className="pose-atlas-sub">
-              {detail
-                ? `${ATLAS_KIND_LABEL[detail.type]} · POSE & CHARACTER Atlas`
-                : "POSE & CHARACTER Atlas · 角色卡 / 姿势 / 服装 / 人像"}
+              {picker
+                ? detail
+                  ? `从参考库选用 · ${ATLAS_KIND_LABEL[detail.type]}`
+                  : `从参考库选择 · ${ATLAS_KIND_LABEL[activeKind]}`
+                : detail
+                  ? `${ATLAS_KIND_LABEL[detail.type]} · POSE & CHARACTER Atlas`
+                  : tab === "compose"
+                    ? "POSE & CHARACTER Atlas · 同款三视图 / 自由组合合成"
+                    : "POSE & CHARACTER Atlas · 角色卡 / 姿势 / 服装 / 人像"}
             </p>
           </div>
           <button
@@ -631,28 +955,610 @@ export function PoseAtlasModal({
           </button>
         </div>
 
+        {/* ---------- v0.14.12 合成台 (5th tab: 同款三视图 / 自由组合合成) ---------- */}
+        {tab === "compose" && (
+          <>
+            <div className="pose-atlas-controls pose-compose-controls">
+              <div className="pose-compose-modes" role="tablist" aria-label="合成模式">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composeMode === "three-view"}
+                  data-compose-mode="three-view"
+                  aria-label="同款三视图模式"
+                  onClick={() => {
+                    setComposeMode("three-view");
+                    setComposeError("");
+                  }}
+                  className={`pose-compose-mode-btn ${composeMode === "three-view" ? "is-active" : ""}`}
+                >
+                  同款三视图
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={composeMode === "mix"}
+                  data-compose-mode="mix"
+                  aria-label="自由组合合成模式"
+                  onClick={() => {
+                    setComposeMode("mix");
+                    setComposeError("");
+                  }}
+                  className={`pose-compose-mode-btn ${composeMode === "mix" ? "is-active" : ""}`}
+                >
+                  自由组合合成
+                </button>
+              </div>
+            </div>
+            <div className="lg-modal-body pose-atlas-body pose-compose-body">
+              {composeMode === "three-view" ? (
+                <>
+                  <p className="pose-compose-lead">
+                    上传 1 张「我的照片」，自动生成 <b>3:2 横版角色设定卡</b>：正面 / 侧面 / 背面完整全身三视图 +
+                    右侧服装单品拆解与材质特写 + 5 色色卡，严格保持我的照片面部五官 / 发型 / 神态一致，无文字水印。
+                  </p>
+                  <input
+                    ref={composeFaceInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传我的照片（相册）"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      dropComposePhoto(composeFace);
+                      setComposeFace(makeComposePhoto(f));
+                      setComposeError("");
+                    }}
+                  />
+                  <div className="pose-compose-slot" data-compose-slot="face">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">① 上传我的照片</span>
+                      <span className="pose-compose-tag is-required">必选 · 身份锚</span>
+                    </div>
+                    {composeFace ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composeFace.previewUrl}
+                          alt="我的照片预览"
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          {composeFace.name}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="换成另一张我的照片"
+                          onClick={() => composeFaceInputRef.current?.click()}
+                          className="pose-compose-mini-btn"
+                        >
+                          换图
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除我的照片"
+                          onClick={() => {
+                            dropComposePhoto(composeFace);
+                            setComposeFace(null);
+                          }}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="上传我的照片"
+                        data-compose-upload="face"
+                        onClick={() => composeFaceInputRef.current?.click()}
+                        className="pose-compose-upload"
+                      >
+                        <IconUpload size={14} />
+                        <span>上传我的照片（相册 / 拍照）</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="pose-compose-slot" data-compose-slot="characterRef">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">② 参考角色卡版式</span>
+                      <span className="pose-compose-tag">可选</span>
+                    </div>
+                    {composeFaceRef ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composeFaceRef.thumbnailUrl || composeFaceRef.imageUrl}
+                          alt={`参考角色卡：${composeFaceRef.title}`}
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          角色卡 · {composeFaceRef.title}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换参考角色卡版式"
+                          onClick={() => enterComposePick("characterRef", "character")}
+                          className="pose-compose-mini-btn"
+                        >
+                          换一张
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除参考角色卡版式"
+                          onClick={() => setComposeFaceRef(null)}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="从角色卡选版式"
+                        data-compose-pick="characterRef"
+                        onClick={() => enterComposePick("characterRef", "character")}
+                        className="pose-compose-pick"
+                      >
+                        <IconLayers size={13} />
+                        <span>从「角色卡」选一版式</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="pose-compose-lead">
+                    自由组合（任意子集，可混搭）：<b>我的照片 / 人像</b> + <b>服装参考</b> + <b>姿势参考（含 Depth）</b> +{' '}
+                    <b>角色卡风格</b>（可选），自动拼成中文合成提示词。
+                  </p>
+                  <input
+                    ref={composePortraitInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传我的照片或人像"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      dropComposePhoto(composePortraitPhoto);
+                      setComposePortrait(null);
+                      setComposePortraitPhoto(makeComposePhoto(f));
+                      setComposeError("");
+                    }}
+                  />
+                  <div className="pose-compose-slot" data-compose-slot="portrait">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">① 我的照片 / 人像</span>
+                      <span className="pose-compose-tag">身份锁</span>
+                    </div>
+                    {composePortrait ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composePortrait.thumbnailUrl || composePortrait.imageUrl}
+                          alt={`人像：${composePortrait.title}`}
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          人像 · {composePortrait.title}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换人像参考"
+                          onClick={() => enterComposePick("portrait", "portrait")}
+                          className="pose-compose-mini-btn"
+                        >
+                          换一张
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除人像参考"
+                          onClick={() => setComposePortrait(null)}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : composePortraitPhoto ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composePortraitPhoto.previewUrl}
+                          alt="我的照片预览"
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          {composePortraitPhoto.name}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换我的照片或人像"
+                          onClick={() => composePortraitInputRef.current?.click()}
+                          className="pose-compose-mini-btn"
+                        >
+                          换图
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除我的照片或人像"
+                          onClick={() => {
+                            dropComposePhoto(composePortraitPhoto);
+                            setComposePortraitPhoto(null);
+                          }}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pose-compose-slot-actions">
+                        <button
+                          type="button"
+                          aria-label="上传我的照片或人像"
+                          data-compose-upload="portrait"
+                          onClick={() => composePortraitInputRef.current?.click()}
+                          className="pose-compose-pick"
+                        >
+                          <IconUpload size={13} />
+                          <span>上传我的照片</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="从人像库选"
+                          data-compose-pick="portrait"
+                          onClick={() => enterComposePick("portrait", "portrait")}
+                          className="pose-compose-pick"
+                        >
+                          <IconUser size={13} />
+                          <span>从「人像」选</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    ref={composeCostumeInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传服装参考图"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      dropComposePhoto(composeCostumePhoto);
+                      setComposeCostume(null);
+                      setComposeCostumePhoto(makeComposePhoto(f));
+                      setComposeError("");
+                    }}
+                  />
+                  <div className="pose-compose-slot" data-compose-slot="outfit">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">② 服装参考</span>
+                      <span className="pose-compose-tag">可选</span>
+                    </div>
+                    {composeCostume ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composeCostume.thumbnailUrl || composeCostume.imageUrl}
+                          alt={`服装：${composeCostume.title}`}
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          服装 · {composeCostume.title}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换服装参考"
+                          onClick={() => enterComposePick("costume", "costume")}
+                          className="pose-compose-mini-btn"
+                        >
+                          换一张
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除服装参考"
+                          onClick={() => setComposeCostume(null)}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : composeCostumePhoto ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composeCostumePhoto.previewUrl}
+                          alt="服装参考预览"
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          {composeCostumePhoto.name}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换服装参考图"
+                          onClick={() => composeCostumeInputRef.current?.click()}
+                          className="pose-compose-mini-btn"
+                        >
+                          换图
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除服装参考图"
+                          onClick={() => {
+                            dropComposePhoto(composeCostumePhoto);
+                            setComposeCostumePhoto(null);
+                          }}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pose-compose-slot-actions">
+                        <button
+                          type="button"
+                          aria-label="上传服装参考图"
+                          data-compose-upload="outfit"
+                          onClick={() => composeCostumeInputRef.current?.click()}
+                          className="pose-compose-pick"
+                        >
+                          <IconUpload size={13} />
+                          <span>上传服装</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="从服装库选"
+                          data-compose-pick="costume"
+                          onClick={() => enterComposePick("costume", "costume")}
+                          className="pose-compose-pick"
+                        >
+                          <IconLayers size={13} />
+                          <span>从「服装」选</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <input
+                    ref={composePoseInputRef}
+                    type="file"
+                    accept="image/*"
+                    aria-label="上传姿势参考图"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!f) return;
+                      dropComposePhoto(composePosePhoto);
+                      setComposePose(null);
+                      setComposePosePhoto(makeComposePhoto(f));
+                      setComposeError("");
+                    }}
+                  />
+                  <div className="pose-compose-slot" data-compose-slot="pose">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">③ 姿势参考（含 Depth）</span>
+                      <span className="pose-compose-tag">可选</span>
+                    </div>
+                    {composePose ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composePose.thumbnailUrl || composePose.imageUrl}
+                          alt={`姿势：${composePose.title}`}
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          姿势 · {composePose.title}
+                          {composePose.useDepth ? " · Depth" : ""}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换姿势参考"
+                          onClick={() => enterComposePick("pose", "pose")}
+                          className="pose-compose-mini-btn"
+                        >
+                          换一张
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除姿势参考"
+                          onClick={() => setComposePose(null)}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : composePosePhoto ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composePosePhoto.previewUrl}
+                          alt="姿势参考预览"
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          {composePosePhoto.name}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换姿势参考图"
+                          onClick={() => composePoseInputRef.current?.click()}
+                          className="pose-compose-mini-btn"
+                        >
+                          换图
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除姿势参考图"
+                          onClick={() => {
+                            dropComposePhoto(composePosePhoto);
+                            setComposePosePhoto(null);
+                          }}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="pose-compose-slot-actions">
+                        <button
+                          type="button"
+                          aria-label="上传姿势参考图"
+                          data-compose-upload="pose"
+                          onClick={() => composePoseInputRef.current?.click()}
+                          className="pose-compose-pick"
+                        >
+                          <IconUpload size={13} />
+                          <span>上传姿势图</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="从姿势库选（含 Depth）"
+                          data-compose-pick="pose"
+                          onClick={() => enterComposePick("pose", "pose")}
+                          className="pose-compose-pick"
+                        >
+                          <IconLayers size={13} />
+                          <span>从「姿势」选</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="pose-compose-slot" data-compose-slot="character">
+                    <div className="pose-compose-slot-head">
+                      <span className="pose-compose-slot-title">④ 角色卡风格</span>
+                      <span className="pose-compose-tag">可选</span>
+                    </div>
+                    {composeCharacter ? (
+                      <div className="pose-compose-photo">
+                        <img
+                          src={composeCharacter.thumbnailUrl || composeCharacter.imageUrl}
+                          alt={`角色卡风格：${composeCharacter.title}`}
+                          className="pose-compose-photo-img"
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/85">
+                          角色卡 · {composeCharacter.title}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="更换角色卡风格"
+                          onClick={() => enterComposePick("character", "character")}
+                          className="pose-compose-mini-btn"
+                        >
+                          换一张
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="移除角色卡风格"
+                          onClick={() => setComposeCharacter(null)}
+                          className="pose-compose-mini-btn"
+                        >
+                          <IconTrash size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="从角色卡选风格"
+                        data-compose-pick="character"
+                        onClick={() => enterComposePick("character", "character")}
+                        className="pose-compose-pick"
+                      >
+                        <IconLayers size={13} />
+                        <span>从「角色卡」选风格</span>
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="pose-compose-preview-wrap">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="pose-compose-preview-label">合成提示词预览</span>
+                  <span className="pose-compose-preview-meta">
+                    {composeMode === "three-view"
+                      ? "3:2 横版 · muse-image-2.0"
+                      : "muse-image-2.0 · 自由组合"}
+                  </span>
+                </div>
+                <pre className="pose-compose-preview" data-compose-prompt="true">
+                  {composePrompt}
+                </pre>
+              </div>
+              {composeError && (
+                <p role="alert" className="pose-compose-error">
+                  {composeError}
+                </p>
+              )}
+            </div>
+            <div className="pose-atlas-actions" role="group" aria-label="合成台操作">
+              <button
+                type="button"
+                aria-label={
+                  composeMode === "three-view"
+                    ? "同款三视图一键送入画布并生成"
+                    : "自由组合一键送入画布并生成"
+                }
+                data-compose-generate="true"
+                disabled={
+                  composeBusy ||
+                  !onComposeGenerate ||
+                  (composeMode === "three-view" ? !composeFace : composeSlots.length === 0)
+                }
+                className="pose-atlas-btn pose-atlas-btn-primary pose-atlas-btn-grow"
+                onClick={() => void handleComposeGenerate()}
+              >
+                <IconSparkles size={13} />
+                <span>{composeBusy ? "正在送入画布…" : "一键送入画布并生成"}</span>
+              </button>
+            </div>
+          </>
+        )}
+
         {/* ---------- grid view controls ---------- */}
-        {!detail && (
+        {tab !== "compose" && !detail && (
           <div className="pose-atlas-controls">
+            {composePickTarget && (
+              <div className="pose-compose-picking" role="status" data-compose-picking={composePickTarget}>
+                <span className="min-w-0 flex-1 truncate">
+                  合成台选材：{COMPOSE_USE_LABEL[composePickTarget]}
+                </span>
+                <button
+                  type="button"
+                  aria-label="取消合成台选材"
+                  onClick={() => {
+                    setComposePickTarget(null);
+                    switchTab("compose");
+                  }}
+                  className="pose-compose-mini-btn"
+                >
+                  取消
+                </button>
+              </div>
+            )}
             <div className="pose-atlas-tabs" role="tablist" aria-label="参考库分类">
-              {ATLAS_KINDS.map((kind) => {
-                const count = tabCount(kind);
-                return (
-                  <button
-                    key={kind}
-                    type="button"
-                    role="tab"
-                    data-atlas-tab={kind}
-                    aria-selected={tab === kind}
-                    aria-label={`${ATLAS_KIND_LABEL[kind]}${count ? `（${count}）` : ""}`}
-                    onClick={() => switchTab(kind)}
-                    className={`pose-atlas-tab ${tab === kind ? "is-active" : ""}`}
-                  >
-                    <span>{ATLAS_KIND_LABEL[kind]}</span>
-                    {count ? <span className="pose-atlas-tab-count">{count}</span> : null}
-                  </button>
-                );
-              })}
+              {(ATLAS_KINDS as AtlasTab[])
+                .concat(picker ? [] : ["compose"])
+                .map((kind) => {
+                  const count = kind === "compose" ? null : tabCount(kind);
+                  const label = kind === "compose" ? "合成台" : ATLAS_KIND_LABEL[kind];
+                  return (
+                    <button
+                      key={kind}
+                      type="button"
+                      role="tab"
+                      data-atlas-tab={kind}
+                      aria-selected={tab === kind}
+                      aria-label={`${label}${count ? `（${count}）` : ""}`}
+                      onClick={() => {
+                        setComposePickTarget(null);
+                        switchTab(kind);
+                      }}
+                      className={`pose-atlas-tab ${tab === kind ? "is-active" : ""}`}
+                    >
+                      <span>{label}</span>
+                      {count ? <span className="pose-atlas-tab-count">{count}</span> : null}
+                    </button>
+                  );
+                })}
             </div>
 
             <div className="pose-atlas-search-row">
@@ -661,14 +1567,14 @@ export function PoseAtlasModal({
                   <IconSearch size={13} />
                 </span>
                 <input
-                  aria-label={`搜索${ATLAS_KIND_LABEL[tab]}`}
+                  aria-label={`搜索${ATLAS_KIND_LABEL[activeKind]}`}
                   value={active.query}
-                  placeholder={atlasKindHint(tab)}
-                  onChange={(e) => setField(tab, { query: e.target.value }, { debounce: true })}
+                  placeholder={atlasKindHint(activeKind)}
+                  onChange={(e) => setField(activeKind, { query: e.target.value }, { debounce: true })}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
-                      setField(tab, { query: e.currentTarget.value });
+                      setField(activeKind, { query: e.currentTarget.value });
                     }
                   }}
                   className="pose-atlas-search-input"
@@ -678,7 +1584,7 @@ export function PoseAtlasModal({
                     type="button"
                     aria-label="清空搜索"
                     className="pose-atlas-search-clear"
-                    onClick={() => setField(tab, { query: "" })}
+                    onClick={() => setField(activeKind, { query: "" })}
                   >
                     <IconX size={11} />
                   </button>
@@ -706,7 +1612,7 @@ export function PoseAtlasModal({
             >
               <span className="pose-atlas-chips-label">{chipRows.primaryLabel}</span>
               {chipRows.primary.map((chip) => {
-                const field = PRIMARY_FIELD[tab];
+                const field = PRIMARY_FIELD[activeKind];
                 const selected = active[field] === chip.value;
                 return (
                   <button
@@ -714,7 +1620,7 @@ export function PoseAtlasModal({
                     type="button"
                     aria-label={`${chipRows.primaryLabel}筛选：${chip.label}${chip.count ? `（${chip.count}）` : ""}`}
                     aria-pressed={selected}
-                    onClick={() => setField(tab, { [field]: chip.value })}
+                    onClick={() => setField(activeKind, { [field]: chip.value })}
                     className={`pose-atlas-chip ${selected ? "is-active" : ""}`}
                   >
                     {chip.label}
@@ -732,7 +1638,7 @@ export function PoseAtlasModal({
             >
               <span className="pose-atlas-chips-label">{chipRows.secondaryLabel}</span>
               {chipRows.secondary.map((chip) => {
-                const field = SECONDARY_FIELD[tab];
+                const field = SECONDARY_FIELD[activeKind];
                 const selected = active[field] === chip.value;
                 return (
                   <button
@@ -740,7 +1646,7 @@ export function PoseAtlasModal({
                     type="button"
                     aria-label={`${chipRows.secondaryLabel}筛选：${chip.label}${chip.count ? `（${chip.count}）` : ""}`}
                     aria-pressed={selected}
-                    onClick={() => setField(tab, { [field]: chip.value })}
+                    onClick={() => setField(activeKind, { [field]: chip.value })}
                     className={`pose-atlas-chip ${selected ? "is-active" : ""}`}
                   >
                     {chip.label}
@@ -760,11 +1666,16 @@ export function PoseAtlasModal({
                 </span>
               )}
             </div>
+            {picker && (
+              <p className="pose-atlas-picker-hint" data-atlas-picker-hint="true">
+                点开任一参考图 → 选用后自动填入视频复刻参考图槽 + 追加中文提示词
+              </p>
+            )}
           </div>
         )}
 
         {/* ---------- grid body ---------- */}
-        {!detail && (
+        {tab !== "compose" && !detail && (
           <div className="lg-modal-body pose-atlas-body">
             {active.loading && active.items.length === 0 ? (
               <div className="pose-atlas-grid" aria-busy="true" aria-label="正在加载参考资产">
@@ -793,7 +1704,7 @@ export function PoseAtlasModal({
                   type="button"
                   aria-label="重试加载参考库"
                   className="pose-atlas-retry"
-                  onClick={() => void fetchTab(tab, false)}
+                  onClick={() => void fetchTab(activeKind, false)}
                 >
                   重试
                 </button>
@@ -827,7 +1738,7 @@ export function PoseAtlasModal({
                     type="button"
                     aria-label="加载更多参考资产"
                     className="pose-atlas-more"
-                    onClick={() => void fetchTab(tab, true)}
+                    onClick={() => void fetchTab(activeKind, true)}
                   >
                     加载更多（已显示 {active.items.length} / 共{" "}
                     {active.total.toLocaleString("en-US")}）
@@ -845,7 +1756,7 @@ export function PoseAtlasModal({
         )}
 
         {/* ---------- detail body ---------- */}
-        {detail && detailUrls && (
+        {tab !== "compose" && detail && detailUrls && (
           <>
             <div className="lg-modal-body pose-atlas-body pose-atlas-detail">
               <div className="pose-atlas-hd-wrap" data-atlas-detail-image>
@@ -945,61 +1856,118 @@ export function PoseAtlasModal({
                 </div>
               )}
               <p className="pose-atlas-target">
-                {selectedNode
-                  ? `当前选中节点：${selectedNode.title}${selectedNode.locked ? "（已锁定，解锁后才能填入）" : ""}`
-                  : "未选中画布节点：点「加入画布」新建参考图节点"}
+                {picker
+                  ? "选用后会填入「视频复刻」参考图槽，并自动追加这段中文提示词。"
+                  : selectedNode
+                    ? `当前选中节点：${selectedNode.title}${selectedNode.locked ? "（已锁定，解锁后才能填入）" : ""}`
+                    : "未选中画布节点：点「加入画布」新建参考图节点"}
               </p>
               <p className="pose-atlas-attr">{POSE_ATLAS_ATTRIBUTION}</p>
               {detail.license && <p className="pose-atlas-license">{detail.license}</p>}
             </div>
 
-            {/* ---------- one-tap canvas actions ---------- */}
-            <div className="pose-atlas-actions" role="group" aria-label="加入画布操作">
-              <button
-                type="button"
-                aria-label="复制提示词"
-                className="pose-atlas-btn pose-atlas-btn-ghost"
-                onClick={() => picked && void handleCopy(picked.prompt)}
-              >
-                {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
-                <span>{copied ? "已复制" : "复制提示词"}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="填入当前节点"
-                disabled={!selectedNode || selectedNode.locked || !picked}
-                title={
-                  !selectedNode
-                    ? "先在画布上选中一个节点"
-                    : selectedNode.locked
-                      ? "当前节点已锁定，解锁后才能填入"
-                      : `把参考图与中文提示词填入「${selectedNode.title}」`
-                }
-                className="pose-atlas-btn pose-atlas-btn-soft"
-                onClick={() => {
-                  if (!picked) return;
-                  onFillSelected(picked);
-                  onClose();
-                }}
-              >
-                <IconLayers size={13} />
-                <span>填入当前节点</span>
-              </button>
-              <button
-                type="button"
-                aria-label="加入画布"
-                disabled={!picked}
-                className="pose-atlas-btn pose-atlas-btn-primary"
-                onClick={() => {
-                  if (!picked) return;
-                  onAddToCanvas(picked);
-                  onClose();
-                }}
-              >
-                <IconSparkles size={13} />
-                <span>加入画布</span>
-              </button>
-            </div>
+            {/* ---------- one-tap canvas actions (or picker / 合成台选材 action) ---------- */}
+            {composePickTarget ? (
+              <div className="pose-atlas-actions" role="group" aria-label="合成台选材操作">
+                <button
+                  type="button"
+                  aria-label="复制提示词"
+                  className="pose-atlas-btn pose-atlas-btn-ghost"
+                  onClick={() => picked && void handleCopy(picked.prompt)}
+                >
+                  {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                  <span>{copied ? "已复制" : "复制提示词"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`${COMPOSE_USE_LABEL[composePickTarget]}：${picked ? atlasItemTitle(detail) : ""}`}
+                  data-compose-use={composePickTarget}
+                  disabled={!picked}
+                  className="pose-atlas-btn pose-atlas-btn-primary pose-atlas-btn-grow"
+                  onClick={() => {
+                    if (!picked) return;
+                    applyComposePick(picked);
+                  }}
+                >
+                  <IconCheck size={13} />
+                  <span>{COMPOSE_USE_LABEL[composePickTarget]}</span>
+                </button>
+              </div>
+            ) : picker ? (
+              <div className="pose-atlas-actions" role="group" aria-label="选用参考图操作">
+                <button
+                  type="button"
+                  aria-label="复制提示词"
+                  className="pose-atlas-btn pose-atlas-btn-ghost"
+                  onClick={() => picked && void handleCopy(picked.prompt)}
+                >
+                  {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                  <span>{copied ? "已复制" : "复制提示词"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`选用：${picked ? atlasItemTitle(detail) : "参考图"}`}
+                  data-atlas-pick="true"
+                  disabled={!picked}
+                  className="pose-atlas-btn pose-atlas-btn-primary pose-atlas-btn-grow"
+                  onClick={() => {
+                    if (!picked) return;
+                    onPick?.(picked);
+                    onClose();
+                  }}
+                >
+                  <IconCheck size={13} />
+                  <span>选用为复刻参考</span>
+                </button>
+              </div>
+            ) : (
+              <div className="pose-atlas-actions" role="group" aria-label="加入画布操作">
+                <button
+                  type="button"
+                  aria-label="复制提示词"
+                  className="pose-atlas-btn pose-atlas-btn-ghost"
+                  onClick={() => picked && void handleCopy(picked.prompt)}
+                >
+                  {copied ? <IconCheck size={13} /> : <IconCopy size={13} />}
+                  <span>{copied ? "已复制" : "复制提示词"}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="填入当前节点"
+                  disabled={!selectedNode || selectedNode.locked || !picked}
+                  title={
+                    !selectedNode
+                      ? "先在画布上选中一个节点"
+                      : selectedNode.locked
+                        ? "当前节点已锁定，解锁后才能填入"
+                        : `把参考图与中文提示词填入「${selectedNode.title}」`
+                  }
+                  className="pose-atlas-btn pose-atlas-btn-soft"
+                  onClick={() => {
+                    if (!picked) return;
+                    onFillSelected(picked);
+                    onClose();
+                  }}
+                >
+                  <IconLayers size={13} />
+                  <span>填入当前节点</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="加入画布"
+                  disabled={!picked}
+                  className="pose-atlas-btn pose-atlas-btn-primary"
+                  onClick={() => {
+                    if (!picked) return;
+                    onAddToCanvas(picked);
+                    onClose();
+                  }}
+                >
+                  <IconSparkles size={13} />
+                  <span>加入画布</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>

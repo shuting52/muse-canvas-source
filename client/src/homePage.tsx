@@ -35,9 +35,9 @@
 //   • 作品: 我的作品 / 推荐案例 (flat segmented control) + backup + 待发布
 //   • 技能: full 创作精选 grid with category pills + search
 //   • 设置: Muse.ai 直连模式 + Muse 账号池 (both collapsed by default, v0.10.1),
-//           backend, API key, 三端下载, 检查更新, storage stats
+//           backend, API key, 客户端下载, 检查更新, storage stats
 // All previous capabilities are preserved: 我的作品 open/rename/delete/export,
-// 推荐案例 做同款 + 制作过程 detail, backup import/export, 待发布, 三端下载,
+// 推荐案例 做同款 + 制作过程 detail, backup import/export, 待发布, 客户端下载,
 // API Key 设置, 后端设置, 离线提示 + 登录 Muse.ai.
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -173,6 +173,19 @@ const SHUTING_SKILLS = shutingSkillsData as ShutingSkill[];
 const SHUTING_RAW_BASE =
   "https://raw.githubusercontent.com/shuting52/shuting-muse-skills/main/skills/";
 const SHUTING_MD_CACHE_PREFIX = "muse-canvas-shuting-skill-md-v1:";
+
+// v0.14.12 — 客户端下载（安卓 App / Windows）：应用内直下，不跳浏览器、不在 UI 展示仓库地址。
+const CLIENT_DOWNLOAD_URLS: Record<"android" | "windows", string> = {
+  android: "https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk",
+  windows: "https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe",
+};
+type ClientDownloadKind = "android" | "windows";
+type ClientDownloadState = {
+  kind: ClientDownloadKind;
+  status: "downloading" | "done" | "error";
+  progress: number;
+  message: string;
+};
 
 function homeUid(): string {
   return `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -931,6 +944,47 @@ export function HomePage({
   const [apiKeysOpen, setApiKeysOpen] = useState(false);
   const [backendOpen, setBackendOpen] = useState(false);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  // v0.14.12: in-app direct client download state (安卓 App / Windows)
+  const [clientDownload, setClientDownload] = useState<ClientDownloadState | null>(null);
+  useEffect(() => {
+    const handler = (payloadJson: string) => {
+      try {
+        const o = JSON.parse(payloadJson) as {
+          kind?: string;
+          progress?: number;
+          status?: string;
+          message?: string;
+          savedPath?: string;
+        };
+        const kind: ClientDownloadKind = o.kind === "windows" ? "windows" : "android";
+        setClientDownload((prev) => {
+          if (prev && prev.kind !== kind) return prev;
+          if (o.status === "done") {
+            return {
+              kind,
+              status: "done",
+              progress: 100,
+              message: o.savedPath
+                ? `已保存到系统「下载」文件夹：${o.savedPath}`
+                : "已保存到系统「下载」文件夹",
+            };
+          }
+          if (o.status === "error") {
+            return { kind, status: "error", progress: 0, message: o.message || "下载失败，请重试" };
+          }
+          const p = typeof o.progress === "number" ? Math.max(0, Math.min(100, Math.round(o.progress))) : -1;
+          return { kind, status: "downloading", progress: p, message: o.message || "正在下载…" };
+        });
+      } catch {
+        /* ignore malformed progress payload */
+      }
+    };
+    window.__museClientDownloadProgress = handler;
+    window.MuseDesktop?.onClientDownloadProgress?.((json) => handler(json));
+    return () => {
+      if (window.__museClientDownloadProgress === handler) delete window.__museClientDownloadProgress;
+    };
+  }, []);
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionError, setActionError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -998,7 +1052,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.11");
+  const [versionName, setVersionName] = useState("0.14.12");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -3658,7 +3712,7 @@ export function HomePage({
         </button>
         <button
           type="button"
-          aria-label="打开三端下载"
+          aria-label="打开客户端下载"
           onClick={() => setDownloadsOpen(true)}
           className="settings-row border-b border-white/[0.06]"
         >
@@ -3666,8 +3720,8 @@ export function HomePage({
             <IconDownload size={17} />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block text-sm font-semibold text-white">三端下载</span>
-            <span className="block truncate text-xs text-white/40">安卓 APK · Windows · 网页端</span>
+            <span className="block text-sm font-semibold text-white">客户端下载</span>
+            <span className="block truncate text-xs text-white/40">安卓 App · Windows · 应用内直下</span>
           </span>
           <span className="text-white/30">›</span>
         </button>
@@ -3721,14 +3775,148 @@ export function HomePage({
   };
 
 
-  // v0.14.7: detect the host so 三端下载 marks the ACTUAL platform as 使用中
-  // (Android bridge → 安卓 App; Windows bridge → Windows; only pure web → 网页端).
+  // v0.14.7: detect the host so 客户端下载 marks the ACTUAL platform as 使用中
+  // (Android bridge → 安卓 App; Windows bridge → Windows; pure web → fallback).
   const nativeHost: "android" | "windows" | "web" =
     typeof window !== "undefined" && window.MuseAndroid
       ? "android"
       : typeof window !== "undefined" && window.MuseDesktop
         ? "windows"
         : "web";
+
+  // v0.14.12: start a direct in-app client download (never navigates the browser,
+  // never shows a GitHub URL). Android → MainActivity downloadClientPackage()
+  // (DownloadManager + system notification + progress callback); Windows →
+  // Electron IPC; pure web → streamed fetch → Blob save.
+  const startClientDownload = useCallback(
+    (kind: ClientDownloadKind) => {
+      setClientDownload((prev) => {
+        if (prev && prev.kind === kind && prev.status === "downloading") return prev;
+        return { kind, status: "downloading", progress: -1, message: "正在连接下载…" };
+      });
+      let nativeStarted = false;
+      // Android app can download BOTH the APK (android) and the Windows
+      // installer (windows) through MainActivity.downloadClientPackage(kind);
+      // the Windows desktop app uses the Electron client-download IPC.
+      const androidBridge = window.MuseAndroid;
+      const desktopBridge = window.MuseDesktop;
+      if (androidBridge?.downloadClientPackage) {
+        try {
+          const ret = androidBridge.downloadClientPackage(kind);
+          const raw = typeof ret === "string" ? ret : "";
+          let ok = true;
+          let error = "";
+          try {
+            const o = JSON.parse(raw || "{}") as { ok?: boolean; error?: string };
+            if (o.ok === false) {
+              ok = false;
+              error = o.error || "无法开始下载";
+            }
+          } catch {
+            /* non-JSON return → assume started */
+          }
+          if (!ok) throw new Error(error);
+          nativeStarted = true;
+        } catch (e) {
+          setClientDownload({
+            kind,
+            status: "error",
+            progress: 0,
+            message: e instanceof Error ? e.message : "无法开始下载",
+          });
+          return;
+        }
+      } else if (desktopBridge?.downloadClientPackage) {
+        try {
+          const ret = desktopBridge.downloadClientPackage(kind);
+          if (ret && typeof (ret as Promise<string>).then === "function") {
+            void (ret as Promise<string>).then((raw) => {
+              try {
+                const o = JSON.parse(raw || "{}") as { ok?: boolean; error?: string };
+                if (o.ok === false) {
+                  setClientDownload({
+                    kind,
+                    status: "error",
+                    progress: 0,
+                    message: o.error || "下载失败，请重试",
+                  });
+                }
+              } catch {
+                /* ignore */
+              }
+            }).catch((e: unknown) => {
+              setClientDownload({
+                kind,
+                status: "error",
+                progress: 0,
+                message: e instanceof Error ? e.message : "无法开始下载",
+              });
+            });
+          }
+          nativeStarted = true;
+        } catch (e) {
+          setClientDownload({
+            kind,
+            status: "error",
+            progress: 0,
+            message: e instanceof Error ? e.message : "无法开始下载",
+          });
+          return;
+        }
+      }
+      if (nativeStarted) return;
+      // Pure-web fallback: streamed fetch → Blob save (no new tab / no navigation).
+      void (async () => {
+        try {
+          const res = await fetch(CLIENT_DOWNLOAD_URLS[kind], { cache: "no-store" });
+          if (!res.ok) throw new Error(`下载服务器返回 ${res.status}`);
+          const total = Number(res.headers.get("content-length")) || 0;
+          const reader = res.body?.getReader();
+          if (!reader) throw new Error("当前环境不支持流式下载");
+          const chunks: Uint8Array[] = [];
+          let done = 0;
+          for (;;) {
+            const { done: finished, value } = await reader.read();
+            if (finished) break;
+            if (value) {
+              chunks.push(value);
+              done += value.length;
+              setClientDownload({
+                kind,
+                status: "downloading",
+                progress: total ? Math.min(99, Math.round((done / total) * 100)) : -1,
+                message: "正在下载…",
+              });
+            }
+          }
+          const blob = new Blob(chunks as BlobPart[], { type: "application/octet-stream" });
+          const href = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = href;
+          a.download = kind === "android" ? "muse-canvas.apk" : "MuseCanvasWindows.exe";
+          a.style.display = "none";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(href), 60000);
+          setClientDownload({
+            kind,
+            status: "done",
+            progress: 100,
+            message: "已保存到系统「下载」文件夹",
+          });
+        } catch (e) {
+          setClientDownload({
+            kind,
+            status: "error",
+            progress: 0,
+            message: e instanceof Error ? e.message : "下载失败，请重试",
+          });
+        }
+      })();
+    },
+    [],
+  );
 
   // v0.14.7: Android hardware / gesture back — close the top-most modal /
   // drawer / menu first, then switch a non-Home tab (作品 / 技能 / 设置) back
@@ -3833,7 +4021,7 @@ export function HomePage({
 
             <GlassMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <GlassMenuTrigger
-                aria-label="更多设置：后端、API Key、三端下载、检查更新"
+                aria-label="更多设置：后端、API Key、客户端下载、检查更新"
                 className="glass grid h-9 w-9 shrink-0 place-items-center rounded-full text-white transition active:scale-[0.97]"
               >
                 <IconMore size={18} />
@@ -3864,10 +4052,10 @@ export function HomePage({
                 </GlassMenuItem>
                 <GlassMenuItem
                   icon={<IconDownload size={16} />}
-                  subtitle="安卓 / Windows / 网页"
+                  subtitle="安卓 App / Windows · 应用内直下"
                   onSelect={() => setDownloadsOpen(true)}
                 >
-                  三端下载
+                  客户端下载
                 </GlassMenuItem>
                 {canCheckUpdate && (
                   <GlassMenuItem
@@ -4749,87 +4937,134 @@ export function HomePage({
         </div>
       )}
 
-      {/* ---- 三端下载 modal ---- */}
-      {downloadsOpen && (
-        <div
-          className="fixed inset-0 z-50 grid place-items-end bg-black/60 p-3 sm:place-items-center"
-          role="dialog"
-          aria-modal="true"
-          aria-label="三端下载"
-          onClick={() => setDownloadsOpen(false)}
-        >
+      {/* ---- 客户端下载 modal（v0.14.12：仅安卓 App / Windows，应用内直下，不跳浏览器、不暴露仓库） ---- */}
+      {downloadsOpen && (() => {
+        const rows: Array<{ kind: ClientDownloadKind; title: string; iconClass: string }> = [
+          {
+            kind: "android",
+            title: `安卓 App · v${versionName}`,
+            iconClass: "bg-gradient-to-br from-[#33A8FF] to-[#0F7AF5] text-black",
+          },
+          { kind: "windows", title: "Windows · v0.14.12", iconClass: "bg-white text-black" },
+        ];
+        const dl = clientDownload;
+        return (
           <div
-            className="sheet-up w-full max-w-md rounded-[24px] border border-white/10 bg-[#111318] p-5 text-white shadow-2xl"
-            data-liquid-glass="modal"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 grid place-items-end bg-black/60 p-3 sm:place-items-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label="客户端下载"
+            data-client-download-modal="true"
+            onClick={() => setDownloadsOpen(false)}
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-extrabold">三端下载</h2>
+            <div
+              className="sheet-up w-full max-w-md rounded-[24px] border border-white/10 bg-[#111318] p-5 text-white shadow-2xl"
+              data-liquid-glass="modal"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-extrabold">客户端下载</h2>
+                  <p className="mt-0.5 text-[11px] text-white/45">应用内直接下载 · 不跳浏览器</p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="关闭客户端下载"
+                  onClick={() => setDownloadsOpen(false)}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/60 transition hover:bg-white/10"
+                >
+                  <IconX size={17} />
+                </button>
               </div>
-              <button
-                type="button"
-                aria-label="关闭三端下载"
-                onClick={() => setDownloadsOpen(false)}
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-white/60 transition hover:bg-white/10"
-              >
-                <IconX size={17} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-2.5">
-              <a
-                href="https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="下载安卓安装包（GitHub Releases 最新版）"
-                className="flex min-h-14 items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] px-4 py-3 transition hover:bg-white/[0.08] active:scale-[0.99]"
-              >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-gradient-to-br from-[#33A8FF] to-[#0F7AF5] text-black">
-                  <IconDownload size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">安卓 App · v{versionName}</span>
-                </span>
-                {nativeHost === "android" ? (
-                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
-                ) : (
-                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
-                )}
-              </a>
-              <a
-                href="https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe"
-                target="_blank"
-                rel="noreferrer"
-                aria-label="下载 Windows 安装包（GitHub Releases 最新版）"
-                className="flex min-h-14 items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.04] px-4 py-3 transition hover:bg-white/[0.08] active:scale-[0.99]"
-              >
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-black">
-                  <IconDownload size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.11</span>
-                </span>
-                {nativeHost === "windows" ? (
-                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
-                ) : (
-                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">下载</span>
-                )}
-              </a>
-              <div className="flex min-h-14 items-center gap-3 rounded-2xl border border-cyan-300/20 bg-cyan-300/[0.07] px-4 py-3">
-                <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-black">
-                  <IconSparkles size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">网页端 · 当前空间</span>
-                </span>
-                {nativeHost === "web" ? (
-                  <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
-                ) : null}
+              <div className="mt-4 space-y-2.5">
+                {rows.map((row) => {
+                  const isCurrent = nativeHost === row.kind;
+                  const mine = dl && dl.kind === row.kind ? dl : null;
+                  const busy = mine?.status === "downloading";
+                  return (
+                    <button
+                      key={row.kind}
+                      type="button"
+                      aria-label={
+                        isCurrent
+                          ? `${row.title} 使用中`
+                          : `下载${row.kind === "android" ? "安卓 App" : "Windows"}客户端`
+                      }
+                      data-client-kind={row.kind}
+                      data-client-current={isCurrent ? "true" : "false"}
+                      disabled={isCurrent || Boolean(busy)}
+                      onClick={() => startClientDownload(row.kind)}
+                      className="client-download-row"
+                    >
+                      <span
+                        className={`grid h-10 w-10 shrink-0 place-items-center rounded-full ${row.iconClass}`}
+                      >
+                        <IconDownload size={18} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px] font-bold">{row.title}</span>
+                        {mine?.status === "downloading" && (
+                          <>
+                            <span
+                              className="mt-0.5 block text-[11px] text-white/60"
+                              data-client-progress-text={mine.progress}
+                            >
+                              正在下载… {mine.progress >= 0 ? `${mine.progress}%` : "连接中"}
+                            </span>
+                            <span className="client-download-progress">
+                              <span
+                                style={{
+                                  width: `${mine.progress >= 0 ? Math.max(4, mine.progress) : 8}%`,
+                                }}
+                              />
+                            </span>
+                          </>
+                        )}
+                        {mine?.status === "done" && (
+                          <span className="mt-0.5 block text-[11px] text-emerald-200">
+                            已保存到系统「下载」文件夹
+                          </span>
+                        )}
+                        {mine?.status === "error" && (
+                          <span className="mt-0.5 block text-[11px] text-rose-200">{mine.message}</span>
+                        )}
+                      </span>
+                      {isCurrent ? (
+                        <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
+                      ) : (
+                        <span className="shrink-0 text-[13px] font-semibold text-cyan-200">
+                          {busy
+                            ? mine.progress >= 0
+                              ? `${mine.progress}%`
+                              : "下载中"
+                            : mine?.status === "done"
+                              ? "已下载"
+                              : mine?.status === "error"
+                                ? "重试"
+                                : "下载"}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
+              {dl && (
+                <div
+                  className={`client-download-status${dl.status === "error" ? " is-error" : ""}`}
+                  role="status"
+                  data-client-download-status={dl.status}
+                >
+                  {dl.status === "downloading"
+                    ? `${dl.kind === "android" ? "安卓 App" : "Windows"}：${dl.message}${
+                        dl.progress >= 0 ? ` ${dl.progress}%` : ""
+                      }`
+                    : dl.message}
+                </div>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {apiKeysOpen && (
         <Suspense fallback={null}>

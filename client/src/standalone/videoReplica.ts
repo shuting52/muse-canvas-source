@@ -1,4 +1,12 @@
-// Native Canvas 「视频复刻」 engine (v0.14.3).
+// Native Canvas 「视频复刻」 engine (v0.14.3, upgraded v0.14.12).
+//
+// v0.14.12 3-in-1 powerhouse:
+//   • 自动拆镜（逐帧亮度 + 颜色直方图差分）→ 每镜首帧缩略图 / 时长 /
+//     自动生成的机位 · 动作 · 构图提示词 / 仅重做这一段 / 锁定不重跑 /
+//     合并 / 拆分 / 微调切点。
+//   • 参考库（POSE & CHARACTER Atlas）联动：角色卡 / 服装 / 姿势（含 Depth）/ 人像。
+//   • 热舞卡点：Web Audio decodeAudioData 能量包络 onset → BPM / 拍点 / 重拍坠落；
+//     节奏卡点模式 + 锁脸一致性强化 + 多段首尾衔接。
 //
 // Pure browser <video> + <canvas> analyzer + prompt builder — zero server,
 // zero ffmpeg on Android. Fuses the measured engineering methodology from:
@@ -39,6 +47,36 @@ export type ReplicaSegment = {
   start: number;
   end: number;
   duration: number;
+  /** v0.14.12: 1-based shot number this generation segment belongs to. */
+  shot?: number;
+  /** v0.14.12: 锁定不重跑 — full-auto build preserves the original shot. */
+  locked?: boolean;
+};
+
+/** v0.14.12: auto-generated per-shot camera / action / composition prompt. */
+export type ReplicaShotPrompt = {
+  camera: string;
+  action: string;
+  composition: string;
+  /** Combined Chinese prompt for the shot timeline card. */
+  text: string;
+};
+
+/** v0.14.12: one detected shot (scene cut → cut) with its first-frame thumb. */
+export type ReplicaShot = ReplicaSegment & {
+  index: number;
+  /** First frame of the shot (plain JPEG data URL, ~96px wide). */
+  thumbDataUrl: string;
+  /** Same first frame with the 10% composition grid overlay. */
+  gridThumbUrl: string;
+  prompt: ReplicaShotPrompt;
+  /** Average frame-diff motion index inside the shot (0 = static). */
+  motion: number;
+  /** Average luminance 0–1 inside the shot. */
+  brightness: number;
+  /** Luminance centroid (0–1) of the first frame — subject placement. */
+  centroidX?: number;
+  centroidY?: number;
 };
 
 export type ReplicaAnalysis = {
@@ -52,10 +90,16 @@ export type ReplicaAnalysis = {
   duration: number;
   cuts: number[];
   segments: ReplicaSegment[];
+  /** v0.14.12: detected shots (scene cuts) with first-frame thumbs + prompts. */
+  shots: ReplicaShot[];
   /** true/false when measured; null when the browser could not tell. */
   hasAudio: boolean | null;
   /** Seconds of detected beat/energy peaks (empty when unavailable). */
   audioPeaks: number[];
+  /** v0.14.12: beat grid timestamps (seconds) consistent with audioBpm. */
+  audioBeats: number[];
+  /** v0.14.12: key drop markers (seconds) — strongest energy rises. */
+  audioDrops: number[];
   /** Estimated BPM from beat peaks (null when not measurable). */
   audioBpm: number | null;
   keyframes: ReplicaKeyframe[];
@@ -64,12 +108,33 @@ export type ReplicaAnalysis = {
   sourceKind: "file" | "url";
 };
 
+/** v0.14.12: reference-library pick attached to 视频复刻. */
+export type ReplicaReferenceInfo = {
+  source: "face" | "atlas";
+  kindLabel?: string;
+  title?: string;
+  prompt?: string;
+};
+
+/** v0.14.12: 热舞卡点 / 锁脸防崩 / 首尾衔接 toggles. */
+export type ReplicaFlags = {
+  beatSync?: boolean;
+  faceLock?: boolean;
+  continuity?: boolean;
+};
+
 export type ReplicaPromptInput = {
   mode: ReplicaMode;
   analysis: ReplicaAnalysis;
   faceSwap?: boolean;
   faceRefName?: string;
   note?: string;
+  /** v0.14.12: edited generation segments (from the shot timeline). */
+  segments?: ReplicaSegment[];
+  flags?: ReplicaFlags;
+  reference?: ReplicaReferenceInfo | null;
+  /** v0.14.12: only redo this shot (1-based); others are preserved. */
+  reworkOnlyShot?: number | null;
 };
 
 export type ReplicaPromptPack = {
@@ -81,6 +146,8 @@ export type ReplicaPromptPack = {
   /** Per-segment prompts (each ≤ 10s) — far easier to paste into Muse. */
   planASegments: string[];
   planBSegments: string[];
+  /** v0.14.12: effective generation segments (shot timeline edits). */
+  segments: ReplicaSegment[];
   lapianTable: string;
   pitfalls: string[];
   checklist: string[];
@@ -328,6 +395,293 @@ export function segmentDuration(
   return out;
 }
 
+// ------------------------------------------------- v0.14.12 shot timeline helpers
+
+export function formatShotClock(seconds: number): string {
+  const s = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  const m = Math.floor(s / 60);
+  const rest = s - m * 60;
+  return `${String(m).padStart(2, "0")}:${rest.toFixed(1).padStart(4, "0")}`;
+}
+
+export function formatShotRange(start: number, end: number): string {
+  return `${formatShotClock(start)}–${formatShotClock(end)}`;
+}
+
+/** Auto-generate the camera / action / composition prompt for one shot. */
+export function describeShotPrompt(opts: {
+  index: number;
+  start: number;
+  end: number;
+  duration: number;
+  aspectLabel: string;
+  aspectRatio: string;
+  motion: number;
+  brightness: number;
+  centroidX?: number;
+  centroidY?: number;
+}): ReplicaShotPrompt {
+  const { index, start, end, duration, aspectLabel, aspectRatio, motion, brightness } = opts;
+  const cx = opts.centroidX ?? 0.5;
+  const cy = opts.centroidY ?? 0.5;
+  const side = cx < 0.43 ? "偏左" : cx > 0.57 ? "偏右" : "居中";
+  const height = cy < 0.43 ? "偏上" : cy > 0.57 ? "偏下" : "居中";
+  const camera =
+    motion < 0.035
+      ? "固定机位（画面几乎静止，无数字变焦）"
+      : motion < 0.08
+        ? "轻微手持呼吸 / 小幅跟拍（无数字变焦）"
+        : "动作幅度大 · 机位跟随（禁数字变焦）";
+  const pace = motion < 0.035 ? "节奏平稳" : motion < 0.08 ? "节奏中等" : "节奏明快 · 强动词";
+  const bright = Math.round(brightness * 100);
+  const action = `镜头 ${index}（${formatShotRange(start, end)}，${duration.toFixed(1)}s）：主体在画面${side}完成连续动作，${pace}（运动指数 ${motion.toFixed(2)} / 亮度 ${bright}%）`;
+  const composition = `${aspectLabel}（${aspectRatio}）· 主体重心${side}${height === "居中" ? "" : height}（画宽 ${Math.round(cx * 100)}% / 画高 ${Math.round(cy * 100)}%）；10% 网格：头顶约 14% / 眼线约 34% / 肩线约 48%`;
+  const text = `【镜头 ${index} · ${formatShotRange(start, end)} · ${duration.toFixed(1)}s】\n机位：${camera}。\n动作：${action}。\n构图：${composition}。`;
+  return { camera, action, composition, text };
+}
+
+function refreshShotPrompt(shot: ReplicaShot, aspectLabel: string, aspectRatio: string): ReplicaShot {
+  const prompt = describeShotPrompt({
+    index: shot.index,
+    start: shot.start,
+    end: shot.end,
+    duration: shot.duration,
+    aspectLabel,
+    aspectRatio,
+    motion: shot.motion,
+    brightness: shot.brightness,
+    centroidX: shot.centroidX,
+    centroidY: shot.centroidY,
+  });
+  return { ...shot, prompt };
+}
+
+function reindexShots(shots: ReplicaShot[], aspectLabel: string, aspectRatio: string): ReplicaShot[] {
+  return shots.map((s, i) =>
+    refreshShotPrompt({ ...s, index: i + 1, shot: i + 1 }, aspectLabel, aspectRatio),
+  );
+}
+
+/** Light manual tweak: move the cut boundary between shot i and shot i+1. */
+export function resizeShotBoundary(
+  shots: ReplicaShot[],
+  shotIndex: number,
+  newBoundary: number,
+  aspectLabel: string,
+  aspectRatio: string,
+): ReplicaShot[] {
+  if (shotIndex < 0 || shotIndex >= shots.length - 1) return shots;
+  const a = shots[shotIndex] as ReplicaShot;
+  const b = shots[shotIndex + 1] as ReplicaShot;
+  const t = Math.max(round2(a.start + 0.2), Math.min(round2(b.end - 0.2), round2(newBoundary)));
+  if (!(t > a.start + 0.19 && t < b.end - 0.19)) return shots;
+  const next = shots.map((s, i) =>
+    i === shotIndex
+      ? { ...s, end: t, duration: round2(t - s.start) }
+      : i === shotIndex + 1
+        ? { ...s, start: t, duration: round2(s.end - t) }
+        : s,
+  );
+  return reindexShots(next, aspectLabel, aspectRatio);
+}
+
+/** Split one shot in two at `atTime` (seconds). */
+export function splitShotAt(
+  shots: ReplicaShot[],
+  shotIndex: number,
+  atTime: number,
+  aspectLabel: string,
+  aspectRatio: string,
+): ReplicaShot[] {
+  const shot = shots[shotIndex];
+  if (!shot) return shots;
+  const t = Math.max(round2(shot.start + 0.2), Math.min(round2(shot.end - 0.2), round2(atTime)));
+  if (!(t > shot.start + 0.19 && t < shot.end - 0.19)) return shots;
+  const first: ReplicaShot = { ...shot, end: t, duration: round2(t - shot.start), locked: shot.locked };
+  const second: ReplicaShot = {
+    ...shot,
+    start: t,
+    end: shot.end,
+    duration: round2(shot.end - t),
+    locked: false,
+  };
+  const next = [...shots.slice(0, shotIndex), first, second, ...shots.slice(shotIndex + 1)];
+  return reindexShots(next, aspectLabel, aspectRatio);
+}
+
+/** Merge shot i with the next shot. */
+export function mergeShotsWithNext(
+  shots: ReplicaShot[],
+  shotIndex: number,
+  aspectLabel: string,
+  aspectRatio: string,
+): ReplicaShot[] {
+  if (shotIndex < 0 || shotIndex >= shots.length - 1) return shots;
+  const a = shots[shotIndex] as ReplicaShot;
+  const b = shots[shotIndex + 1] as ReplicaShot;
+  const merged: ReplicaShot = {
+    ...a,
+    end: b.end,
+    duration: round2(b.end - a.start),
+    motion: round2((a.motion + b.motion) / 2),
+    brightness: round2((a.brightness + b.brightness) / 2),
+    locked: Boolean(a.locked && b.locked),
+  };
+  const next = [...shots.slice(0, shotIndex), merged, ...shots.slice(shotIndex + 2)];
+  return reindexShots(next, aspectLabel, aspectRatio);
+}
+
+/** 节奏卡点模式: snap internal cut boundaries to the nearest beat (≤ tolerance). */
+export function snapShotsToBeats(
+  shots: ReplicaShot[],
+  beats: number[],
+  aspectLabel: string,
+  aspectRatio: string,
+  tolerance = 0.22,
+): ReplicaShot[] {
+  if (shots.length < 2 || !beats.length) return shots;
+  let cur = shots.map((s) => ({ ...s }));
+  for (let i = 0; i < cur.length - 1; i += 1) {
+    const a = cur[i] as ReplicaShot;
+    const b = cur[i + 1] as ReplicaShot;
+    let best = a.end;
+    let bestD = tolerance + 0.0001;
+    for (const beat of beats) {
+      const d = Math.abs(beat - a.end);
+      if (d < bestD && beat > a.start + 0.2 && beat < b.end - 0.2) {
+        best = beat;
+        bestD = d;
+      }
+    }
+    if (best !== a.end) {
+      cur = cur.map((s, idx) =>
+        idx === i
+          ? { ...s, end: round2(best), duration: round2(best - s.start) }
+          : idx === i + 1
+            ? { ...s, start: round2(best), duration: round2(s.end - best) }
+            : s,
+      );
+    }
+  }
+  return reindexShots(cur, aspectLabel, aspectRatio);
+}
+
+/** Expand edited shots into ≤10 s generation segments (keeps shot number + lock). */
+export function generationSegmentsFromShots(shots: ReplicaShot[], maxLen = 10.0): ReplicaSegment[] {
+  const out: ReplicaSegment[] = [];
+  for (const shot of shots) {
+    if (!(shot.duration > 0.05)) continue;
+    if (shot.duration <= maxLen + 0.001) {
+      out.push({
+        index: out.length + 1,
+        start: shot.start,
+        end: shot.end,
+        duration: round2(shot.duration),
+        shot: shot.index,
+        locked: Boolean(shot.locked),
+      });
+      continue;
+    }
+    const parts = Math.ceil(shot.duration / maxLen);
+    for (let p = 0; p < parts; p += 1) {
+      const start = round2(shot.start + (shot.duration * p) / parts);
+      const end = round2(shot.start + (shot.duration * (p + 1)) / parts);
+      if (end - start < 0.05) continue;
+      out.push({
+        index: out.length + 1,
+        start,
+        end,
+        duration: round2(end - start),
+        shot: shot.index,
+        locked: Boolean(shot.locked),
+      });
+    }
+  }
+  return out;
+}
+
+/** 热舞卡点 / 锁脸防崩 / 首尾衔接 prompt blocks (v0.14.12). */
+export const FACE_LOCK_BLOCK: string = [
+  "【锁脸一致性强化 · 防崩】",
+  "- 身份唯一锚：以首帧 / 换脸参考图中的人物骨相为唯一身份锚，脸型、眼型、鼻梁、唇形、发际线与肤色全程锁定同一人，绝不中途换脸。",
+  "- 舞蹈参考（dance-video-ref2v）：动作幅度与卡点以参考视频为准；甩头、转身、弯腰、回眸等大幅度动作后五官比例立即回到锚定状态，不拉伸、不融化。",
+  "- 微生理：保留真实毛孔、细微汗感与自然呼吸起伏，禁塑料磨皮与蜡像皮肤。",
+  "- 强动词：动作写具体动词（跨步、下沉、上提、转身、甩发、定格），不写抽象形容词。",
+  "- 负面追加：禁止换脸、五官比例漂移、脸型融化、多手指、肢体穿模、道具瞬移、蜡像皮肤。",
+].join("\n");
+
+export function referenceBlockOf(ref?: ReplicaReferenceInfo | null): string {
+  if (!ref || ref.source !== "atlas") return "";
+  return [
+    `【参考库设定 · ${ref.kindLabel ?? "参考图"}${ref.title ? ` · ${ref.title}` : ""}】`,
+    ref.prompt?.trim() || "以上传的参考图为准，锁定人物、服装与姿势设定。",
+    "（参考图已放入参考图槽：人物 / 服装 / 姿势以上述设定为准，动作与镜头仍按本段提示词执行；不要复制图上的文字、边框或水印。）",
+  ].join("\n");
+}
+
+export function beatSummaryLine(a: ReplicaAnalysis): string {
+  if (a.hasAudio === false) return "无音轨（节拍分析跳过）";
+  if (!a.audioBpm && !a.audioBeats.length) {
+    return a.hasAudio === null ? "未能读取（以实测为准）" : "未检测到稳定节拍";
+  }
+  const beatPart = a.audioBpm ? `约 ${a.audioBpm} BPM` : "节拍网格";
+  const drops = a.audioDrops.length
+    ? ` · 重拍坠落 ${a.audioDrops.slice(0, 4).map((t) => `${t.toFixed(1)}s`).join(" / ")}`
+    : "";
+  const beats = a.audioBeats.length
+    ? ` · 拍点 ${a.audioBeats.slice(0, 8).map((t) => `${t.toFixed(2)}s`).join(" / ")}${a.audioBeats.length > 8 ? " …" : ""}`
+    : "";
+  return `${beatPart}${beats}${drops}`;
+}
+
+function beatBlockFor(a: ReplicaAnalysis, seg: ReplicaSegment): string {
+  if (a.hasAudio === false) {
+    return "【节奏卡点模式】原片无音轨：按实测切点与动作自然顿点卡点，不虚构 BPM。";
+  }
+  const localBeats = (a.audioBeats.length ? a.audioBeats : [])
+    .filter((b) => b >= seg.start - 0.06 && b <= seg.end + 0.06)
+    .map((b) => round2(b - seg.start));
+  const localDrops = a.audioDrops
+    .filter((d) => d >= seg.start - 0.06 && d <= seg.end + 0.06)
+    .map((d) => round2(d - seg.start));
+  const step = a.audioBpm ? round2(60 / a.audioBpm) : 0.5;
+  const shown = localBeats.length
+    ? localBeats.slice(0, 16).map((t) => `${t.toFixed(2)}s`).join(" / ")
+    : `每 ${step.toFixed(2)}s 一拍`;
+  return [
+    `【节奏卡点模式${a.audioBpm ? ` · BPM ${a.audioBpm}` : ""}】`,
+    `- 本段拍点（相对本段 0.00s）：${shown}`,
+    localDrops.length
+      ? `- 重拍坠落：${localDrops.map((t) => `${t.toFixed(2)}s`).join(" / ")}（能量骤升处换动作 / 切镜 / 定格）`
+      : "- 无明显重拍坠落：以每拍动作顿点为准",
+    "- 动作顿点与镜头切点对齐最近拍点（误差 ≤ 0.08s），重拍落地对应定点或甩发定格；禁止倍速漂移与慢动作。",
+  ].join("\n");
+}
+
+function continuityBlockFor(seg: ReplicaSegment, prev?: ReplicaSegment): string {
+  const prevEnd = prev ? prev.end : seg.start;
+  return [
+    "【多段首尾衔接 · 上一段末帧】",
+    `- 本段第 0 帧严格承接上一段最后 0.3 秒末帧（原片 ${prevEnd.toFixed(2)}s 处）：同一人物、同一服装、同一机位、同一场景光线。`,
+    "- 动作从上一段结束姿态自然接续，不重新摆姿势、不跳帧、不换装、不换景；首帧构图与上一段末帧保持一致。",
+  ].join("\n");
+}
+
+function enrichSegmentPrompt(
+  base: string,
+  a: ReplicaAnalysis,
+  seg: ReplicaSegment,
+  prev: ReplicaSegment | undefined,
+  input: ReplicaPromptInput,
+): string {
+  const parts: string[] = [base];
+  if (input.reference?.source === "atlas") parts.push("", referenceBlockOf(input.reference));
+  if (input.flags?.faceLock) parts.push("", FACE_LOCK_BLOCK);
+  if (input.flags?.beatSync) parts.push("", beatBlockFor(a, seg));
+  if (input.flags?.continuity && prev) parts.push("", continuityBlockFor(seg, prev));
+  return parts.join("\n");
+}
+
 // --------------------------------------------------------------- prompt builders
 
 function measuredSpecLine(a: ReplicaAnalysis): string {
@@ -344,7 +698,10 @@ function measuredSpecLine(a: ReplicaAnalysis): string {
 function segmentLine(segs: ReplicaSegment[]): string {
   if (!segs.length) return "分段建议：—";
   return `分段建议（≤10 秒/段）：${segs
-    .map((s) => `第${s.index}段 ${s.start.toFixed(2)}–${s.end.toFixed(2)}s（${s.duration.toFixed(2)}s）`)
+    .map(
+      (s) =>
+        `${s.shot ? `镜头${s.shot}·` : ""}第${s.index}段 ${s.start.toFixed(2)}–${s.end.toFixed(2)}s（${s.duration.toFixed(2)}s）${s.locked ? "〔锁定不重跑〕" : ""}`,
+    )
     .join(" / ")}`;
 }
 
@@ -536,15 +893,36 @@ export function buildReplicaPromptPack(input: ReplicaPromptInput): ReplicaPrompt
   const { analysis: a, mode } = input;
   const faceSwap = Boolean(input.faceSwap);
   const opts = { faceSwap, note: input.note };
-  const segs = a.segments.length
-    ? a.segments
-    : [{ index: 1, start: 0, end: round2(a.duration), duration: round2(a.duration) }];
+  const segs: ReplicaSegment[] = input.segments?.length
+    ? input.segments
+    : a.segments.length
+      ? a.segments
+      : [{ index: 1, start: 0, end: round2(a.duration), duration: round2(a.duration) }];
+  const lockedSegs = segs.filter((s) => s.locked);
+  const reworkOnly = input.reworkOnlyShot ?? null;
+  const beatLine = `节拍分析：${beatSummaryLine(a)}`;
+  const atlasLine =
+    input.reference?.source === "atlas"
+      ? `参考库参考图：${input.reference.kindLabel ?? "参考图"} · ${input.reference.title ?? ""}（中文提示词已追加到每段）`
+      : "";
 
   const overview = [
     "【原片拆解速览】",
     `文件：${a.fileName || "参考视频"}`,
     measuredSpecLine(a),
+    beatLine,
+    ...(atlasLine ? [atlasLine] : []),
     segmentLine(segs),
+    ...(lockedSegs.length
+      ? [
+          `已锁定不重跑：${lockedSegs
+            .map((s) => `第${s.index}段（${s.start.toFixed(2)}–${s.end.toFixed(2)}s）`)
+            .join(" / ")} — 保留原片这一段，不重新生成`,
+        ]
+      : []),
+    ...(reworkOnly != null
+      ? [`仅重做镜头 ${reworkOnly}：其余镜头全部保留原片，不重新生成。`]
+      : []),
     "还原抓手（对照 10% 网格关键帧填实测值）：",
     "- 构图坐标：头顶 __% / 双眼连线 __%–__% / 左眼 __% / 右眼 __% / 肩线 __%",
     "- 恒定锚点：__（全程不变的小细节，写 2–3 个）",
@@ -555,21 +933,26 @@ export function buildReplicaPromptPack(input: ReplicaPromptInput): ReplicaPrompt
   ].join("\n");
 
   const cleanFirst = cleanFirstFramePrompt(a, faceSwap);
+  const cleanFirstOut = input.flags?.faceLock
+    ? `${cleanFirst} Identity anchor: keep the exact same facial geometry as the face reference, natural skin pores and slight sensor noise, no beauty smoothing, no facial drift.`
+    : cleanFirst;
 
   let planASegments: string[];
   let planBSegments: string[];
   let lapianTable = "";
+  const enrich = (base: string, i: number): string =>
+    enrichSegmentPrompt(base, a, segs[i] as ReplicaSegment, i > 0 ? (segs[i - 1] as ReplicaSegment) : undefined, input);
 
   if (mode === "micro") {
-    planASegments = segs.map((s) => buildMicroSegment(a, s, opts));
-    planBSegments = segs.map((s) => buildPlanB(a, s, false, opts));
+    planASegments = segs.map((s, i) => enrich(buildMicroSegment(a, s, opts), i));
+    planBSegments = segs.map((s, i) => enrich(buildPlanB(a, s, false, opts), i));
   } else if (mode === "strong") {
-    planASegments = segs.map((s) => buildStrongSegment(a, s, opts));
-    planBSegments = segs.map((s) => buildPlanB(a, s, true, opts));
+    planASegments = segs.map((s, i) => enrich(buildStrongSegment(a, s, opts), i));
+    planBSegments = segs.map((s, i) => enrich(buildPlanB(a, s, true, opts), i));
   } else {
     lapianTable = buildLapianTable(a);
-    planASegments = segs.map((s) => buildLapianSegment(a, s));
-    planBSegments = segs.map((s) => buildLapianSegment(a, s));
+    planASegments = segs.map((s, i) => enrich(buildLapianSegment(a, s), i));
+    planBSegments = segs.map((s, i) => enrich(buildLapianSegment(a, s), i));
   }
 
   const planA = [
@@ -592,7 +975,7 @@ export function buildReplicaPromptPack(input: ReplicaPromptInput): ReplicaPrompt
     overview,
     "",
     "===== 干净首帧生图提示词（首帧有水印/贴纸/需要换原创脸时用）=====",
-    cleanFirst,
+    cleanFirstOut,
     "",
     ...(lapianTable ? [lapianTable, ""] : []),
     planA,
@@ -609,11 +992,12 @@ export function buildReplicaPromptPack(input: ReplicaPromptInput): ReplicaPrompt
   return {
     mode,
     overview,
-    cleanFirstFramePrompt: cleanFirst,
+    cleanFirstFramePrompt: cleanFirstOut,
     planA,
     planB,
     planASegments,
     planBSegments,
+    segments: segs,
     lapianTable,
     pitfalls,
     checklist,
@@ -634,7 +1018,10 @@ export function buildTargetedRework(input: ReplicaReworkInput): ReplicaReworkRes
           duration: round2(input.analysis.duration),
         },
       ];
-  const seg = segs[0] as ReplicaSegment;
+  const segHit = /第\s*(\d+)\s*段/.exec(range);
+  const seg =
+    (segHit ? segs.find((s) => s.index === Number(segHit[1])) : undefined) ??
+    (segs[0] as ReplicaSegment);
   const segPrompt =
     input.mode === "strong"
       ? buildStrongSegment(input.analysis, seg, { faceSwap: input.faceSwap })
@@ -796,23 +1183,78 @@ function signatureDiff(a: Float32Array, b: Float32Array): number {
   return sum / n;
 }
 
+/** 4×4×4 RGB color histogram (normalised, 0..1 per bin). */
+function colorHistogram(ctx: CanvasRenderingContext2D, w: number, h: number): Float32Array {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const bins = new Float32Array(64);
+  const pixels = Math.max(1, w * h);
+  for (let i = 0; i < data.length; i += 4) {
+    const r = (data[i] ?? 0) >> 6;
+    const g = (data[i + 1] ?? 0) >> 6;
+    const b = (data[i + 2] ?? 0) >> 6;
+    const idx = (r << 4) | (g << 2) | b;
+    bins[idx] = (bins[idx] ?? 0) + 1;
+  }
+  for (let k = 0; k < bins.length; k += 1) bins[k] = (bins[k] ?? 0) / pixels;
+  return bins;
+}
+
+function histogramDiff(a: Float32Array, b: Float32Array): number {
+  const n = Math.min(a.length, b.length);
+  if (!n) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i += 1) sum += Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+  return sum / 2;
+}
+
+/** Mean luminance + luminance-weighted centroid (subject placement). */
+function frameStats(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+): { brightness: number; cx: number; cy: number } {
+  const data = ctx.getImageData(0, 0, w, h).data;
+  let lumSum = 0;
+  let total = 0;
+  let sx = 0;
+  let sy = 0;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      const i = (y * w + x) * 4;
+      const l = ((data[i] ?? 0) * 0.299 + (data[i + 1] ?? 0) * 0.587 + (data[i + 2] ?? 0) * 0.114) / 255;
+      lumSum += l;
+      const wt = l * l + 0.001;
+      total += wt;
+      sx += wt * ((x + 0.5) / w);
+      sy += wt * ((y + 0.5) / h);
+    }
+  }
+  return {
+    brightness: lumSum / Math.max(1, w * h),
+    cx: total > 0 ? sx / total : 0.5,
+    cy: total > 0 ? sy / total : 0.5,
+  };
+}
+
 async function analyzeAudio(file: File): Promise<{
   hasAudio: boolean | null;
   peaks: number[];
+  beats: number[];
+  drops: number[];
   bpm: number | null;
 }> {
-  if (file.size > 40 * 1024 * 1024) return { hasAudio: null, peaks: [], bpm: null };
+  if (file.size > 40 * 1024 * 1024) return { hasAudio: null, peaks: [], beats: [], drops: [], bpm: null };
   const AC: typeof AudioContext | undefined =
     window.AudioContext ??
     (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!AC) return { hasAudio: null, peaks: [], bpm: null };
+  if (!AC) return { hasAudio: null, peaks: [], beats: [], drops: [], bpm: null };
   let ctx: AudioContext | null = null;
   try {
     ctx = new AC();
     const buf = await file.arrayBuffer();
     const audio = await ctx.decodeAudioData(buf.slice(0));
     const ch = audio.getChannelData(0);
-    if (!ch || audio.duration <= 0) return { hasAudio: false, peaks: [], bpm: null };
+    if (!ch || audio.duration <= 0) return { hasAudio: false, peaks: [], beats: [], drops: [], bpm: null };
     const step = Math.max(1, Math.floor(audio.sampleRate * 0.05));
     const frames = Math.floor(ch.length / step);
     const rms: number[] = [];
@@ -825,7 +1267,11 @@ async function analyzeAudio(file: File): Promise<{
       }
       rms.push(Math.sqrt(sum / step));
     }
-    if (!rms.length) return { hasAudio: true, peaks: [], bpm: null };
+    if (!rms.length) return { hasAudio: true, peaks: [], beats: [], drops: [], bpm: null };
+    // Silence check: a track whose energy never rises above the noise floor
+    // is treated as silent (no fake BPM / beats).
+    const maxRms = rms.reduce((m, v) => (v > m ? v : m), 0);
+    if (maxRms < 0.004) return { hasAudio: false, peaks: [], beats: [], drops: [], bpm: null };
     const mean = rms.reduce((s, v) => s + v, 0) / rms.length;
     const peakThreshold = Math.max(mean * 1.9, 0.08);
     const peaks: number[] = [];
@@ -837,6 +1283,7 @@ async function analyzeAudio(file: File): Promise<{
       }
     }
     let bpm: number | null = null;
+    let period = 0.5;
     if (peaks.length >= 4) {
       const gaps: number[] = [];
       for (let i = 1; i < peaks.length; i += 1) gaps.push((peaks[i] as number) - (peaks[i - 1] as number));
@@ -845,11 +1292,43 @@ async function analyzeAudio(file: File): Promise<{
       if (med > 0.2 && med < 1.5) {
         const est = 60 / med;
         bpm = Math.round(Math.max(60, Math.min(200, est)));
+        period = 60 / bpm;
       }
     }
-    return { hasAudio: true, peaks: peaks.slice(0, 24), bpm };
+    // Beat timestamps on a consistent grid from the first detected onset.
+    const beats: number[] = [];
+    if (bpm) {
+      const anchor = peaks.length ? (peaks[0] as number) : 0;
+      for (let k = 0; k < 128; k += 1) {
+        const t = round2(anchor + k * period);
+        if (t > audio.duration + 0.05) break;
+        beats.push(t);
+      }
+    }
+    // Key drop markers: the strongest energy rises across 0.5 s windows.
+    const win = 10; // 10 × 50 ms = 0.5 s
+    const avg: number[] = [];
+    for (let i = 0; i + win <= rms.length; i += win) {
+      let s = 0;
+      for (let j = 0; j < win; j += 1) s += rms[i + j] ?? 0;
+      avg.push(s / win);
+    }
+    const jumps: Array<{ t: number; d: number }> = [];
+    for (let i = 1; i < avg.length; i += 1) {
+      jumps.push({ t: i * 0.5, d: (avg[i] ?? 0) - (avg[i - 1] ?? 0) });
+    }
+    jumps.sort((a, b) => b.d - a.d);
+    const drops: number[] = [];
+    for (const j of jumps) {
+      if (drops.length >= 4) break;
+      if (j.d <= Math.max(mean * 0.6, 0.03)) break;
+      if (drops.some((t) => Math.abs(t - j.t) < 1.2)) continue;
+      drops.push(round2(j.t));
+    }
+    drops.sort((a, b) => a - b);
+    return { hasAudio: true, peaks: peaks.slice(0, 24), beats: beats.slice(0, 64), drops, bpm };
   } catch {
-    return { hasAudio: null, peaks: [], bpm: null };
+    return { hasAudio: null, peaks: [], beats: [], drops: [], bpm: null };
   } finally {
     try {
       await ctx?.close();
@@ -899,9 +1378,9 @@ export async function analyzeVideoSource(
     throw new Error("读不到视频尺寸或时长，换一个 MP4/MOV/WebM 文件试试。");
   }
 
-  // ---- Sample frames across the clip (≈2 fps, capped at 24 samples) ----
-  const sampleCount = Math.min(24, Math.max(6, Math.ceil(duration * 2)));
-  const sampleW = 64;
+  // ---- Sample frames across the clip (dense ~4 fps for shot detection, capped at 60) ----
+  const sampleCount = Math.min(60, Math.max(8, Math.ceil(duration * 4)));
+  const sampleW = 48;
   const sampleH = Math.max(16, Math.round((sampleW * height) / width));
   const sampleCanvas = document.createElement("canvas");
   sampleCanvas.width = sampleW;
@@ -914,31 +1393,48 @@ export async function analyzeVideoSource(
     times.push(round2(t));
   }
   const signatures: Array<Float32Array | null> = [];
+  const hists: Array<Float32Array | null> = [];
+  const lumas: number[] = [];
+  const centroids: Array<{ x: number; y: number }> = [];
   for (const t of times) {
     await seekVideo(video, t);
     if (!sCtx) {
       signatures.push(null);
+      hists.push(null);
+      lumas.push(0);
+      centroids.push({ x: 0.5, y: 0.5 });
       continue;
     }
     try {
       sCtx.drawImage(video, 0, 0, sampleW, sampleH);
       signatures.push(lumaSignature(sCtx, sampleW, sampleH));
+      hists.push(colorHistogram(sCtx, sampleW, sampleH));
+      const stats = frameStats(sCtx, sampleW, sampleH);
+      lumas.push(stats.brightness);
+      centroids.push({ x: stats.cx, y: stats.cy });
     } catch {
       signatures.push(null);
+      hists.push(null);
+      lumas.push(0);
+      centroids.push({ x: 0.5, y: 0.5 });
     }
   }
-  // ---- Cut detection: adaptive threshold on sampled frame diff ----
+  // ---- Cut detection: adaptive threshold on luma + color-histogram delta ----
   const diffs: number[] = [];
   for (let i = 1; i < signatures.length; i += 1) {
     const a = signatures[i - 1];
     const b = signatures[i];
-    diffs.push(a && b ? signatureDiff(a, b) : 0);
+    const ha = hists[i - 1];
+    const hb = hists[i];
+    const lumaD = a && b ? signatureDiff(a, b) : 0;
+    const histD = ha && hb ? histogramDiff(ha, hb) : 0;
+    diffs.push(lumaD + 0.45 * histD);
   }
   const meanDiff = diffs.length ? diffs.reduce((s, v) => s + v, 0) / diffs.length : 0;
   const variance = diffs.length
     ? diffs.reduce((s, v) => s + (v - meanDiff) * (v - meanDiff), 0) / diffs.length
     : 0;
-  const threshold = Math.max(0.14, meanDiff + 1.5 * Math.sqrt(variance));
+  const threshold = Math.max(0.17, meanDiff + 1.5 * Math.sqrt(variance));
   const cuts: number[] = [];
   for (let i = 0; i < diffs.length; i += 1) {
     const d = diffs[i] ?? 0;
@@ -947,7 +1443,7 @@ export async function analyzeVideoSource(
       if (!cuts.length || t - (cuts[cuts.length - 1] as number) > 0.35) cuts.push(round2(t));
     }
   }
-  if (!cuts.length) warnings.push("未检测到明显硬切：按一镜到底处理（若原片有快镜，请手动在时间轴段拆点）。");
+  if (!cuts.length) warnings.push("未检测到明显硬切：按一镜到底处理（可手动在时间轴拆分切点）。");
 
   const segments = segmentDuration(duration, cuts);
 
@@ -1017,14 +1513,107 @@ export async function analyzeVideoSource(
     contactSheetDataUrl = "";
   }
 
-  // ---- Audio presence ----
+  // ---- v0.14.12: Build detected shots (scene cut → cut) + first-frame thumbs ----
+  const shotBounds: number[] = [0, ...cuts, round2(duration)];
+  const shots: ReplicaShot[] = [];
+  const thumbW = 96;
+  const thumbH = Math.max(1, Math.round((thumbW * height) / width));
+  const thumbCanvas = document.createElement("canvas");
+  thumbCanvas.width = thumbW;
+  thumbCanvas.height = thumbH;
+  const thumbCtx = thumbCanvas.getContext("2d");
+  let thumbBlocked = false;
+  let shotCounter = 0;
+  for (let i = 0; i + 1 < shotBounds.length; i += 1) {
+    const start = round2(shotBounds[i] as number);
+    const end = round2(shotBounds[i + 1] as number);
+    const dur = round2(end - start);
+    if (dur < 0.05) continue;
+    shotCounter += 1;
+    let motionSum = 0;
+    let motionN = 0;
+    let brightSum = 0;
+    let brightN = 0;
+    let cX = 0;
+    let cY = 0;
+    let cN = 0;
+    for (let s = 0; s < times.length; s += 1) {
+      const t = times[s] as number;
+      if (t < start - 0.05 || t > end + 0.05) continue;
+      brightSum += lumas[s] ?? 0;
+      brightN += 1;
+      cX += centroids[s]?.x ?? 0.5;
+      cY += centroids[s]?.y ?? 0.5;
+      cN += 1;
+      // Only count frame diffs whose BOTH samples sit inside this shot — never
+      // the cut into the next shot and never the first frame decode artifact.
+      if (s > 0 && t > start + 0.05 && t < end - 0.05) {
+        const prevT = times[s - 1] ?? 0;
+        if (prevT >= start + 0.04) {
+          motionSum += diffs[s - 1] ?? 0;
+          motionN += 1;
+        }
+      }
+    }
+    let thumbDataUrl = "";
+    let gridThumbUrl = "";
+    if (thumbCtx && !thumbBlocked) {
+      try {
+        await seekVideo(video, Math.min(Math.max(0.02, start + 0.04), Math.max(0.02, duration - 0.03)));
+        thumbCtx.drawImage(video, 0, 0, thumbW, thumbH);
+        thumbDataUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+        drawGridOverlay(thumbCtx, thumbW, thumbH);
+        gridThumbUrl = thumbCanvas.toDataURL("image/jpeg", 0.72);
+      } catch {
+        thumbBlocked = true;
+        warnings.push("该视频源受跨域限制，分镜缩略图无法生成（上传本地文件即可）。");
+      }
+    }
+    const motion = round2(motionN ? motionSum / motionN : 0);
+    const brightness = round2(brightN ? brightSum / brightN : 0);
+    const centroidX = round2(cN ? cX / cN : 0.5);
+    const centroidY = round2(cN ? cY / cN : 0.5);
+    const prompt = describeShotPrompt({
+      index: shotCounter,
+      start,
+      end,
+      duration: dur,
+      aspectLabel: aspectLabelOf(width, height),
+      aspectRatio: aspectRatioOf(width, height),
+      motion,
+      brightness,
+      centroidX,
+      centroidY,
+    });
+    shots.push({
+      index: shotCounter,
+      shot: shotCounter,
+      start,
+      end,
+      duration: dur,
+      thumbDataUrl,
+      gridThumbUrl,
+      prompt,
+      motion,
+      brightness,
+      centroidX,
+      centroidY,
+      locked: false,
+    });
+  }
+
+  // ---- Audio presence (v0.14.12: BPM / beat grid / key drop markers) ----
   let hasAudio: boolean | null = null;
   let audioPeaks: number[] = [];
+  let audioBeats: number[] = [];
+  let audioDrops: number[] = [];
   let audioBpm: number | null = null;
   if (isFile) {
     const audio = await analyzeAudio(source);
     hasAudio = audio.hasAudio;
     audioPeaks = audio.peaks;
+    audioBeats = audio.beats;
+    audioDrops = audio.drops;
     audioBpm = audio.bpm;
   } else {
     if (typeof video.mozHasAudio === "boolean") hasAudio = video.mozHasAudio;
@@ -1042,14 +1631,58 @@ export async function analyzeVideoSource(
     duration: round2(duration),
     cuts,
     segments,
+    shots,
     hasAudio,
     audioPeaks,
+    audioBeats,
+    audioDrops,
     audioBpm,
     keyframes,
     contactSheetDataUrl,
     warnings,
     sourceKind: isFile ? "file" : "url",
   };
+}
+
+/** v0.14.12: capture a first-frame thumbnail (+ 10% grid version) for a split shot. */
+export async function captureShotThumb(
+  source: string,
+  time: number,
+): Promise<{ thumbDataUrl: string; gridThumbUrl: string }> {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  if (!source.startsWith("blob:") && !source.startsWith("data:")) video.crossOrigin = "anonymous";
+  video.src = source;
+  try {
+    await waitForEvent(video, "loadedmetadata", 10000);
+    const w = video.videoWidth || 96;
+    const h = video.videoHeight || 96;
+    const tw = 96;
+    const th = Math.max(1, Math.round((tw * h) / w));
+    const canvas = document.createElement("canvas");
+    canvas.width = tw;
+    canvas.height = th;
+    const ctx = canvas.getContext("2d");
+    await seekVideo(video, Math.max(0.02, time));
+    if (!ctx) return { thumbDataUrl: "", gridThumbUrl: "" };
+    ctx.drawImage(video, 0, 0, tw, th);
+    const thumbDataUrl = canvas.toDataURL("image/jpeg", 0.72);
+    drawGridOverlay(ctx, tw, th);
+    const gridThumbUrl = canvas.toDataURL("image/jpeg", 0.72);
+    return { thumbDataUrl, gridThumbUrl };
+  } catch {
+    return { thumbDataUrl: "", gridThumbUrl: "" };
+  } finally {
+    try {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 /** A no-media placeholder analysis used in tests / before a video is chosen. */
@@ -1063,8 +1696,11 @@ export function emptyReplicaAnalysis(): ReplicaAnalysis {
     duration: 0,
     cuts: [],
     segments: [],
+    shots: [],
     hasAudio: null,
     audioPeaks: [],
+    audioBeats: [],
+    audioDrops: [],
     audioBpm: null,
     keyframes: [],
     contactSheetDataUrl: "",
@@ -1114,6 +1750,14 @@ export type ReplicaCanvasSpecs = {
   videoIndices: number[];
 };
 
+export type ReplicaAtlasRef = {
+  kindLabel: string;
+  title: string;
+  prompt: string;
+  imageUrl: string;
+  thumbUrl: string;
+};
+
 export type ReplicaBuildPayload = {
   pack: ReplicaPromptPack;
   analysis: ReplicaAnalysis;
@@ -1122,23 +1766,55 @@ export type ReplicaBuildPayload = {
   faceRefUrl: string;
   faceRefName: string;
   title: string;
+  /** v0.14.12: edited shot-derived segments (defaults to pack.segments). */
+  segments?: ReplicaSegment[];
+  /** v0.14.12: only redo this shot (1-based); others preserved. */
+  reworkOnlyShot?: number | null;
+  /** v0.14.12: reference-library pick (角色卡 / 服装 / 姿势 / 人像). */
+  atlasRef?: ReplicaAtlasRef | null;
 };
 
 /** Build the wired Canvas pipeline: 原片拆解 + 干净首帧 Muse Image 2 (+换脸参考图) → Muse Video 2 复刻节点。 */
 export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanvasSpecs {
   const { pack, analysis, mode, faceSwap, faceRefUrl, faceRefName } = payload;
   const aspect = canvasAspectFor(analysis);
-  const segs = analysis.segments.length
-    ? analysis.segments
-    : [{ index: 1, start: 0, end: analysis.duration, duration: analysis.duration }];
+  const allSegs: ReplicaSegment[] = payload.segments?.length
+    ? payload.segments
+    : pack.segments?.length
+      ? pack.segments
+      : analysis.segments.length
+        ? analysis.segments
+        : [{ index: 1, start: 0, end: analysis.duration, duration: analysis.duration }];
+  const reworkOnly = payload.reworkOnlyShot ?? null;
+  let active: ReplicaSegment[];
+  let skipped: ReplicaSegment[];
+  if (reworkOnly != null) {
+    active = allSegs.filter((s) => (s.shot ?? s.index) === reworkOnly && !s.locked);
+    skipped = allSegs.filter((s) => !active.includes(s));
+  } else {
+    active = allSegs.filter((s) => !s.locked);
+    skipped = allSegs.filter((s) => s.locked);
+  }
+  const maxShot = allSegs.reduce((m, s) => Math.max(m, s.shot ?? s.index), 1);
   const nodes: ReplicaNodeSpec[] = [];
   const edges: Array<[number, number]> = [];
+
+  const overviewLines = [pack.overview];
+  if (skipped.length) {
+    overviewLines.push(
+      "",
+      `【保留原片 · 不重跑】${skipped
+        .map((s) => `第${s.index}段（镜头${s.shot ?? s.index} ${s.start.toFixed(2)}–${s.end.toFixed(2)}s）`)
+        .join(" / ")}`,
+    );
+  }
+  if (reworkOnly != null) overviewLines.push("", `【仅重做这一段】镜头 ${reworkOnly}（其余镜头保留原片）`);
 
   // 0) Overview text node (context / checklist / pitfalls)
   nodes.push({
     kind: "text",
     title: "原片拆解速览",
-    content: [pack.overview, "", "【终检清单】", ...pack.checklist.map((c) => `- [ ] ${c}`)].join("\n").slice(0, 19000),
+    content: [...overviewLines, "", "【终检清单】", ...pack.checklist.map((c) => `- [ ] ${c}`)].join("\n").slice(0, 19000),
     genKind: "text",
     genModel: "Muse 文本",
     duration: 10,
@@ -1152,11 +1828,18 @@ export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanv
   let faceRefIndex = -1;
   if (faceSwap && faceRefUrl) {
     faceRefIndex = nodes.length;
+    const atlas = payload.atlasRef ?? null;
     nodes.push({
       kind: "image",
-      title: "换脸参考图",
-      content:
-        "换脸锁脸参考图：严格保持参考图中人物的脸型、五官和长相一致，是同一个人；发型、妆容、服装、动作、场景和画质全部按提示词来画。",
+      title: atlas ? `参考图 · ${atlas.kindLabel}` : "换脸参考图",
+      content: atlas
+        ? [
+            `参考库设定（${atlas.kindLabel} · ${atlas.title}）：`,
+            atlas.prompt,
+            "",
+            "人物 / 服装 / 姿势以此参考图为准；发型、妆容、动作、场景和画质按视频提示词执行。",
+          ].join("\n").slice(0, 19000)
+        : "换脸锁脸参考图：严格保持参考图中人物的脸型、五官和长相一致，是同一个人；发型、妆容、服装、动作、场景和画质全部按提示词来画。",
       genKind: "image",
       genModel: "muse-image-2.0",
       duration: 10,
@@ -1186,17 +1869,22 @@ export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanv
 
   const videoIndices: number[] = [];
   const prompts = faceSwap ? pack.planBSegments : pack.planASegments;
-  for (let i = 0; i < segs.length; i += 1) {
-    const seg = segs[i] as ReplicaSegment;
-    const prompt = prompts[i] ?? prompts[prompts.length - 1] ?? pack.planA;
+  const packSegs = pack.segments?.length ? pack.segments : allSegs;
+  let prevVideo = -1;
+  for (const seg of active) {
+    const promptIdx = packSegs.findIndex((p) => p.index === seg.index);
+    const prompt =
+      prompts[promptIdx >= 0 ? promptIdx : 0] ?? prompts[prompts.length - 1] ?? pack.planA;
     const idx = nodes.length;
     videoIndices.push(idx);
+    const shotNo = seg.shot ?? seg.index;
+    const label =
+      maxShot > 1
+        ? `复刻镜头 ${shotNo}/${maxShot} · ${seg.start.toFixed(1)}–${seg.end.toFixed(1)}s${reworkOnly != null ? " · 仅重做这一段" : ""}`
+        : "视频复刻 · Muse Video 2";
     nodes.push({
       kind: "video",
-      title:
-        segs.length > 1
-          ? `复刻镜头 ${seg.index}/${segs.length} · ${seg.start.toFixed(1)}–${seg.end.toFixed(1)}s`
-          : "视频复刻 · Muse Video 2",
+      title: label,
       content: prompt.slice(0, 19500),
       genKind: "video",
       genModel: "muse-video-2.0",
@@ -1209,12 +1897,13 @@ export function buildReplicaNodeSpecs(payload: ReplicaBuildPayload): ReplicaCanv
     });
     // First video node is driven by the clean first frame; later segments
     // continue from the previous segment's output.
-    if (i === 0) {
+    if (prevVideo < 0) {
       edges.push([firstFrameIndex, idx]);
       if (faceRefIndex >= 0) edges.push([faceRefIndex, idx]);
     } else {
-      edges.push([videoIndices[i - 1] as number, idx]);
+      edges.push([prevVideo, idx]);
     }
+    prevVideo = idx;
   }
 
   // Keep the overview text node at the left, not wired into generation, so
