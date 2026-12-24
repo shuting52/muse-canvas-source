@@ -1,4 +1,4 @@
-# Muse无限画布 Windows 版 v0.14.10（原项目独立版）
+# Muse无限画布 Windows 版 v0.14.11（原项目独立版）
 
 **下载**：https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe
 

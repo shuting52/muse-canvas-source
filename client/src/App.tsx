@@ -143,6 +143,7 @@ type TimelineClip,
 import { StudioPanel } from "./studioPanel";
 import { closeOpenGlassSelect } from "./GlassSelect";
 import { VideoReplicaModal } from "./VideoReplicaModal";
+import { PoseAtlasModal, type PoseAtlasPick } from "./PoseAtlasModal";
 import {
   buildReplicaNodeSpecs,
   type ReplicaBuildPayload,
@@ -3087,7 +3088,6 @@ function NodeCard({
   connectTarget,
   k,
   renaming,
-  toolbar,
   genJob,
   inView,
   nearView,
@@ -3133,7 +3133,6 @@ function NodeCard({
   connectTarget: boolean;
   k: number;
   renaming: boolean;
-  toolbar: ReactNode;
   genJob: GenJob | null;
   inView: boolean;
   // Within a generous margin of the viewport: media starts loading
@@ -3278,7 +3277,6 @@ function NodeCard({
         transformOrigin: "0 0",
       }}
     >
-      {toolbar}
       {port("in")}
       {port("out")}
       {selected && !hideFloating && (
@@ -4598,6 +4596,7 @@ function GeneratorPanel({
   onGenerate,
   onDelete,
   onUpload,
+  onOpenActions,
   showToast,
 }: {
   node: CanvasNode;
@@ -4617,6 +4616,9 @@ function GeneratorPanel({
   onGenerate: (node: CanvasNode) => void;
   onDelete?: (node: CanvasNode) => void;
   onUpload: (node: CanvasNode) => void;
+  // v0.14.11: toggles the slim top-docked quick-action bar (mutually
+  // exclusive with this bottom sheet — the two never show together).
+  onOpenActions: () => void;
   showToast: (msg: string) => void;
 }) {
   const meta = TYPE_META[node.type];
@@ -4673,9 +4675,9 @@ function GeneratorPanel({
   const modelOptions = modelChoicesFor(node.type, meta.model);
   const modelValue = resolveGenModel(node.type, node.genModel, meta.model);
 
-  // v0.14.10: compact horizontal bottom-docked sheet. The primary button is
-  // narrow so the 2-line prompt textarea sits beside it on 360px screens;
-  // long states use a short label (the full aria-label stays descriptive).
+  // v0.14.11: compact bottom-docked sheet. Short primary label (the full
+  // aria-label stays descriptive) so the pill button stays slim beside the
+  // 1–2 line prompt box; every parameter is a visible wrap-row chip.
   const generateLabel = node.locked
     ? "已锁定"
     : refImagesOver
@@ -4702,53 +4704,61 @@ function GeneratorPanel({
     <section
       aria-label={`${node.title} 生成器`}
       data-variant="horizontal-bottom-sheet"
-      className={`glass-strong sheet-up agent-scroll canvas-gen-sheet absolute left-[68px] right-2 z-30 overflow-x-hidden overflow-y-auto rounded-[26px] max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] max-sm:left-2 max-sm:right-2 max-sm:rounded-[24px] max-sm:max-h-[40dvh] sm:max-h-[46dvh] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-sm:max-h-[32dvh] md:max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 md:max-h-[calc(100dvh-9.5rem)]"}`}
+      data-compact="v01411"
+      className={`glass-strong sheet-up agent-scroll canvas-gen-sheet absolute left-2 right-2 z-30 overflow-x-hidden overflow-y-auto rounded-[18px] px-2.5 pb-1.5 pt-1 max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] max-sm:max-h-[46dvh] sm:max-h-[50dvh] md:right-auto md:w-[min(540px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-sm:max-h-[34dvh] md:max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 md:max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div aria-hidden="true" className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/25 md:hidden" />
-      {/* Compact header row: type icon + title + delete / collapse / close */}
-      <div className="flex items-center gap-1 px-3 pt-1.5 sm:gap-1.5 sm:pt-2.5">
+      {/* Row 1: slim header — icon + title + 操作 toggle + delete / collapse / close */}
+      <div className="flex items-center gap-1">
         <span style={{ color: meta.color }} className="shrink-0">
-          <Icon size={15} />
+          <Icon size={14} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight sm:text-sm">
+        <span className="min-w-0 flex-1 truncate text-[12px] font-semibold leading-tight">
           {node.title}
-          <span className="ml-1.5 hidden text-[11px] font-normal text-[var(--dim)] sm:inline">{meta.label}节点 · 点立即生成直接出结果</span>
         </span>
         {upstream.length > 0 && (
-          <span className="hidden max-w-[32%] truncate text-[11px] text-[var(--dim)] lg:inline" title={upstream.map((u) => u.title).join("、")}>
+          <span className="hidden max-w-[26%] truncate text-[10px] text-[var(--dim)] lg:inline" title={upstream.map((u) => u.title).join("、")}>
             上游：{upstream.map((u) => u.title).join("、")}
           </span>
         )}
         <button
           type="button"
+          aria-label="打开节点操作栏"
+          title="更多操作：加入对话 / 上游 / 下游 / 详情 / 复制 / 锁定 / 只重做这个 / 删除…"
+          onClick={onOpenActions}
+          className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-cyan-400/10 px-2 text-[10.5px] font-semibold text-cyan-100 transition hover:bg-cyan-400/20 active:scale-[0.97]"
+        >
+          <IconSliders size={11} /> 操作
+        </button>
+        <button
+          type="button"
           aria-label={`删除节点：${node.title}`}
           title="删除此节点"
           onClick={() => onDelete?.(node)}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200"
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200"
         >
-          <IconTrash size={15} />
+          <IconTrash size={14} />
         </button>
         <button type="button" aria-label={collapsed ? "展开生成器" : "收起生成器"} onClick={onToggleCollapse}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
-          {collapsed ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
+          {collapsed ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
         </button>
         <button type="button" aria-label="关闭生成器（取消选中）" onClick={onClose}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
-          <IconX size={15} />
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
+          <IconX size={14} />
         </button>
       </div>
 
       {!collapsed && (
-        <div className="px-3 pb-2.5 pt-1.5">
+        <div className="mt-0.5">
           {node.locked && (
-            <p role="status" className="mb-1.5 flex items-center gap-1.5 rounded-2xl bg-amber-300/15 px-3 py-1.5 text-[11px] font-medium leading-snug text-amber-200">
-              <span className="shrink-0"><IconLock size={13} /></span>
-              这个资产已锁定：不会被重做、删除、移动或编辑。只改指定资产时其余不动；要改它先点节点工具栏的「解锁」。
+            <p role="status" className="mb-1 flex items-center gap-1.5 rounded-[12px] bg-amber-300/15 px-2 py-1 text-[10.5px] font-medium leading-snug text-amber-200">
+              <span className="shrink-0"><IconLock size={12} /></span>
+              这个资产已锁定：不会被重做、删除、移动或编辑。要改它先在「操作」栏解锁。
             </p>
           )}
-          {/* Compact horizontal prompt row: 2-line textarea + inline voice + primary button */}
-          <div className="flex items-stretch gap-2">
+          {/* Row 2: compact prompt box + slim primary pill */}
+          <div className="flex items-stretch gap-1.5">
             <div className="relative min-w-0 flex-1">
               {menu && (
                 <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
@@ -4765,7 +4775,7 @@ function GeneratorPanel({
                         return (
                           <button key={n.id} type="button" role="menuitem" aria-label={`引用节点 ${n.title}`}
                             onClick={() => insertAtCursor(`@${n.title} `)}
-                            className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                            className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
                             <span style={{ color: TYPE_META[n.type].color }}>
                               <NIcon size={15} />
                             </span>
@@ -4779,7 +4789,7 @@ function GeneratorPanel({
                     slashCandidates.map((t) => (
                       <button key={t.name} type="button" role="menuitem" aria-label={`插入模板 ${t.name}`}
                         onClick={() => insertAtCursor(t.text)}
-                        className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 max-md:min-h-12">
+                        className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5">
                         <span className="text-cyan-300">
                           <IconWand size={15} />
                         </span>
@@ -4808,7 +4818,7 @@ function GeneratorPanel({
                   if (e.key === "Escape") setMenu(null);
                   if ((e.metaKey || e.ctrlKey) && e.key === "Enter") onGenerate(node);
                 }}
-                className="h-full min-h-[54px] w-full resize-none rounded-[18px] border border-white/5 bg-black/40 py-2 pl-3 pr-11 text-[13px] leading-snug outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
+                className="h-[42px] min-h-[42px] w-full resize-none rounded-[14px] border border-white/10 bg-black/25 py-1 pl-2.5 pr-9 text-[11.5px] leading-[1.35] outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
               />
               <div className="absolute bottom-0.5 right-0.5 origin-bottom-right scale-90">
                 <VoiceInputButton
@@ -4823,19 +4833,19 @@ function GeneratorPanel({
               aria-label={node.locked ? `「${node.title}」已锁定，解锁后才能生成` : refImagesOver ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}，不能生成` : `立即生成：${node.title}`}
               onClick={() => onGenerate(node)}
               disabled={node.locked || node.status === "generating" || refImagesOver}
-              className="flex min-h-[54px] w-[92px] shrink-0 flex-col items-center justify-center gap-1 rounded-[18px] bg-white px-1.5 py-1.5 text-center text-[13px] font-semibold leading-tight text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+              className="canvas-gen-main-btn"
             >
               {node.status === "generating" ? (
-                <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
+                <span aria-hidden="true" className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-black/25 border-t-black" />
               ) : (
-                <IconSparkles size={16} />
+                <IconSparkles size={14} />
               )}
-              <span className="max-w-full break-words">{generateLabel}</span>
+              <span>{generateLabel}</span>
             </button>
           </div>
 
           {node.type === "compose" && (
-            <div className="mt-2">
+            <div className="mt-1.5">
               <EditPlanEditor
                 node={node}
                 clips={(() => {
@@ -4864,154 +4874,177 @@ function GeneratorPanel({
             </div>
           )}
 
-          {/* Horizontally scrollable parameter strip: never wraps or clips */}
+          {/* Rows 3–4: ALL core controls visible at a glance — compact
+              flex-wrap chips, never hidden in a horizontal marquee. */}
           <div
-            className="canvas-gen-strip mt-2 flex flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden whitespace-nowrap pb-0.5"
+            className="mt-1 flex flex-wrap items-center gap-1"
             role="group"
             aria-label="生成参数"
           >
             {meta.media && node.type !== "compose" && (
               <>
-                <label className="flex h-8 w-[148px] shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-black/25 px-2.5">
+                <label className="canvas-gen-link">
                   <span className="shrink-0 text-[var(--dim)]">
-                    <IconLink size={12} />
+                    <IconLink size={11} />
                   </span>
                   <input
                     aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
                     value={node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl}
                     {...FIELDS.saveCanvas.nodes.mediaUrl}
-                    placeholder="也可以粘贴媒体链接到这里预览…"
+                    placeholder="粘贴链接…"
                     onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
-                    className="min-w-0 flex-1 bg-transparent py-1 text-[11px] outline-none placeholder:text-[var(--dim)]/70"
                   />
                 </label>
-                <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)}
-                  className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 px-2.5 text-[11px] hover:bg-white/5">
-                  <IconUpload size={12} /> 上传文件
+                <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)} className="canvas-gen-chip">
+                  <IconUpload size={11} /> 上传
                 </button>
               </>
             )}
 
             {(node.type === "image" || node.type === "video" || node.type === "audio") && (
-              <div className="flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap" aria-label="参考槽位">
+              <>
                 <span
-                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                    refImagesOver
-                      ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60"
-                      : "bg-white/6 text-[#c9c9d1]"
-                  }`}
+                  className={`canvas-gen-chip ${refImagesOver ? "is-warn" : "is-muted"}`}
                   aria-label={`参考图 ${refImageCount}/${REF_IMAGE_LIMIT}`}
                 >
                   参考图 {refImageCount}/{REF_IMAGE_LIMIT}
                 </span>
-                <span
-                  className="shrink-0 whitespace-nowrap rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]"
-                  aria-label={`参考视频 ${refVideoCount} 个${markedRefVideoCount ? `，其中已设为参考 ${markedRefVideoCount} 个` : ""}`}
-                >
-                  参考视频 {refVideoCount}
-                  {markedRefVideoCount > 0 && (
-                    <span className="ml-1 text-rose-300">已设参考 {markedRefVideoCount}</span>
-                  )}
-                </span>
-                <span className="shrink-0 whitespace-nowrap rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]">
-                  参考音频 {refAudioCount}
-                </span>
-                {refImagesOver && (
-                  <span role="alert" className="shrink-0 whitespace-nowrap rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-200">
-                    参考图超限 {REF_IMAGE_LIMIT} 张，删掉多余连线/@引用再生成
+                {refVideoCount > 0 && (
+                  <span
+                    className="canvas-gen-chip is-muted"
+                    aria-label={`参考视频 ${refVideoCount} 个${markedRefVideoCount ? `，其中已设为参考 ${markedRefVideoCount} 个` : ""}`}
+                  >
+                    参考视频 {refVideoCount}
+                    {markedRefVideoCount > 0 && (
+                      <span className="text-rose-300"> 已设参考 {markedRefVideoCount}</span>
+                    )}
                   </span>
                 )}
-              </div>
+                {refAudioCount > 0 && (
+                  <span className="canvas-gen-chip is-muted" aria-label={`参考音频 ${refAudioCount}`}>
+                    参考音频 {refAudioCount}
+                  </span>
+                )}
+                {refImagesOver && (
+                  <span role="alert" className="canvas-gen-chip is-warn">
+                    参考图超限 {REF_IMAGE_LIMIT} 张，删掉多余连线/@引用
+                  </span>
+                )}
+              </>
             )}
 
-            <label className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-white/5 pl-2.5 text-[11px] text-[var(--dim)]">
-              模型
+            <label className="canvas-gen-chip" title="生成模型">
+              <span className="canvas-gen-chip-label">模型</span>
               <select aria-label="生成模型" value={modelValue}
                 onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
-                className="h-8 max-w-[168px] shrink-0 rounded-full bg-transparent pr-2 text-[12px] font-medium text-[var(--text)] outline-none">
+                className="max-w-[92px] bg-transparent text-[10.5px] font-semibold text-[var(--text)] outline-none">
                 {modelOptions.map((model) => (
-                  <option key={model} value={model} className="bg-[#1f1f26]">{modelLabelFor(model)}</option>
+                  <option key={model} value={model} title={modelLabelFor(model)}>{modelLabelFor(model).replace(/（[^）]*）/g, "").trim()}</option>
                 ))}
               </select>
             </label>
 
             {(node.type === "image" || node.type === "video" || node.type === "compose") && (
-              <div className="shrink-0">
-                <Seg label="画幅" value={node.aspect} options={ASPECTS.map((a) => ({ value: a, label: a }))}
-                  onChange={(v) => onPatch(node.id, { aspect: v })} />
-              </div>
-            )}
-            {node.type === "image" && (
-              <div className="shrink-0">
-                <Seg label="分辨率" value={node.resolution}
-                  options={["1K", "2K", "4K"].map((r) => ({ value: r, label: r }))}
-                  onChange={(v) => onPatch(node.id, { resolution: v })} />
-              </div>
-            )}
-            {node.type === "video" && (
-              <>
-                <div className="shrink-0">
-                  <Seg label="分辨率" value={node.resolution === "1080p" ? "1080p" : "720p"}
-                    options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
-                    onChange={(v) => onPatch(node.id, { resolution: v })} />
-                </div>
-                <div className="shrink-0">
-                  <Seg label="时长" value={node.duration}
-                    options={videoDurationChoices(node.duration).map((d) => ({ value: d, label: `${d}s` }))}
-                    onChange={(v) => onPatch(node.id, { duration: v })} />
-                </div>
-              </>
-            )}
-            {node.type === "audio" && (
-              <div className="shrink-0">
-                <Seg label="时长" value={node.duration}
-                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
-                  onChange={(v) => onPatch(node.id, { duration: v })} />
-              </div>
-            )}
-            {(node.type === "image" || node.type === "video") && (
-              <div className="shrink-0">
-                <Seg label="数量" value={node.count}
-                  options={[1, 2, 4].map((c) => ({ value: c, label: `×${c}` }))}
-                  onChange={(v) => onPatch(node.id, { count: v })} />
-              </div>
+              <label className="canvas-gen-chip" title="画幅比例">
+                <span className="canvas-gen-chip-label">比例</span>
+                <select aria-label="画幅" value={node.aspect}
+                  onChange={(e) => onPatch(node.id, { aspect: e.target.value as Aspect })}
+                  className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                  {ASPECTS.map((a) => (
+                    <option key={a} value={a}>{a}</option>
+                  ))}
+                </select>
+              </label>
             )}
 
-            <label className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-white/5 pl-2.5 text-[11px] text-[var(--dim)]">
-              状态
+            {node.type === "image" && (
+              <label className="canvas-gen-chip" title="清晰度">
+                <span className="canvas-gen-chip-label">清晰度</span>
+                <select aria-label="分辨率" value={node.resolution}
+                  onChange={(e) => onPatch(node.id, { resolution: e.target.value })}
+                  className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                  {["1K", "2K", "4K"].map((r) => (
+                    <option key={r} value={r}>{r}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {node.type === "video" && (
+              <>
+                <label className="canvas-gen-chip" title="清晰度">
+                  <span className="canvas-gen-chip-label">清晰度</span>
+                  <select aria-label="分辨率" value={node.resolution === "1080p" ? "1080p" : "720p"}
+                    onChange={(e) => onPatch(node.id, { resolution: e.target.value })}
+                    className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                    <option value="720p">720P</option>
+                    <option value="1080p">1080P</option>
+                  </select>
+                </label>
+                <label className="canvas-gen-chip" title="时长">
+                  <span className="canvas-gen-chip-label">时长</span>
+                  <select aria-label="时长" value={node.duration}
+                    onChange={(e) => onPatch(node.id, { duration: Number(e.target.value) })}
+                    className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                    {videoDurationChoices(node.duration).map((d) => (
+                      <option key={d} value={d}>{d}s</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+
+            {node.type === "audio" && (
+              <label className="canvas-gen-chip" title="时长">
+                <span className="canvas-gen-chip-label">时长</span>
+                <select aria-label="时长" value={node.duration}
+                  onChange={(e) => onPatch(node.id, { duration: Number(e.target.value) })}
+                  className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                  {[5, 10, 15].map((d) => (
+                    <option key={d} value={d}>{d}s</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {(node.type === "image" || node.type === "video") && (
+              <label className="canvas-gen-chip" title="数量">
+                <span className="canvas-gen-chip-label">数量</span>
+                <select aria-label="数量" value={node.count}
+                  onChange={(e) => onPatch(node.id, { count: Number(e.target.value) })}
+                  className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
+                  {[1, 2, 4].map((c) => (
+                    <option key={c} value={c}>×{c}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label className="canvas-gen-chip" title="状态">
+              <span className="canvas-gen-chip-label">状态</span>
               <select aria-label={`${node.title} 状态`} value={node.status}
                 onChange={(e) => onPatch(node.id, { status: e.target.value as NodeStatus })}
-                className="h-8 max-w-[136px] shrink-0 rounded-full bg-transparent pr-2 text-[12px] text-[var(--text)] outline-none">
+                className="bg-transparent text-[11px] font-semibold text-[var(--text)] outline-none">
                 {(Object.keys(STATUS_META) as NodeStatus[]).filter((key) => key !== "pending").map((key) => (
-                  <option key={key} value={key} className="bg-[#1f1f26]">{STATUS_META[key].label}</option>
+                  <option key={key} value={key}>{STATUS_META[key].label}</option>
                 ))}
               </select>
             </label>
           </div>
 
-          <p className="mt-1.5 truncate text-[11px] font-medium text-cyan-200/90" role="status">
+          <p className="mt-0.5 truncate text-[10px] font-medium text-cyan-200/90" role="status">
             {estimateQuotaLabel(
               node.type,
               node.count,
               node.type === "compose" || node.studioRole === "timeline",
             )}
-            {node.mediaUrl || node.content.trim()
-              ? " · 重跑会保留旧版到 A/B 版本历史，不覆盖丢失"
-              : ""}
-          </p>
-          <p className="mt-0.5 hidden text-[11px] text-[var(--dim)] sm:block">
-            {node.type === "compose"
-              ? "点「合成」把连入的片段按顺序拼成成片（音频轨自动混音），好了自动填回这个节点。"
-              : node.type === "sequence"
-                ? "序列是镜头入时间线的桥梁：卡片上排好顺序，点「入时间线」把镜头按顺序连入成片节点再合成。"
-                : "点「立即生成」就在画布里直接生成，好了自动填回这个节点，不用复制提示词、不用去聊天（Ctrl+Enter 也可以）。"}
+            {node.mediaUrl || node.content.trim() ? " · 重跑保留旧版" : ""}
           </p>
         </div>
       )}
     </section>
   );
 }
-
 /* ------------------------------------------------------------------ */
 /* Minimap                                                             */
 /* ------------------------------------------------------------------ */
@@ -5143,7 +5176,22 @@ type Gesture =
     }
   | { kind: "connect"; pointerId: number; nodeId: string; side: "in" | "out"; seq: number }
   | { kind: "marquee"; pointerId: number; startX: number; startY: number }
-  | { kind: "pinch"; startDist: number; startCenter: { x: number; y: number }; orig: Viewport }
+  | {
+      // v0.14.11: stable pinch snapshot. The world point under the initial
+      // two-finger midpoint (anchorWorldX/Y) stays locked under the live
+      // midpoint: zoom = clamp(startZoom * dist / startDist) and
+      // pan = liveMid - anchor * zoom. Viewport updates are coalesced to one
+      // requestAnimationFrame and written to the world transform immediately.
+      kind: "pinch";
+      startDist: number;
+      startZoom: number;
+      startPanX: number;
+      startPanY: number;
+      startMidX: number;
+      startMidY: number;
+      anchorWorldX: number;
+      anchorWorldY: number;
+    }
   | {
       kind: "group-scale";
       pointerId: number;
@@ -5539,6 +5587,13 @@ export function CanvasWorkspace({
   );
   const [agentActive, setAgentActive] = useState(false);
   const [studioOpen, setStudioOpen] = useState(Boolean(initialStudioOpen));
+  // v0.14.11: 参考库 modal (POSE & CHARACTER Atlas) + slim top action bar state.
+  const [poseAtlasOpen, setPoseAtlasOpen] = useState(false);
+  // v0.14.11: on a clean node tap ONLY the compact bottom generator sheet shows.
+  // The slim single-row quick-action bar is docked to the top and toggled on
+  // demand from the generator header's 「操作」 pill (mutually exclusive, so the
+  // two popups never appear together).
+  const [nodeActionsOpen, setNodeActionsOpen] = useState(false);
   // v0.14.3: native 「视频复刻」 modal (from + menu / video node 复刻 button).
   const [replicaOpen, setReplicaOpen] = useState(false);
   const [replicaVideoUrl, setReplicaVideoUrl] = useState("");
@@ -5700,6 +5755,11 @@ export function CanvasWorkspace({
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const worldRef = useRef<HTMLDivElement | null>(null);
+  // v0.14.11: rAF-coalesced viewport commits for pinch zoom (imperative DOM
+  // transform first → React state once per frame, flushed on pointerup/cancel).
+  const pinchRafRef = useRef<number | null>(null);
+  const pendingViewportRef = useRef<Viewport | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetRef = useRef<string | null>(null);
@@ -5764,8 +5824,8 @@ export function CanvasWorkspace({
   const lastSavedHashRef = useRef("");
   const bgErrorToastedRef = useRef(false);
   genJobsRef.current = genJobs;
-  const stateRef = useRef({ canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen });
-  stateRef.current = { canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen };
+  const stateRef = useRef({ canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen, poseAtlasOpen, nodeActionsOpen });
+  stateRef.current = { canvasId, nodes, edges, groups, templates, history, title, viewport, selectedIds, selectedEdgeId, selectedGroupId, size, spaceDown, videoModalId, imageModalId, detailNodeId, publishQueue, reviewListOpen, publishOpen, usageOpen, neighborMenu, templatePickerOpen, confirmClear, startCardsOpen, agentOpen, studioOpen, poseAtlasOpen, nodeActionsOpen };
 
   // Overlay self-heal: a modal whose content node is gone (deleted,
   // media cleared) must not linger as an invisible layer — clear
@@ -6988,6 +7048,89 @@ export function CanvasWorkspace({
       return node;
     },
     [addNodes, showToast, viewCenterWorld],
+  );
+
+  // v0.14.11: 参考库 → canvas. 「加入画布」 creates a real image reference node
+  // on the current canvas (HD image URL + real thumbnail + Chinese prompt);
+  // 「填入当前节点」 wires a new reference-image node upstream of the selected
+  // node (so it counts as 参考图) and appends the Chinese prompt into it.
+  const addPoseAtlasToCanvas = useCallback(
+    (pick: PoseAtlasPick) => {
+      const s = stateRef.current;
+      const center = viewCenterWorld();
+      const cascade = (s.nodes.length % 5) * 28;
+      const node = blankNode("image", center.x - 160 + cascade, center.y - 130 + cascade, {
+        title: pick.title,
+        content: pick.prompt,
+        mediaUrl: pick.imageUrl,
+        thumbUrl: pick.thumbnailUrl,
+        status: "done",
+        aspect: pick.aspect,
+        asset: true,
+        genKind: "image",
+      });
+      addNodes([node], []);
+      showToast(`已加入画布：${pick.title}（HD 参考图 + 中文提示词）`);
+    },
+    [addNodes, showToast, viewCenterWorld],
+  );
+
+  const fillSelectedNodeFromPoseAtlas = useCallback(
+    (pick: PoseAtlasPick) => {
+      const s = stateRef.current;
+      const target =
+        s.selectedIds.length === 1 ? s.nodes.find((n) => n.id === s.selectedIds[0]) : undefined;
+      if (!target) {
+        showToast("先在画布上选中一个节点，再点「填入当前节点」");
+        return;
+      }
+      if (target.locked) {
+        showToast("这个节点已锁定，解锁后才能填入");
+        return;
+      }
+      // Already wired the same reference image → don't duplicate the node/edge.
+      const existingRef = s.nodes.find(
+        (n) =>
+          n.type === "image" &&
+          n.mediaUrl === pick.imageUrl &&
+          s.edges.some((e) => e.from === n.id && e.to === target.id),
+      );
+      let refNode: CanvasNode | null = null;
+      let edge: CanvasEdge | null = null;
+      if (!existingRef) {
+        refNode = blankNode("image", target.x - nodeW(target) * 0.5 - 220, target.y, {
+          title: pick.title,
+          content: pick.prompt,
+          mediaUrl: pick.imageUrl,
+          thumbUrl: pick.thumbnailUrl,
+          status: "done",
+          aspect: pick.aspect,
+          asset: true,
+          genKind: "image",
+        });
+        edge = { id: uid(), from: refNode.id, to: target.id };
+      }
+      const current = target.content.trim();
+      const nextContent = current
+        ? current.includes(pick.prompt)
+          ? current
+          : `${current}\n${pick.prompt}`
+        : pick.prompt;
+      patchNode(target.id, { content: nextContent.slice(0, 20000) });
+      if (refNode) addNodes([refNode], edge ? [edge] : [], false);
+      setSelectedIds([target.id]);
+      setSelectedEdgeId(null);
+      setSelectedGroupId(null);
+      setNodeActionsOpen(false);
+      allowGenerator();
+      setGeneratorCollapsed(false);
+      showToast(
+        existingRef
+          ? `已把中文提示词填入「${target.title}」（同一张参考图已连好）`
+          : `已填入「${target.title}」：新增 1 张参考图 + 中文提示词`,
+      );
+    },
+    [addNodes, patchNode, showToast],
   );
 
   // v0.9.3: direct-mode Muse canvas builder — merge the ops the Noise listener
@@ -12288,11 +12431,33 @@ export function CanvasWorkspace({
       const [a, b] = [...pointers.values()];
       if (a && b) {
         const rect = surfaceRef.current?.getBoundingClientRect();
+        const orig = stateRef.current.viewport;
+        const startMidX = (a.x + b.x) / 2 - (rect?.left ?? 0);
+        const startMidY = (a.y + b.y) / 2 - (rect?.top ?? 0);
+        const startDist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+        // v0.14.11: capture BOTH pointers on the surface so a finger that
+        // slides over a floating panel keeps feeding the pinch (otherwise
+        // the zoom stops following the fingers).
+        try {
+          for (const id of pointers.keys()) surfaceRef.current?.setPointerCapture(id);
+        } catch {
+          /* pointer already gone */
+        }
+        if (pinchRafRef.current !== null) {
+          window.cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        pendingViewportRef.current = null;
         gestureRef.current = {
           kind: "pinch",
-          startDist: Math.hypot(a.x - b.x, a.y - b.y),
-          startCenter: { x: (a.x + b.x) / 2 - (rect?.left ?? 0), y: (a.y + b.y) / 2 - (rect?.top ?? 0) },
-          orig: stateRef.current.viewport,
+          startDist,
+          startZoom: orig.k,
+          startPanX: orig.x,
+          startPanY: orig.y,
+          startMidX,
+          startMidY,
+          anchorWorldX: (startMidX - orig.x) / orig.k,
+          anchorWorldY: (startMidY - orig.y) / orig.k,
         };
         setConnecting(null);
         setMarquee(null);
@@ -12424,6 +12589,9 @@ export function CanvasWorkspace({
         // after a clean tap on pointerup (see cleanTap below).
         setSelectedIds([nodeId]);
         setDetailNodeId(null);
+        // v0.14.11: pressing another node closes the top action bar so the
+        // bottom generator sheet takes over on a clean tap.
+        setNodeActionsOpen(false);
       }
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
@@ -12499,12 +12667,32 @@ export function CanvasWorkspace({
       const [a, b] = [...pointers.values()];
       if (!a || !b || gesture.startDist === 0) return;
       const rect = surfaceRef.current?.getBoundingClientRect();
-      const center = { x: (a.x + b.x) / 2 - (rect?.left ?? 0), y: (a.y + b.y) / 2 - (rect?.top ?? 0) };
-      const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      const k = clamp((gesture.orig.k * dist) / gesture.startDist, MIN_K, MAX_K);
-      const anchorX = (gesture.startCenter.x - gesture.orig.x) / gesture.orig.k;
-      const anchorY = (gesture.startCenter.y - gesture.orig.y) / gesture.orig.k;
-      setViewport({ x: center.x - anchorX * k, y: center.y - anchorY * k, k });
+      const midX = (a.x + b.x) / 2 - (rect?.left ?? 0);
+      const midY = (a.y + b.y) / 2 - (rect?.top ?? 0);
+      const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      // v0.14.11: live-midpoint pinch from the stable snapshot — the world
+      // point under the fingers stays locked under the live midpoint.
+      const k = clamp((gesture.startZoom * dist) / gesture.startDist, MIN_K, MAX_K);
+      const next: Viewport = {
+        x: midX - gesture.anchorWorldX * k,
+        y: midY - gesture.anchorWorldY * k,
+        k,
+      };
+      pendingViewportRef.current = next;
+      // Write the transform to the world layer right now (zero lag), and
+      // coalesce the React state update to one requestAnimationFrame.
+      const world = worldRef.current;
+      if (world) {
+        world.style.transition = "none";
+        world.style.transform = `translate(${next.x}px, ${next.y}px) scale(${next.k})`;
+      }
+      if (pinchRafRef.current === null) {
+        pinchRafRef.current = window.requestAnimationFrame(() => {
+          pinchRafRef.current = null;
+          const pending = pendingViewportRef.current;
+          if (pending) setViewport(pending);
+        });
+      }
       return;
     }
     if (gesture.pointerId !== e.pointerId) return;
@@ -12586,6 +12774,15 @@ export function CanvasWorkspace({
     }
     if (gesture.kind === "pinch") {
       if (pointersRef.current.size < 2) {
+        // Flush the last coalesced frame immediately so the viewport never
+        // gets stuck one frame behind the fingers.
+        if (pinchRafRef.current !== null) {
+          window.cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        const pending = pendingViewportRef.current;
+        pendingViewportRef.current = null;
+        if (pending) setViewport(pending);
         gestureRef.current = null;
         setDragActive(false);
       }
@@ -12651,8 +12848,11 @@ export function CanvasWorkspace({
         } else if (node) {
           // v0.14.7: tapping a node opens ONLY the bottom generator drawer.
           // Node detail is explicit (toolbar「详情」/ menu); never stack both.
+          // v0.14.11: a clean tap shows ONLY the compact bottom generator
+          // sheet — the slim top action bar stays closed until toggled.
           setSelectedIds([node.id]);
           setSelectedEdgeId(null);
+          setNodeActionsOpen(false);
           allowGenerator();
           setGeneratorCollapsed(false);
           setDetailNodeId(null);
@@ -12781,6 +12981,13 @@ export function CanvasWorkspace({
     }
     if (gesture.kind === "pinch") {
       if (pointersRef.current.size < 2) {
+        if (pinchRafRef.current !== null) {
+          window.cancelAnimationFrame(pinchRafRef.current);
+          pinchRafRef.current = null;
+        }
+        const pending = pendingViewportRef.current;
+        pendingViewportRef.current = null;
+        if (pending) setViewport(pending);
         gestureRef.current = null;
         setDragActive(false);
       }
@@ -12877,6 +13084,9 @@ export function CanvasWorkspace({
         // must be Esc-dismissible, even while a field inside it has
         // focus, so no backdrop can ever trap the canvas.
         const o = stateRef.current;
+        // v0.14.11: the 参考库 modal owns its own Esc (detail → grid → close).
+        if (o.poseAtlasOpen) return;
+        if (o.nodeActionsOpen) { setNodeActionsOpen(false); return; }
         if (o.videoModalId) { setVideoModalId(null); return; }
         if (o.imageModalId) { setImageModalId(null); return; }
         if (o.reviewListOpen) { setReviewListOpen(null); return; }
@@ -13336,54 +13546,50 @@ export function CanvasWorkspace({
     [openDownstreamMenuAt],
   );
 
-  const nodeToolbar = (node: CanvasNode) => {
-    // Hidden for the whole drag; pops back on pointerup.
-    if (dragActive) return null;
-    if (!selectedIds.includes(node.id)) return null;
+  // v0.14.11: slim single-row quick-action bar docked at the TOP, right below
+  // the canvas header (never floating over the node). On a clean node tap ONLY
+  // the compact bottom generator sheet shows; this bar opens on demand from the
+  // generator header's 「操作」 pill and is mutually exclusive with the bottom
+  // sheet, so the two popups never appear together.
+  const nodeTopActionBar = () => {
+    if (dragActive || detailOpen) return null;
+    if (!selectedIds.length) return null;
+    const first = stateRef.current.nodes.find((n) => n.id === selectedIds[0]);
+    if (!first) return null;
     const multi = selectedIds.length > 1;
-    if (multi && selectedIds[0] !== node.id) return null;
+    if (!nodeActionsOpen && !multi) return null;
+    const node = first;
     const btn =
-      "grid h-8 w-8 place-items-center rounded-full text-[#d8d8de] transition hover:bg-white/10 hover:text-white";
-    // 自动适配： the toolbar counter-scales to a constant screen
-    // size, so on a phone its full button row is wider than the
-    // screen. Cap its width to the screen (clear of the left
-    // rail), wrap buttons onto extra rows, shift it left when the
-    // node sits near the right edge, and flip it below the node
-    // when the node is up against the top bar. Widths here are
-    // screen px: the scale(1/k) below cancels the world zoom.
-    const nodeScreenX = node.x * k + viewport.x;
-    const nodeScreenY = node.y * k + viewport.y;
-    const toolbarMaxW = Math.max(232, size.w - 76);
-    const desiredLeft = clamp(
-      nodeScreenX,
-      68,
-      Math.max(68, size.w - 8 - toolbarMaxW),
-    );
-    const shiftX = (desiredLeft - nodeScreenX) / k;
-    const flipBelow = nodeScreenY < 150;
+      "grid h-8 w-8 place-items-center rounded-full text-[#374151] transition hover:bg-black/5 active:scale-95";
+    const pill = "inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11px] font-semibold transition active:scale-95";
     return (
       <div
-        className="glass absolute left-0 z-20 flex flex-wrap items-center gap-0.5 rounded-[20px] px-1.5 py-1"
-        style={{
-          ...(flipBelow
-            ? { top: "calc(100% + 6px)" }
-            : { bottom: "calc(100% + 6px)" }),
-          maxWidth: toolbarMaxW,
-          width: "max-content",
-          transform: `translateX(${shiftX}px) scale(${1 / k})`,
-          transformOrigin: flipBelow ? "top left" : "bottom left",
-        }}
+        className="canvas-top-actions glass-strong"
+        role="toolbar"
+        aria-label={multi ? `已选 ${selectedIds.length} 个节点的操作栏` : `节点操作栏：${node.title}`}
+        data-variant="top-node-actions"
         onPointerDown={(e) => e.stopPropagation()}
       >
-        {multi && <span className="px-1.5 text-xs text-[var(--dim)]">已选 {selectedIds.length}</span>}
+        {!multi && (
+          <button
+            type="button"
+            aria-label="返回底部生成器"
+            title="收起操作栏，回到生成器"
+            onClick={() => setNodeActionsOpen(false)}
+            className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white px-2.5 text-[11px] font-bold text-black shadow-sm transition hover:brightness-95 active:scale-95"
+          >
+            <IconChevronDown size={13} /> 生成
+          </button>
+        )}
+        {multi && <span className="px-1.5 text-[11px] font-semibold text-[var(--dim)]">已选 {selectedIds.length}</span>}
         <button
           type="button"
           aria-label={multi ? `把选中的 ${selectedIds.length} 个节点加入对话` : "加入对话"}
           title="把节点带进右侧 Agent 对话，精确指代它"
-          className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-400/25 hover:text-cyan-100"
+          className={`${pill} bg-cyan-500/15 text-cyan-800 hover:bg-cyan-500/25`}
           onClick={() => joinChat(multi ? selectedIds : [node.id])}
         >
-          <IconChat size={14} /> 加入对话
+          <IconChat size={13} /> 加入对话
         </button>
         {!multi && (
           <>
@@ -13391,7 +13597,7 @@ export function CanvasWorkspace({
               type="button"
               aria-label={`找上游节点（${neighborsOf(node.id, "up").length} 个）`}
               title="沿连接线找来源节点并定位"
-              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-400/15 px-2.5 text-xs font-medium text-amber-200 transition hover:bg-amber-400/25"
+              className={`${pill} bg-amber-400/20 text-amber-800 hover:bg-amber-400/30`}
               onClick={() => findNeighbors(node, "up")}
             >
               ← 上游 {neighborsOf(node.id, "up").length}
@@ -13400,7 +13606,7 @@ export function CanvasWorkspace({
               type="button"
               aria-label={`找下游节点（${neighborsOf(node.id, "down").length} 个）`}
               title="沿连接线找去向节点并定位"
-              className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-200 transition hover:bg-cyan-400/25"
+              className={`${pill} bg-cyan-500/15 text-cyan-800 hover:bg-cyan-500/25`}
               onClick={() => findNeighbors(node, "down")}
             >
               下游 {neighborsOf(node.id, "down").length} →
@@ -13409,9 +13615,9 @@ export function CanvasWorkspace({
         )}
         {!multi && (
           <button type="button" aria-label={`打开节点详情：${node.title}`} title="打开节点详情"
-            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/8 px-2.5 text-xs font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
+            className={`${pill} bg-black/5 text-[#1f2937] hover:bg-black/10`}
             onClick={() => openNodeDetail(node.id)}>
-            <IconExpand size={14} /> 详情
+            <IconExpand size={13} /> 详情
           </button>
         )}
         <button type="button" aria-label="复制节点" title="复制（Ctrl+D）" className={btn}
@@ -13433,10 +13639,10 @@ export function CanvasWorkspace({
               ? "已锁定：不会被重做/删除/移动/编辑，点这里解锁"
               : "锁定资产：只改指定资产时其余不动，锁定的不会被重做/删除/移动"
           }
-          className={`flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition ${
+          className={`${pill} ${
             !multi && node.locked
-              ? "bg-amber-300 text-[#3a2703] hover:brightness-110"
-              : "bg-amber-400/15 text-amber-200 hover:bg-amber-400/25"
+              ? "bg-amber-300 text-[#3a2703] hover:brightness-105"
+              : "bg-amber-400/20 text-amber-800 hover:bg-amber-400/30"
           }`}
           onClick={() =>
             multi
@@ -13444,7 +13650,7 @@ export function CanvasWorkspace({
               : setNodesLocked([node.id], !node.locked)
           }
         >
-          {!multi && node.locked ? <IconUnlock size={14} /> : <IconLock size={14} />}
+          {!multi && node.locked ? <IconUnlock size={13} /> : <IconLock size={13} />}
           {!multi && node.locked ? "解锁" : "锁定"}
         </button>
         {!multi && !node.locked && node.type !== "config" && node.type !== "sequence" && (
@@ -13452,10 +13658,10 @@ export function CanvasWorkspace({
             type="button"
             aria-label={`只重做这个资产：${node.title}，其余不动`}
             title="只重做这一个资产，其余节点一律不动"
-            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-white/8 px-2.5 text-xs font-medium text-[#d8d8de] transition hover:bg-white/15 hover:text-white"
+            className={`${pill} bg-black/5 text-[#1f2937] hover:bg-black/10`}
             onClick={() => void handleGenerate(node)}
           >
-            <IconTarget size={14} /> 只重做这个
+            <IconTarget size={13} /> 只重做这个
           </button>
         )}
         {(node.type === "video" || node.type === "compose") && node.mediaUrl && !multi && (
@@ -13469,21 +13675,21 @@ export function CanvasWorkspace({
             type="button"
             aria-label={`视频复刻：${node.title}`}
             title="视频复刻：拆解这条视频 → 干净首帧 + Muse Video 2 同款/换脸"
-            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-cyan-400/15 px-2.5 text-xs font-medium text-cyan-100 transition hover:bg-cyan-400/25"
+            className={`${pill} bg-cyan-500/15 text-cyan-800 hover:bg-cyan-500/25`}
             onClick={() => openReplica({ videoUrl: node.mediaUrl, title: node.title })}
           >
-            <IconRedo size={14} /> 复刻
+            <IconRedo size={13} /> 复刻
           </button>
         )}
-        {(node.type === "video" || node.type === "compose") && !multi && (
+        {(node.type === "video" || node.type === "compose") && node.mediaUrl && !multi && (
           <button
             type="button"
             aria-label={`加入待发布：${node.title}`}
             title="加入待发布队列，选平台、写文案、全自动发布"
-            className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-rose-400/15 px-2.5 text-xs font-medium text-rose-200 transition hover:bg-rose-400/25"
+            className={`${pill} bg-rose-400/15 text-rose-800 hover:bg-rose-400/25`}
             onClick={() => addToPublish(node.id)}
           >
-            <IconFilm size={14} /> 加入待发布
+            <IconFilm size={13} /> 加入待发布
           </button>
         )}
         {(node.type === "video" || node.type === "compose") && !multi && (
@@ -13492,14 +13698,14 @@ export function CanvasWorkspace({
             aria-label={node.referenceVideo ? `取消参考视频：${node.title}` : `设为参考视频：${node.title}`}
             aria-pressed={node.referenceVideo}
             title="设为参考视频：连到生成配置/视频节点计入参考视频槽位，生成时参考其动作/运镜/节奏"
-            className={`flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-xs font-medium transition ${
+            className={`${pill} ${
               node.referenceVideo
-                ? "bg-rose-400 text-black hover:brightness-110"
-                : "bg-rose-400/15 text-rose-200 hover:bg-rose-400/25"
+                ? "bg-rose-400 text-black hover:brightness-105"
+                : "bg-rose-400/15 text-rose-800 hover:bg-rose-400/25"
             }`}
             onClick={() => toggleReferenceVideo(node)}
           >
-            <IconVideo size={14} /> {node.referenceVideo ? "参考视频✓" : "设为参考视频"}
+            <IconVideo size={13} /> {node.referenceVideo ? "参考视频✓" : "设为参考视频"}
           </button>
         )}
         {node.mediaUrl && !multi && (
@@ -13516,7 +13722,7 @@ export function CanvasWorkspace({
           <IconGroup size={15} />
         </button>
         <button type="button" aria-label="删除节点" title="删除（Delete）"
-          className="grid h-8 w-8 place-items-center rounded-full text-[#d8d8de] transition hover:bg-rose-500/20 hover:text-rose-200"
+          className="grid h-8 w-8 place-items-center rounded-full text-rose-600 transition hover:bg-rose-500/15 active:scale-95"
           onClick={() => deleteNodes(multi ? selectedIds : [node.id])}>
           <IconTrash size={15} />
         </button>
@@ -13567,6 +13773,9 @@ export function CanvasWorkspace({
   // modal / menu / panel / sheet down to the canvas, then back to 首页.
   // Each press closes exactly ONE layer and answers "handled".
   useMuseBackHandler(() => {
+    // v0.14.11: 参考库 modal closes first (PoseAtlasModal also registers its
+    // own detail→grid→close handler; this is the App-level guarantee).
+    if (poseAtlasOpen) { setPoseAtlasOpen(false); return true; }
     if (videoModalId) { setVideoModalId(null); return true; }
     if (imageModalId) { setImageModalId(null); return true; }
     if (confirmGate) {
@@ -13618,6 +13827,7 @@ export function CanvasWorkspace({
     if (detailNodeId) { setDetailNodeId(null); return true; }
     if (timelineOpen) { setTimelineOpen(false); return true; }
     if (swapConnect) { setSwapConnect(null); return true; }
+    if (nodeActionsOpen) { setNodeActionsOpen(false); return true; }
     if (selectedIds.length > 0 || selectedEdgeId || selectedGroupId) {
       setSelectedIds([]);
       setSelectedEdgeId(null);
@@ -13630,6 +13840,22 @@ export function CanvasWorkspace({
     void onBackHome();
     return true;
   });
+  // v0.14.11: clear the top action bar whenever nothing is selected.
+  // (Placed BEFORE the `if (!loaded)` early returns — hooks must run on
+  // every render or React throws "Rendered more hooks than during the
+  // previous render".)
+  useEffect(() => {
+    if (!selectedIds.length || detailNodeId) setNodeActionsOpen(false);
+  }, [selectedIds.length, detailNodeId]);
+  useEffect(
+    () => () => {
+      if (pinchRafRef.current !== null) {
+        window.cancelAnimationFrame(pinchRafRef.current);
+        pinchRafRef.current = null;
+      }
+    },
+    [],
+  );
   // Full-screen load states only before the first successful load.
   // Once the canvas is open, a failed background refetch keeps the
   // canvas on screen (one toast, see effect above) — it must never
@@ -13744,9 +13970,13 @@ export function CanvasWorkspace({
     !dragActive &&
     !connecting &&
     !downstreamMenu &&
+    // v0.14.11: the slim top action bar and the bottom generator sheet are
+    // mutually exclusive — never two popups at once.
+    !nodeActionsOpen &&
     !(generatorSuppressed && generatorSuppressedFor === selectedNode?.id);
   const composerVisible = composerAvailable && !detailOpen;
   const composerExpanded = composerVisible && !generatorCollapsed;
+
 
   const contextNode = contextMenu?.nodeId ? nodeById.get(contextMenu.nodeId) : undefined;
   const contextGroup = contextMenu?.groupId ? groups.find((g) => g.id === contextMenu.groupId) : undefined;
@@ -13789,8 +14019,9 @@ export function CanvasWorkspace({
           }}
         >
           <div
-            className="absolute left-0 top-0"
-            style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${k})`, transformOrigin: "0 0" }}
+            ref={worldRef}
+            className="canvas-world absolute left-0 top-0"
+            style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${k})`, transformOrigin: "0 0", transition: "none" }}
           >
             {/* group frames */}
             {groups.map((group) => {
@@ -14084,7 +14315,6 @@ export function CanvasWorkspace({
                 connectTarget={connecting?.targetId === node.id}
                 k={k}
                 renaming={renamingId === node.id}
-                toolbar={nodeToolbar(node)}
                 genJob={genJobs.find((j) => j.id === node.generationJobId) ?? null}
                 inView={
                   size.w === 0 ||
@@ -15047,6 +15277,9 @@ export function CanvasWorkspace({
           </div>
         </div>
 
+        {/* ---- v0.14.11: slim top-docked single-row node quick-action bar ---- */}
+        {poseAtlasOpen ? null : nodeTopActionBar()}
+
         {/* ---- mobile canvas UI (LibTV-style clean layout, phone tier <640px) ---- */}
         {isMobileUi && !agentOpen && !studioOpen && !ecommerceMasterOpen && !dramaMasterOpen && (
           <>
@@ -15086,6 +15319,21 @@ export function CanvasWorkspace({
                 </span>
               </button>
               <div className="glass pointer-events-auto flex min-h-11 shrink-0 items-center rounded-full p-1">
+                <button
+                  type="button"
+                  aria-label="打开参考库"
+                  title="参考库：角色卡 / 姿势 / 服装 / 人像，一键加入画布"
+                  onClick={() => {
+                    setMobilePlusOpen(false);
+                    setMobileMoreOpen(false);
+                    setProjectMenu(false);
+                    setPoseAtlasOpen(true);
+                  }}
+                  className="grid h-9 w-9 place-items-center rounded-full text-sky-700 active:bg-white/10"
+                >
+                  <IconCharacter size={18} />
+                </button>
+                <span className="mx-0.5 h-5 w-px bg-white/12" />
                 <button
                   type="button"
                   aria-label="节点列表"
@@ -15281,6 +15529,7 @@ export function CanvasWorkspace({
                       { label: "从素材开始", desc: "上传本地素材", icon: <IconFolder size={17} />, color: "#38bdf8", action: () => { uploadTargetRef.current = null; mediaInputRef.current?.click(); } },
                       { label: "从模板开始", desc: "挑模板自由编辑", icon: <IconTemplate size={17} />, color: "#a78bfa", action: () => setTemplatePickerOpen(true) },
                       { label: "从角色开始", desc: "设计角色形象", icon: <IconCharacter size={17} />, color: "#fb7185", action: startFromCharacter },
+                      { label: "参考库", desc: "角色卡·姿势·服装·人像", icon: <IconCharacter size={17} />, color: "#38bdf8", action: () => setPoseAtlasOpen(true) },
                       { label: "从灵感开始", desc: "流程卡一键套用", icon: <IconBulb size={17} />, color: "#22d3ee", action: () => setInspirationOpen(true) },
                       { label: "电商大师", desc: "套图9张·主图视频", icon: <IconCart size={17} />, color: "#fcd34d", action: () => setEcommerceMasterOpen(true) },
                       { label: "短剧大师", desc: "剧本/出海·28风格", icon: <IconClapper size={17} />, color: "#fda4af", action: () => setDramaMasterOpen(true) },
@@ -15502,6 +15751,7 @@ export function CanvasWorkspace({
               uploadTargetRef.current = node.id;
               mediaInputRef.current?.click();
             }}
+            onOpenActions={() => setNodeActionsOpen(true)}
             showToast={showToast}
           />
         )}
@@ -15973,6 +16223,7 @@ export function CanvasWorkspace({
                     短剧大师
                   </button>
                   {[
+                    { label: "参考库", icon: <IconCharacter size={16} />, action: () => setPoseAtlasOpen(true) },
                     { label: "电商工坊", icon: <IconCart size={16} />, action: () => setPowerToolsKind("commerce") },
                     { label: "对标反推", icon: <IconTarget size={16} />, action: () => setPowerToolsKind("benchmark") },
                     { label: "故事脚本生成", icon: <IconClapper size={16} />, action: quickStory },
@@ -16085,6 +16336,14 @@ export function CanvasWorkspace({
                       <span className="text-xs text-rose-200/80">剧本/出海/28风格</span>
                     </button>
                     <p className="px-2 pb-1 pt-3 text-[11px] font-semibold tracking-wide text-[var(--dim)]">工具</p>
+                    <button type="button" aria-label="打开参考库（角色卡/姿势/服装/人像）"
+                      title="参考库：POSE & CHARACTER Atlas 角色卡 / 姿势 / 服装 / 人像，一键加入画布"
+                      onClick={() => { setMoreMenuOpen(false); setPoseAtlasOpen(true); }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5">
+                      <span className="text-sky-300"><IconCharacter size={16} /></span>
+                      <span className="flex-1">参考库</span>
+                      <span className="text-xs text-[var(--dim)]">角色·姿势·服装·人像</span>
+                    </button>
                     <button type="button" aria-label={`打开资产库（${assetNodes.length} 个资产）`} aria-pressed={railPanel === "assets"}
                       title="资产库：画布上的图片/视频/音频都在这，搜索、定位、加入画布"
                       onClick={() => { setRailPanel((cur) => (cur === "assets" ? null : "assets")); setProjectMenu(false); setMoreMenuOpen(false); }}
@@ -17362,6 +17621,25 @@ export function CanvasWorkspace({
         initialVideoTitle={replicaVideoTitle || undefined}
         context="canvas"
         onBuild={buildReplicaOnCanvas}
+      />
+
+      {/* ---------- v0.14.11 参考库 modal (POSE & CHARACTER Atlas) ---------- */}
+      <PoseAtlasModal
+        open={poseAtlasOpen}
+        onClose={() => setPoseAtlasOpen(false)}
+        selectedNode={
+          selectedNode
+            ? {
+                id: selectedNode.id,
+                title: selectedNode.title,
+                type: selectedNode.type,
+                locked: selectedNode.locked,
+              }
+            : null
+        }
+        onAddToCanvas={addPoseAtlasToCanvas}
+        onFillSelected={fillSelectedNodeFromPoseAtlas}
+        showToast={showToast}
       />
 
       {/* ---------- 短剧工作室 settings panel ---------- */}

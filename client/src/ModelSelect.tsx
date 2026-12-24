@@ -396,30 +396,6 @@ export function buildHotSelectOptions(
   });
 }
 
-function ModelSelectFooter() {
-  return (
-    <div className="model-select-note">
-      <p className="model-select-note-main">
-        <strong>Muse 官方模型</strong>：网页会话直连走你已登录的 Muse 账号池；API Key
-        直连官方 →
-        <a
-          className="model-select-note-link"
-          href={MUSE_MODEL_API_ORIGIN}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="打开 Meta Model API 开放平台 dev.meta.ai（新窗口）"
-          onClick={(e) => e.stopPropagation()}
-        >
-          dev.meta.ai ↗
-        </a>
-      </p>
-      <p className="model-select-note-sub">
-        官方接口 Base：{MUSE_MODEL_API_BASE} · 外部模型需自备 API Key
-      </p>
-    </div>
-  );
-}
-
 export function ModelSelect({
   value,
   onChange,
@@ -460,7 +436,6 @@ export function ModelSelect({
       open={open}
       onOpenChange={onOpenChange}
       tempo="quick"
-      footer={<ModelSelectFooter />}
       onValueChange={(next) => {
         const id = next as HotModelId;
         persistHotModelPick(id);

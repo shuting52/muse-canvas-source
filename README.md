@@ -8,6 +8,7 @@
 
 
 
+> **v0.14.11（versionCode 70）更新**：🎨 新增「参考库」——对接 POSE & CHARACTER Atlas（ai-pose-gallery.anhao.app，公开只读 MCP，零 API Key）：角色卡 / 姿势 / 服装 / 人像 四库实时搜索、真实分类筛选、安全模式默认开启、两列缩略图懒加载、详情页高清图 + 白模/Depth 切换、一键加入画布 / 填入当前节点 / 复制提示词（MCP 限流自动切 GitHub 原仓真实数据源）。画布节点弹窗再缩小：底部紧凑生成面板约 191px 高、圆角 18px，粘贴链接 / 上传 / 参考图 / 模型 / 比例 / 清晰度 / 时长 / 数量 / 状态全部可见（360/390px 零裁切）；干净轻点只弹底部面板，节点操作栏改成贴顶单行条（「操作」按需打开，两弹窗互斥不叠加）。双指缩放跟手：transform 立即写入 + rAF 合并 + 实时中点锚定 + 手势期间禁用过渡。模型直连说明移到 设置 → 直连模式。全站弹窗 / 选择器约 15% 紧凑。versionCode 70。
 > **v0.14.10（versionCode 69）更新**：📐 画布节点弹窗改为紧凑横版贴底玻璃面板（固定在底部 ＋ / 撤销 / 重做 / … 工具栏上方，最高约 40% 屏高；顶部标题 + 删除/收起/关闭，两行提示词旁直接「立即生成 / 重新生成」，链接/上传/参考槽位/模型/画幅/分辨率/时长/数量/状态收进横向滑动参数条，360px / 390px 零裁切零遮挡）；修复拖动画布、拖动节点、双指缩放松手误弹窗，只有干净轻点节点（≤ 8px、单指、未捏合）才弹，轻点空白正常关闭；短剧工作室四个起点各用各的字段——「一句话」灵感胶囊，`剧本/小说` 大粘贴区（实时字数/章节数）+ 改编忠实度 + 自动提取人物场景 + 自动分集 + 备注，`上传文件` 上传卡片 + 拆分规则 + 人物对白提取，`电商短剧` 商品名称/类目/卖点痛点/价格钩子/目标人群/CTA 口径/剧情套路模板/商品参考图（真实上传为附件）；提示词构建器真正消费当前标签页专属字段。保留 v0.14.9 全部功能。versionCode 69。
 
 > **v0.14.9（versionCode 68）更新**：🎯 首页删除「热门模型 / 点一下切换默认」标题行，「模型选择」触发胶囊显示 `模型选择 · 当前模型`；Muse 官方模型按类型分组（Muse Video 2 / Muse Image 2 / Muse Image 1 / Muse Wonder / Muse Spark 1.3 / Muse Ember 1.1 / Muse Voice Transcribe / Muse Realtime Voice / SAM 3.1，Muse Audio / Muse 脚本 / Muse Video 保留兼容），外部 API Key 模型显示「已配置」或「去配Key」+ 官方平台直达，下拉页脚说明网页会话账号池直连与 `dev.meta.ai` API Key 直连；短剧工作室题材/风格/画幅/单集时长目标全部收进紧凑 GlassSelect（风格扩到 20 种）并新增模型选择（默认 `muse-video-2.0` + `muse-image-2.0`）；131 技能库新增分类封面 + 使用说明标签，详情改用安全 Markdown 渲染不再显示 `#` / `**` / 反引号等原始源码。保留 v0.14.8 全部功能。versionCode 68。
@@ -27,7 +28,7 @@
 | 端 | 下载 / 打开 | 当前版本 | 说明 |
 |---|---|---|---|
 | 🤖 安卓 APK | [下载 muse-canvas.apk](https://github.com/shuting52/muse-canvas-source/releases/latest/download/muse-canvas.apk) | v0.14.10 | WebView 直接加载 APK 内置的 `client/` 独立构建（`file:///android_asset/web/index.html`）：**🏜️ 玻璃官网（glassapp.dev）沙漠沙丘 + 深色山脊实景壁纸 + 清透亮色 CSS 液态玻璃（半透明白 0.34–0.52 + backdrop-filter blur(24px) saturate(175%) brightness(1.05) + 1px 白色高光描边，正文 #111827 / 主色 #007AFF；纯 CSS，零 WebGL2）+ 官网级悬浮底栏胶囊（清透胶囊体 + 亮镜面 1px 描边 + 水晶滑动药丸 + 弹性滑行/手指拖动，无放大镜）+ 首页紧凑合并输入卡（空白画布 / 发送生成单行）+ 2×2 快捷创作瓦片（短剧工作室 / 视频复刻 / 热舞·锁脸 / 空白画布）+ 原生「视频复刻」工作流 + 131 技能库 + 设置分组 4 个独立弹窗 + 账号池真实邮箱 / 清空全部 / 严格邮箱锁重登 + 启动 #D7DCE2 + 短剧工作室全自动（统一 Muse 最新模型 muse-video-2.0 等）**；创作台、Skill 中心 218 技能、无限画布、Agent 全自动、待发布、API Key 全部内置；**应用内更新** + 统一固定签名 v1+v2+v3（可覆盖安装不用卸载）。源码 [`platforms/android/`](platforms/android/)，发布在 https://github.com/shuting52/muse-canvas-source |
-| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.10 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
+| 🪟 Windows exe | [下载 MuseCanvasWindows.exe](https://github.com/shuting52/muse-canvas-windows/releases/latest/download/MuseCanvasWindows.exe) | v0.14.11 | Electron 直接加载 `client/` 独立构建；便携版免安装，未签名（SmartScreen 点「更多信息 → 仍要运行」）；菜单「画布 → 后端 / 流量池地址…」可配置后端。源码 [`platforms/windows/`](platforms/windows/)，独立仓库 https://github.com/shuting52/muse-canvas-windows |
 
 | 🌐 网页版 | 部署 `client/dist/`，或登录 [Muse](https://muse.ai) 打开空间「Muse无限画布」 | 随空间/构建更新 | 同一套原项目界面，功能最全；独立部署在首页「后端」填 action 网关/流量池地址即可；说明 [`platforms/web/`](platforms/web/) |
 

@@ -51,6 +51,7 @@ import {
 import { SettingsModal } from "./settingsModals";
 import { VideoReplicaModal } from "./VideoReplicaModal";
 import { ModelSelect, HOT_MODELS, isExternalModelKeyConfigured, type HotModelId } from "./ModelSelect";
+import { MUSE_MODEL_API_ORIGIN, MUSE_MODEL_API_BASE } from "./ModelSelect";
 import { SkillMarkdown, markdownToPlainText, plainSkillText } from "./SkillMarkdown";
 import { SkillCover, SkillUsageTags } from "./SkillLibraryVisual";
 import { useMuseBackHandler } from "./backNav";
@@ -997,7 +998,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.10");
+  const [versionName, setVersionName] = useState("0.14.11");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -4022,6 +4023,27 @@ export function HomePage({
             </p>
           )}
           <MuseCredentialImport className="mt-3" showAccountPool={false} />
+          {/* v0.14.11: model direct-connection note moved here from the model
+              dropdown footer (no longer overlaps the bottom row when scrolling). */}
+          <div className="model-select-note mt-3 border-t border-white/55 pt-2.5" data-settings-model-note="true">
+            <p className="model-select-note-main">
+              <strong>Muse 官方模型</strong>：网页会话直连走你已登录的 Muse 账号池；API Key
+              直连官方 →
+              <a
+                className="model-select-note-link"
+                href={MUSE_MODEL_API_ORIGIN}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="打开 Meta Model API 开放平台 dev.meta.ai（新窗口）"
+                onClick={(e) => e.stopPropagation()}
+              >
+                dev.meta.ai ↗
+              </a>
+            </p>
+            <p className="model-select-note-sub">
+              官方接口 Base：{MUSE_MODEL_API_BASE} · 外部模型需自备 API Key
+            </p>
+          </div>
         </SettingsModal>
       )}
       {settingsModal === "pool" && (
@@ -4785,7 +4807,7 @@ export function HomePage({
                   <IconDownload size={18} />
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-bold">Windows · v0.14.10</span>
+                  <span className="block text-[15px] font-bold">Windows · v0.14.11</span>
                 </span>
                 {nativeHost === "windows" ? (
                   <span className="shrink-0 text-[13px] font-semibold text-cyan-200">使用中</span>
