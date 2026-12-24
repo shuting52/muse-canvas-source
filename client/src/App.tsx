@@ -4673,23 +4673,50 @@ function GeneratorPanel({
   const modelOptions = modelChoicesFor(node.type, meta.model);
   const modelValue = resolveGenModel(node.type, node.genModel, meta.model);
 
+  // v0.14.10: compact horizontal bottom-docked sheet. The primary button is
+  // narrow so the 2-line prompt textarea sits beside it on 360px screens;
+  // long states use a short label (the full aria-label stays descriptive).
+  const generateLabel = node.locked
+    ? "已锁定"
+    : refImagesOver
+      ? `超限 ${refImageCount}/${REF_IMAGE_LIMIT}`
+      : node.status === "generating"
+        ? node.studioRole === "timeline" || node.type === "compose"
+          ? "合成中…"
+          : "生成中…"
+        : node.type === "compose"
+          ? node.mediaUrl
+            ? "重新合成"
+            : "合成"
+          : node.studioRole === "timeline"
+            ? "一键合成"
+            : node.status === "failed"
+              ? "重新生成"
+              : node.type === "script"
+                ? "生成分镜表"
+                : node.type === "sequence"
+                  ? "入时间线"
+                  : "立即生成";
+
   return (
     <section
       aria-label={`${node.title} 生成器`}
-      className={`glass-strong sheet-up agent-scroll absolute left-[68px] right-2 z-30 overflow-y-auto rounded-[28px] max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+90px)] max-sm:left-2 max-sm:right-2 md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 max-h-[calc(100dvh-9.5rem)]"}`}
+      data-variant="horizontal-bottom-sheet"
+      className={`glass-strong sheet-up agent-scroll canvas-gen-sheet absolute left-[68px] right-2 z-30 overflow-x-hidden overflow-y-auto rounded-[26px] max-sm:bottom-[calc(env(safe-area-inset-bottom,0px)+82px)] max-sm:left-2 max-sm:right-2 max-sm:rounded-[24px] max-sm:max-h-[40dvh] sm:max-h-[46dvh] md:right-auto md:w-[min(780px,calc(100vw-76px))] md:-translate-x-1/2 ${shifted ? "md:left-[calc(50%+28px)] xl:left-[calc(50%-162px)]" : "md:left-[calc(50%+28px)]"} ${lifted ? "bottom-safe-offset-30 max-sm:max-h-[32dvh] md:max-h-[calc(100dvh-13rem)]" : "bottom-safe-offset-16 md:max-h-[calc(100dvh-9.5rem)]"}`}
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div aria-hidden="true" className="mx-auto mt-2 h-1.5 w-11 rounded-full bg-white/25 md:hidden" />
-      <div className="flex items-center gap-2 px-4 pt-3 max-md:pt-1.5">
-        <span style={{ color: meta.color }}>
-          <Icon size={16} />
+      <div aria-hidden="true" className="mx-auto mt-1.5 h-1 w-10 rounded-full bg-white/25 md:hidden" />
+      {/* Compact header row: type icon + title + delete / collapse / close */}
+      <div className="flex items-center gap-1 px-3 pt-1.5 sm:gap-1.5 sm:pt-2.5">
+        <span style={{ color: meta.color }} className="shrink-0">
+          <Icon size={15} />
         </span>
-        <span className="min-w-0 flex-1 truncate text-sm font-medium">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-tight sm:text-sm">
           {node.title}
-          <span className="ml-2 text-xs font-normal text-[var(--dim)]">{meta.label}节点 · 点立即生成直接出结果</span>
+          <span className="ml-1.5 hidden text-[11px] font-normal text-[var(--dim)] sm:inline">{meta.label}节点 · 点立即生成直接出结果</span>
         </span>
         {upstream.length > 0 && (
-          <span className="hidden max-w-[40%] truncate text-xs text-[var(--dim)] md:inline" title={upstream.map((u) => u.title).join("、")}>
+          <span className="hidden max-w-[32%] truncate text-[11px] text-[var(--dim)] lg:inline" title={upstream.map((u) => u.title).join("、")}>
             上游：{upstream.map((u) => u.title).join("、")}
           </span>
         )}
@@ -4698,266 +4725,271 @@ function GeneratorPanel({
           aria-label={`删除节点：${node.title}`}
           title="删除此节点"
           onClick={() => onDelete?.(node)}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200 sm:h-8 sm:w-8"
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-200"
         >
-          <IconTrash size={16} />
+          <IconTrash size={15} />
         </button>
         <button type="button" aria-label={collapsed ? "展开生成器" : "收起生成器"} onClick={onToggleCollapse}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)] sm:h-8 sm:w-8">
-          {collapsed ? <IconChevronUp size={16} /> : <IconChevronDown size={16} />}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
+          {collapsed ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
         </button>
         <button type="button" aria-label="关闭生成器（取消选中）" onClick={onClose}
-          className="grid h-11 w-11 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)] sm:h-8 sm:w-8">
-          <IconX size={16} />
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--dim)] hover:bg-white/5 hover:text-[var(--text)]">
+          <IconX size={15} />
         </button>
       </div>
 
       {!collapsed && (
-        <div className="px-4 pb-3.5 pt-2">
+        <div className="px-3 pb-2.5 pt-1.5">
           {node.locked && (
-            <p role="status" className="mb-2 flex items-center gap-1.5 rounded-2xl bg-amber-300/15 px-3.5 py-2 text-[13px] font-medium text-amber-200">
-              <IconLock size={14} />
+            <p role="status" className="mb-1.5 flex items-center gap-1.5 rounded-2xl bg-amber-300/15 px-3 py-1.5 text-[11px] font-medium leading-snug text-amber-200">
+              <span className="shrink-0"><IconLock size={13} /></span>
               这个资产已锁定：不会被重做、删除、移动或编辑。只改指定资产时其余不动；要改它先点节点工具栏的「解锁」。
             </p>
           )}
-          <div className="relative">
-            {menu && (
-              <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
-                aria-label={menu.kind === "at" ? "引用节点" : "快捷模板"}>
-                <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
-                  {menu.kind === "at" ? "引用节点（@）" : "快捷模板（/）"}
-                </p>
-                {menu.kind === "at" &&
-                  (atCandidates.length === 0 ? (
-                    <p className="px-2.5 py-2 text-sm text-[var(--dim)]">没有可引用的节点</p>
-                  ) : (
-                    atCandidates.map((n) => {
-                      const NIcon = TYPE_META[n.type].icon;
-                      return (
-                        <button key={n.id} type="button" role="menuitem" aria-label={`引用节点 ${n.title}`}
-                          onClick={() => insertAtCursor(`@${n.title} `)}
-                          className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
-                          <span style={{ color: TYPE_META[n.type].color }}>
-                            <NIcon size={15} />
-                          </span>
-                          <span className="min-w-0 flex-1 truncate">{n.title}</span>
-                          <span className="text-xs text-[var(--dim)]">{TYPE_META[n.type].label}</span>
-                        </button>
-                      );
-                    })
-                  ))}
-                {menu.kind === "slash" &&
-                  slashCandidates.map((t) => (
-                    <button key={t.name} type="button" role="menuitem" aria-label={`插入模板 ${t.name}`}
-                      onClick={() => insertAtCursor(t.text)}
-                      className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 max-md:min-h-12">
-                      <span className="text-cyan-300">
-                        <IconWand size={15} />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm">{t.name}</span>
-                        <span className="block truncate text-xs text-[var(--dim)]">{t.desc}</span>
-                      </span>
-                    </button>
-                  ))}
-              </div>
-            )}
-            <textarea
-              ref={textareaRef}
-              aria-label={`${node.title} 提示词`}
-              value={node.content}
-              {...FIELDS.saveCanvas.nodes.content}
-              rows={3}
-              readOnly={node.locked}
-              placeholder={node.locked ? "已锁定，解锁后才能编辑" : meta.placeholder}
-              onChange={(e) => {
-                onPatch(node.id, { content: e.target.value });
-                detectMenu(e.target.value, e.target.selectionStart ?? e.target.value.length);
-              }}
-              onClick={(e) => detectMenu(node.content, (e.target as HTMLTextAreaElement).selectionStart ?? 0)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setMenu(null);
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") onGenerate(node);
-              }}
-              className="w-full resize-none rounded-2xl border border-white/5 bg-black/40 py-3 pl-3.5 pr-16 text-[15px] leading-relaxed outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
-            />
-            <div className="absolute bottom-2 right-2">
-              <VoiceInputButton
-                value={node.content}
-                onChange={(text) => onPatch(node.id, { content: text.slice(0, 20000) })}
-                showToast={showToast}
-                label={`语音输入提示词到 ${node.title}`}
-              />
-            </div>
-          </div>
-
-          {node.type === "compose" && (
-            <EditPlanEditor
-              node={node}
-              clips={(() => {
-                // Default row order mirrors buildGenerationRequest:
-                // saved plan first, then sequence order, then title.
-                const planOrder = new Map(
-                  parseEditPlan(node.content).map((edit, i) => [edit.nodeId, i]),
-                );
-                const seq = upstream.find((u) => u.type === "sequence");
-                const seqOrder = new Map((seq?.sequenceIds ?? []).map((id, i) => [id, i]));
-                return upstream
-                  .filter((u) => u.type === "video" || u.type === "compose")
-                  .sort((a, b) =>
-                    planOrder.has(a.id) || planOrder.has(b.id)
-                      ? (planOrder.get(a.id) ?? 999) - (planOrder.get(b.id) ?? 999)
-                      : seqOrder.has(a.id) || seqOrder.has(b.id)
-                        ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
-                        : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
-                  );
-              })()}
-              audios={upstream.filter((u) => u.type === "audio")}
-              onPatch={onPatch}
-              onGenerate={onGenerate}
-              showToast={showToast}
-            />
-          )}
-
-          {meta.media && node.type !== "compose" && (
-            <div className="mt-2 flex items-center gap-2">
-              <label className="flex min-w-0 flex-1 items-center gap-2 rounded-full border border-white/5 bg-black/30 px-3">
-                <span className="shrink-0 text-[var(--dim)]">
-                  <IconLink size={13} />
-                </span>
-                <input
-                  aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
-                  value={node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl}
-                  {...FIELDS.saveCanvas.nodes.mediaUrl}
-                  placeholder="也可以粘贴媒体链接到这里预览…"
-                  onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
-                  className="min-w-0 flex-1 bg-transparent py-1.5 text-xs outline-none placeholder:text-[var(--dim)]/70"
-                />
-              </label>
-              <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)}
-                className="flex shrink-0 items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5">
-                <IconUpload size={13} /> 上传文件
-              </button>
-            </div>
-          )}
-
-          {(node.type === "image" || node.type === "video" || node.type === "audio") && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5" aria-label="参考槽位">
-              <span
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium ${
-                  refImagesOver
-                    ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60"
-                    : "bg-white/6 text-[#c9c9d1]"
-                }`}
-                aria-label={`参考图 ${refImageCount}/${REF_IMAGE_LIMIT}`}
-              >
-                参考图 {refImageCount}/{REF_IMAGE_LIMIT}
-              </span>
-              <span
-                className="rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]"
-                aria-label={`参考视频 ${refVideoCount} 个${markedRefVideoCount ? `，其中已设为参考 ${markedRefVideoCount} 个` : ""}`}
-              >
-                参考视频 {refVideoCount}
-                {markedRefVideoCount > 0 && (
-                  <span className="ml-1 text-rose-300">已设参考 {markedRefVideoCount}</span>
-                )}
-              </span>
-              <span className="rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]">
-                参考音频 {refAudioCount}
-              </span>
-              {refImagesOver && (
-                <span role="alert" className="text-[11px] font-medium text-rose-300">
-                  参考图超过上限 {REF_IMAGE_LIMIT} 张，删掉多余连线/@引用再生成
-                </span>
+          {/* Compact horizontal prompt row: 2-line textarea + inline voice + primary button */}
+          <div className="flex items-stretch gap-2">
+            <div className="relative min-w-0 flex-1">
+              {menu && (
+                <div className="absolute bottom-full left-0 z-10 mb-2 max-h-64 w-[min(18rem,100%)] overflow-y-auto rounded-2xl border border-white/10 bg-[#1f1f26] p-1.5 shadow-2xl" role="menu"
+                  aria-label={menu.kind === "at" ? "引用节点" : "快捷模板"}>
+                  <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--dim)]">
+                    {menu.kind === "at" ? "引用节点（@）" : "快捷模板（/）"}
+                  </p>
+                  {menu.kind === "at" &&
+                    (atCandidates.length === 0 ? (
+                      <p className="px-2.5 py-2 text-sm text-[var(--dim)]">没有可引用的节点</p>
+                    ) : (
+                      atCandidates.map((n) => {
+                        const NIcon = TYPE_META[n.type].icon;
+                        return (
+                          <button key={n.id} type="button" role="menuitem" aria-label={`引用节点 ${n.title}`}
+                            onClick={() => insertAtCursor(`@${n.title} `)}
+                            className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left text-sm hover:bg-white/5 max-md:min-h-12 max-md:text-[15px]">
+                            <span style={{ color: TYPE_META[n.type].color }}>
+                              <NIcon size={15} />
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{n.title}</span>
+                            <span className="text-xs text-[var(--dim)]">{TYPE_META[n.type].label}</span>
+                          </button>
+                        );
+                      })
+                    ))}
+                  {menu.kind === "slash" &&
+                    slashCandidates.map((t) => (
+                      <button key={t.name} type="button" role="menuitem" aria-label={`插入模板 ${t.name}`}
+                        onClick={() => insertAtCursor(t.text)}
+                        className="flex w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 text-left hover:bg-white/5 max-md:min-h-12">
+                        <span className="text-cyan-300">
+                          <IconWand size={15} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-sm">{t.name}</span>
+                          <span className="block truncate text-xs text-[var(--dim)]">{t.desc}</span>
+                        </span>
+                      </button>
+                    ))}
+                </div>
               )}
+              <textarea
+                ref={textareaRef}
+                aria-label={`${node.title} 提示词`}
+                value={node.content}
+                {...FIELDS.saveCanvas.nodes.content}
+                rows={2}
+                readOnly={node.locked}
+                placeholder={node.locked ? "已锁定，解锁后才能编辑" : meta.placeholder}
+                onChange={(e) => {
+                  onPatch(node.id, { content: e.target.value });
+                  detectMenu(e.target.value, e.target.selectionStart ?? e.target.value.length);
+                }}
+                onClick={(e) => detectMenu(node.content, (e.target as HTMLTextAreaElement).selectionStart ?? 0)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setMenu(null);
+                  if ((e.metaKey || e.ctrlKey) && e.key === "Enter") onGenerate(node);
+                }}
+                className="h-full min-h-[54px] w-full resize-none rounded-[18px] border border-white/5 bg-black/40 py-2 pl-3 pr-11 text-[13px] leading-snug outline-none placeholder:text-[var(--dim)]/80 focus:border-cyan-300/40"
+              />
+              <div className="absolute bottom-0.5 right-0.5 origin-bottom-right scale-90">
+                <VoiceInputButton
+                  value={node.content}
+                  onChange={(text) => onPatch(node.id, { content: text.slice(0, 20000) })}
+                  showToast={showToast}
+                  label={`语音输入提示词到 ${node.title}`}
+                />
+              </div>
             </div>
-          )}
-
-          <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-            <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-              模型
-              <select aria-label="生成模型" value={modelValue}
-                onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
-                className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] font-medium text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
-                {modelOptions.map((model) => (
-                  <option key={model} value={model}>{modelLabelFor(model)}</option>
-                ))}
-              </select>
-            </label>
-            {(node.type === "image" || node.type === "video" || node.type === "compose") && (
-              <Seg label="画幅" value={node.aspect} options={ASPECTS.map((a) => ({ value: a, label: a }))}
-                onChange={(v) => onPatch(node.id, { aspect: v })} />
-            )}
-            {node.type === "image" && (
-              <Seg label="分辨率" value={node.resolution}
-                options={["1K", "2K", "4K"].map((r) => ({ value: r, label: r }))}
-                onChange={(v) => onPatch(node.id, { resolution: v })} />
-            )}
-            {node.type === "video" && (
-              <>
-                <Seg label="分辨率" value={node.resolution === "1080p" ? "1080p" : "720p"}
-                  options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
-                  onChange={(v) => onPatch(node.id, { resolution: v })} />
-                <Seg label="时长" value={node.duration}
-                  options={videoDurationChoices(node.duration).map((d) => ({ value: d, label: `${d}s` }))}
-                  onChange={(v) => onPatch(node.id, { duration: v })} />
-              </>
-            )}
-            {node.type === "audio" && (
-              <Seg label="时长" value={node.duration}
-                options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
-                onChange={(v) => onPatch(node.id, { duration: v })} />
-            )}
-            {(node.type === "image" || node.type === "video") && (
-              <Seg label="数量" value={node.count}
-                options={[1, 2, 4].map((c) => ({ value: c, label: `×${c}` }))}
-                onChange={(v) => onPatch(node.id, { count: v })} />
-            )}
-            <label className="flex items-center gap-1.5 text-xs text-[var(--dim)]">
-              状态
-              <select aria-label={`${node.title} 状态`} value={node.status}
-                onChange={(e) => onPatch(node.id, { status: e.target.value as NodeStatus })}
-                className="min-h-11 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px] text-[var(--text)] outline-none sm:min-h-8 sm:text-xs">
-                {(Object.keys(STATUS_META) as NodeStatus[]).filter((key) => key !== "pending").map((key) => (
-                  <option key={key} value={key}>{STATUS_META[key].label}</option>
-                ))}
-              </select>
-            </label>
-            <span className="flex-1" />
             <button type="button"
               aria-label={node.locked ? `「${node.title}」已锁定，解锁后才能生成` : refImagesOver ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}，不能生成` : `立即生成：${node.title}`}
               onClick={() => onGenerate(node)}
               disabled={node.locked || node.status === "generating" || refImagesOver}
-              className="flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-base font-semibold text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60 sm:min-h-11 sm:flex-none sm:text-[15px]">
+              className="flex min-h-[54px] w-[92px] shrink-0 flex-col items-center justify-center gap-1 rounded-[18px] bg-white px-1.5 py-1.5 text-center text-[13px] font-semibold leading-tight text-black shadow-lg transition hover:brightness-90 active:scale-[0.98] disabled:cursor-wait disabled:opacity-60"
+            >
               {node.status === "generating" ? (
                 <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-black/25 border-t-black" />
               ) : (
-                <IconSparkles size={17} />
+                <IconSparkles size={16} />
               )}
-              {node.locked
-                ? "已锁定"
-                : refImagesOver
-                ? `参考图超限 ${refImageCount}/${REF_IMAGE_LIMIT}`
-                : node.status === "generating"
-                ? node.studioRole === "timeline" || node.type === "compose"
-                  ? "合成中…"
-                  : "生成中…"
-                : node.type === "compose"
-                  ? node.mediaUrl
-                    ? "重新合成"
-                    : "合成"
-                  : node.studioRole === "timeline"
-                    ? "一键合成"
-                    : node.status === "failed"
-                      ? "重新生成"
-                      : node.type === "script"
-                        ? "立即生成分镜表"
-                        : node.type === "sequence"
-                          ? "入时间线"
-                          : "立即生成"}
+              <span className="max-w-full break-words">{generateLabel}</span>
             </button>
           </div>
-          <p className="mt-2 text-[11px] font-medium text-cyan-200/90" role="status">
+
+          {node.type === "compose" && (
+            <div className="mt-2">
+              <EditPlanEditor
+                node={node}
+                clips={(() => {
+                  // Default row order mirrors buildGenerationRequest:
+                  // saved plan first, then sequence order, then title.
+                  const planOrder = new Map(
+                    parseEditPlan(node.content).map((edit, i) => [edit.nodeId, i]),
+                  );
+                  const seq = upstream.find((u) => u.type === "sequence");
+                  const seqOrder = new Map((seq?.sequenceIds ?? []).map((id, i) => [id, i]));
+                  return upstream
+                    .filter((u) => u.type === "video" || u.type === "compose")
+                    .sort((a, b) =>
+                      planOrder.has(a.id) || planOrder.has(b.id)
+                        ? (planOrder.get(a.id) ?? 999) - (planOrder.get(b.id) ?? 999)
+                        : seqOrder.has(a.id) || seqOrder.has(b.id)
+                          ? (seqOrder.get(a.id) ?? 999) - (seqOrder.get(b.id) ?? 999)
+                          : a.title.localeCompare(b.title, "zh-CN", { numeric: true }),
+                    );
+                })()}
+                audios={upstream.filter((u) => u.type === "audio")}
+                onPatch={onPatch}
+                onGenerate={onGenerate}
+                showToast={showToast}
+              />
+            </div>
+          )}
+
+          {/* Horizontally scrollable parameter strip: never wraps or clips */}
+          <div
+            className="canvas-gen-strip mt-2 flex flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden whitespace-nowrap pb-0.5"
+            role="group"
+            aria-label="生成参数"
+          >
+            {meta.media && node.type !== "compose" && (
+              <>
+                <label className="flex h-8 w-[148px] shrink-0 items-center gap-1.5 rounded-full border border-white/10 bg-black/25 px-2.5">
+                  <span className="shrink-0 text-[var(--dim)]">
+                    <IconLink size={12} />
+                  </span>
+                  <input
+                    aria-label={`${node.title} 媒体链接（也可以粘贴链接预览）`}
+                    value={node.mediaUrl.startsWith("blob:") ? "" : node.mediaUrl}
+                    {...FIELDS.saveCanvas.nodes.mediaUrl}
+                    placeholder="也可以粘贴媒体链接到这里预览…"
+                    onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
+                    className="min-w-0 flex-1 bg-transparent py-1 text-[11px] outline-none placeholder:text-[var(--dim)]/70"
+                  />
+                </label>
+                <button type="button" aria-label={`上传文件到 ${node.title}`} onClick={() => onUpload(node)}
+                  className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 px-2.5 text-[11px] hover:bg-white/5">
+                  <IconUpload size={12} /> 上传文件
+                </button>
+              </>
+            )}
+
+            {(node.type === "image" || node.type === "video" || node.type === "audio") && (
+              <div className="flex shrink-0 flex-nowrap items-center gap-1.5 whitespace-nowrap" aria-label="参考槽位">
+                <span
+                  className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                    refImagesOver
+                      ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/60"
+                      : "bg-white/6 text-[#c9c9d1]"
+                  }`}
+                  aria-label={`参考图 ${refImageCount}/${REF_IMAGE_LIMIT}`}
+                >
+                  参考图 {refImageCount}/{REF_IMAGE_LIMIT}
+                </span>
+                <span
+                  className="shrink-0 whitespace-nowrap rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]"
+                  aria-label={`参考视频 ${refVideoCount} 个${markedRefVideoCount ? `，其中已设为参考 ${markedRefVideoCount} 个` : ""}`}
+                >
+                  参考视频 {refVideoCount}
+                  {markedRefVideoCount > 0 && (
+                    <span className="ml-1 text-rose-300">已设参考 {markedRefVideoCount}</span>
+                  )}
+                </span>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-white/6 px-2.5 py-1 text-[11px] font-medium text-[#c9c9d1]">
+                  参考音频 {refAudioCount}
+                </span>
+                {refImagesOver && (
+                  <span role="alert" className="shrink-0 whitespace-nowrap rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-200">
+                    参考图超限 {REF_IMAGE_LIMIT} 张，删掉多余连线/@引用再生成
+                  </span>
+                )}
+              </div>
+            )}
+
+            <label className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-white/5 pl-2.5 text-[11px] text-[var(--dim)]">
+              模型
+              <select aria-label="生成模型" value={modelValue}
+                onChange={(e) => onPatch(node.id, { genModel: e.target.value })}
+                className="h-8 max-w-[168px] shrink-0 rounded-full bg-transparent pr-2 text-[12px] font-medium text-[var(--text)] outline-none">
+                {modelOptions.map((model) => (
+                  <option key={model} value={model} className="bg-[#1f1f26]">{modelLabelFor(model)}</option>
+                ))}
+              </select>
+            </label>
+
+            {(node.type === "image" || node.type === "video" || node.type === "compose") && (
+              <div className="shrink-0">
+                <Seg label="画幅" value={node.aspect} options={ASPECTS.map((a) => ({ value: a, label: a }))}
+                  onChange={(v) => onPatch(node.id, { aspect: v })} />
+              </div>
+            )}
+            {node.type === "image" && (
+              <div className="shrink-0">
+                <Seg label="分辨率" value={node.resolution}
+                  options={["1K", "2K", "4K"].map((r) => ({ value: r, label: r }))}
+                  onChange={(v) => onPatch(node.id, { resolution: v })} />
+              </div>
+            )}
+            {node.type === "video" && (
+              <>
+                <div className="shrink-0">
+                  <Seg label="分辨率" value={node.resolution === "1080p" ? "1080p" : "720p"}
+                    options={[{ value: "720p", label: "720P" }, { value: "1080p", label: "1080P" }]}
+                    onChange={(v) => onPatch(node.id, { resolution: v })} />
+                </div>
+                <div className="shrink-0">
+                  <Seg label="时长" value={node.duration}
+                    options={videoDurationChoices(node.duration).map((d) => ({ value: d, label: `${d}s` }))}
+                    onChange={(v) => onPatch(node.id, { duration: v })} />
+                </div>
+              </>
+            )}
+            {node.type === "audio" && (
+              <div className="shrink-0">
+                <Seg label="时长" value={node.duration}
+                  options={[5, 10, 15].map((d) => ({ value: d, label: `${d}s` }))}
+                  onChange={(v) => onPatch(node.id, { duration: v })} />
+              </div>
+            )}
+            {(node.type === "image" || node.type === "video") && (
+              <div className="shrink-0">
+                <Seg label="数量" value={node.count}
+                  options={[1, 2, 4].map((c) => ({ value: c, label: `×${c}` }))}
+                  onChange={(v) => onPatch(node.id, { count: v })} />
+              </div>
+            )}
+
+            <label className="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-white/5 pl-2.5 text-[11px] text-[var(--dim)]">
+              状态
+              <select aria-label={`${node.title} 状态`} value={node.status}
+                onChange={(e) => onPatch(node.id, { status: e.target.value as NodeStatus })}
+                className="h-8 max-w-[136px] shrink-0 rounded-full bg-transparent pr-2 text-[12px] text-[var(--text)] outline-none">
+                {(Object.keys(STATUS_META) as NodeStatus[]).filter((key) => key !== "pending").map((key) => (
+                  <option key={key} value={key} className="bg-[#1f1f26]">{STATUS_META[key].label}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <p className="mt-1.5 truncate text-[11px] font-medium text-cyan-200/90" role="status">
             {estimateQuotaLabel(
               node.type,
               node.count,
@@ -4967,7 +4999,7 @@ function GeneratorPanel({
               ? " · 重跑会保留旧版到 A/B 版本历史，不覆盖丢失"
               : ""}
           </p>
-          <p className="mt-1 text-[11px] text-[var(--dim)]">
+          <p className="mt-0.5 hidden text-[11px] text-[var(--dim)] sm:block">
             {node.type === "compose"
               ? "点「合成」把连入的片段按顺序拼成成片（音频轨自动混音），好了自动填回这个节点。"
               : node.type === "sequence"
@@ -5086,6 +5118,10 @@ function MenuItem({
 /* Canvas app                                                          */
 /* ------------------------------------------------------------------ */
 
+// v0.14.10: drag-vs-tap slop — movement beyond 8 screen px is a drag,
+// never a node tap (so panning/dragging never opens the popup on release).
+const DRAG_TAP_SLOP = 8;
+
 type Gesture =
   | { kind: "pan"; pointerId: number; startX: number; startY: number; orig: Viewport; moved: boolean; background: boolean }
   | {
@@ -5095,6 +5131,9 @@ type Gesture =
       startWorld: { x: number; y: number };
       startClient: { x: number; y: number };
       orig: Map<string, { x: number; y: number }>;
+      // v0.14.10: true once the pointer moved past DRAG_TAP_SLOP — a drag
+      // must never be mistaken for a tap on pointerup.
+      moved: boolean;
       // Single-node tap (no drag) opens 节点详情 on pointerup;
       // null for group-title drags and multi-select drags.
       tapNodeId: string | null;
@@ -5445,6 +5484,21 @@ export function CanvasWorkspace({
   const swapConnectRef = useRef<typeof swapConnect>(null);
   swapConnectRef.current = swapConnect;
   const [generatorCollapsed, setGeneratorCollapsed] = useState(false);
+  // v0.14.10: drag-vs-tap gating. Panning the canvas, dragging a node,
+  // marquee-selecting or pinching suppresses the generator sheet on
+  // release; only a clean tap on a node re-opens it. Suppression is scoped
+  // to the node that was selected during the gesture, so selecting another
+  // node later opens the sheet normally.
+  const [generatorSuppressed, setGeneratorSuppressed] = useState(false);
+  const [generatorSuppressedFor, setGeneratorSuppressedFor] = useState<string | null>(null);
+  const suppressGeneratorFor = (id: string | null) => {
+    setGeneratorSuppressed(true);
+    setGeneratorSuppressedFor(id);
+  };
+  const allowGenerator = () => {
+    setGeneratorSuppressed(false);
+    setGeneratorSuppressedFor(null);
+  };
   const [genJobs, setGenJobs] = useState<GenJob[]>([]);
   // v0.10.2: direct-mode end-to-end autopilot state (blueprint nodes that
   // auto-run downstream once their upstream dependencies are done).
@@ -6887,6 +6941,7 @@ export function CanvasWorkspace({
         setSelectedEdgeId(null);
         setSelectedGroupId(null);
         setGeneratorCollapsed(false);
+        allowGenerator();
         setDetailNodeId(null);
       }
     },
@@ -8534,6 +8589,7 @@ export function CanvasWorkspace({
         setSelectedIds([]);
         setGeneratorCollapsed(false);
         showToast(`已开始生成「${current.title}」，好了会自动填回节点`);
+        allowGenerator();
       }
       try {
         const res = await api.enqueueGeneration({
@@ -12191,6 +12247,7 @@ export function CanvasWorkspace({
       if (nodeId) {
         setSelectedIds([nodeId]);
         setGeneratorCollapsed(false);
+        allowGenerator();
         setDetailNodeId(null);
         setDownstreamMenu(null);
         setCreateMenu(null);
@@ -12240,6 +12297,9 @@ export function CanvasWorkspace({
         setConnecting(null);
         setMarquee(null);
         closeMenus();
+        // v0.14.10: pinch-zoom never opens the node popup on release.
+        suppressGeneratorFor(stateRef.current.selectedIds[0] ?? null);
+        setDragActive(true);
       }
       return;
     }
@@ -12276,6 +12336,7 @@ export function CanvasWorkspace({
       setSelectedIds([nodeId]);
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
+      suppressGeneratorFor(nodeId);
       closeMenus();
       return;
     }
@@ -12290,6 +12351,7 @@ export function CanvasWorkspace({
         setSelectedGroupId(groupId);
         setSelectedIds(members.map((n) => n.id));
         setSelectedEdgeId(null);
+        suppressGeneratorFor(members.length === 1 ? members[0]!.id : null);
         closeMenus();
         const minX = Math.min(...members.map((n) => n.x));
         const minY = Math.min(...members.map((n) => n.y));
@@ -12324,10 +12386,12 @@ export function CanvasWorkspace({
       setSelectedGroupId(groupId);
       setSelectedIds(memberIds);
       setSelectedEdgeId(null);
+      suppressGeneratorFor(memberIds.length === 1 ? memberIds[0]! : null);
       closeMenus();
       const world = toWorld(e.clientX, e.clientY);
       gestureRef.current = {
         kind: "node",
+        moved: false,
         pointerId: e.pointerId,
         ids: memberIds,
         startWorld: world,
@@ -12356,8 +12420,9 @@ export function CanvasWorkspace({
       }
       const dragIds = s.selectedIds.includes(nodeId) && s.selectedIds.length > 1 ? s.selectedIds : [nodeId];
       if (dragIds.length === 1) {
+        // v0.14.10: selection happens on press, but the popup opens only
+        // after a clean tap on pointerup (see cleanTap below).
         setSelectedIds([nodeId]);
-        setGeneratorCollapsed(false);
         setDetailNodeId(null);
       }
       setSelectedEdgeId(null);
@@ -12367,6 +12432,9 @@ export function CanvasWorkspace({
         return;
       }
       capture();
+      // v0.14.10: pressing a node suppresses the sheet until a clean tap
+      // is confirmed on pointerup — dragging it keeps the sheet closed.
+      suppressGeneratorFor(nodeId);
       // Hide the generator/toolbar from the first pixel of the
       // drag; they pop back on pointerup, not while dragging.
       setDragActive(true);
@@ -12374,6 +12442,7 @@ export function CanvasWorkspace({
       const world = toWorld(e.clientX, e.clientY);
       gestureRef.current = {
         kind: "node",
+        moved: false,
         pointerId: e.pointerId,
         ids: dragIds,
         startWorld: world,
@@ -12442,16 +12511,23 @@ export function CanvasWorkspace({
     if (gesture.kind === "pan") {
       const dx = e.clientX - gesture.startX;
       const dy = e.clientY - gesture.startY;
-      if (Math.abs(dx) + Math.abs(dy) > 3) gesture.moved = true;
+      if (!gesture.moved && Math.hypot(dx, dy) > DRAG_TAP_SLOP) {
+        // v0.14.10: a real pan hides the generator sheet for the whole
+        // drag and keeps it suppressed on release (no accidental popup).
+        gesture.moved = true;
+        if (gesture.background) setDragActive(true);
+        suppressGeneratorFor(stateRef.current.selectedIds[0] ?? null);
+      }
       setViewport({ ...gesture.orig, x: gesture.orig.x + dx, y: gesture.orig.y + dy });
     } else if (gesture.kind === "node") {
-      // Tap dead-zone: under 6 screen px is a click （点节点打开
-      // 详情）, not a drag — the node must not creep on every tap.
+      // Tap dead-zone （v0.14.10: 8px）: under 8 screen px is a tap,
+      // not a drag — the node must not creep on every tap.
       if (
-        Math.hypot(e.clientX - gesture.startClient.x, e.clientY - gesture.startClient.y) < 6
+        Math.hypot(e.clientX - gesture.startClient.x, e.clientY - gesture.startClient.y) <= DRAG_TAP_SLOP
       ) {
         return;
       }
+      gesture.moved = true;
       const world = toWorld(e.clientX, e.clientY);
       const dx = world.x - gesture.startWorld.x;
       const dy = world.y - gesture.startWorld.y;
@@ -12528,7 +12604,18 @@ export function CanvasWorkspace({
         e.clientX - gesture.startClient.x,
         e.clientY - gesture.startClient.y,
       );
-      if (gesture.tapNodeId && movedPx < 6) {
+      // v0.14.10: a clean tap on a node = single pointer, never pinched,
+      // never dragged past DRAG_TAP_SLOP, and no finger still down.
+      const cleanTap =
+        Boolean(gesture.tapNodeId) &&
+        !gesture.moved &&
+        movedPx <= DRAG_TAP_SLOP &&
+        pointersRef.current.size === 0;
+      if (!cleanTap && gesture.tapNodeId) {
+        // Dragged a node: keep the generator sheet closed on release.
+        suppressGeneratorFor(gesture.tapNodeId);
+      }
+      if (cleanTap) {
         // 点节点打开详情： a tap (not a drag) on a single node.
         // Locked-group members open detail too — the lock only
         // stops dragging/deleting, never looking.
@@ -12566,10 +12653,15 @@ export function CanvasWorkspace({
           // Node detail is explicit (toolbar「详情」/ menu); never stack both.
           setSelectedIds([node.id]);
           setSelectedEdgeId(null);
+          allowGenerator();
           setGeneratorCollapsed(false);
           setDetailNodeId(null);
         }
       }
+    }
+    if (gesture.kind === "pan" && gesture.moved) {
+      // v0.14.10: releasing after panning the canvas never opens the popup.
+      suppressGeneratorFor(s.selectedIds[0] ?? null);
     }
     if (gesture.kind === "pan" && gesture.background && !gesture.moved) {
       const pendingEdge = pendingEdgeRef.current;
@@ -12578,12 +12670,14 @@ export function CanvasWorkspace({
         setSelectedEdgeId(pendingEdge);
         setSelectedIds([]);
         setSelectedGroupId(null);
+        allowGenerator();
         return;
       }
       setSelectedIds([]);
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
       setDetailNodeId(null);
+      allowGenerator();
       // Double-tap blank canvas = add-node menu (touch twin of
       // double-click; phones have no reliable dblclick).
       const now = Date.now();
@@ -12616,6 +12710,9 @@ export function CanvasWorkspace({
       setSelectedIds(picked);
       setSelectedEdgeId(null);
       setMarquee(null);
+      // A marquee drag is not a tap: only a single picked node stays
+      // selected without popping the sheet open.
+      suppressGeneratorFor(picked.length === 1 ? picked[0]! : null);
       if (picked.length > 1) showToast(`已框选 ${picked.length} 个节点，Ctrl+G 打组`);
     }
     if (gesture.kind === "connect") {
@@ -12687,6 +12784,7 @@ export function CanvasWorkspace({
         gestureRef.current = null;
         setDragActive(false);
       }
+      suppressGeneratorFor(stateRef.current.selectedIds[0] ?? null);
       return;
     }
     if (gesture.pointerId !== e.pointerId) return;
@@ -12694,6 +12792,8 @@ export function CanvasWorkspace({
     setDragActive(false);
     setConnecting(null);
     setMarquee(null);
+    // A cancelled pointer never opens the popup.
+    suppressGeneratorFor(stateRef.current.selectedIds[0] ?? null);
   };
 
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -12703,6 +12803,7 @@ export function CanvasWorkspace({
       if (target.closest("input, textarea, select, button, video, audio")) return;
       const nodeId = nodeEl.dataset.node;
       setSelectedIds([nodeId]);
+      allowGenerator();
       setGeneratorCollapsed(false);
       setDetailNodeId(null);
       // Double-click title renames; double-click card focuses prompt.
@@ -13025,6 +13126,7 @@ export function CanvasWorkspace({
     (node: CanvasNode) => {
       centerOnNode(node, 0.85);
       setSelectedIds([node.id]);
+      allowGenerator();
       setSelectedEdgeId(null);
       setHighlightId(node.id);
       window.setTimeout(() => setHighlightId(null), 1800);
@@ -13521,6 +13623,7 @@ export function CanvasWorkspace({
       setSelectedEdgeId(null);
       setSelectedGroupId(null);
       setGeneratorCollapsed(false);
+      allowGenerator();
       return true;
     }
     // Canvas root: hardware back returns to 首页 instead of exiting the app.
@@ -13640,7 +13743,8 @@ export function CanvasWorkspace({
     selectedNode?.type !== "config" &&
     !dragActive &&
     !connecting &&
-    !downstreamMenu;
+    !downstreamMenu &&
+    !(generatorSuppressed && generatorSuppressedFor === selectedNode?.id);
   const composerVisible = composerAvailable && !detailOpen;
   const composerExpanded = composerVisible && !generatorCollapsed;
 

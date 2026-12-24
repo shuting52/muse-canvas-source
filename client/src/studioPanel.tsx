@@ -25,6 +25,7 @@ import {
 import { IconCheck, IconClapper, IconUpload, IconX } from "./icons";
 import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
 import { ModelSelect, HOT_MODELS, type HotModelId } from "./ModelSelect";
+import { fileToBase64 } from "./standalone/client";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -74,6 +75,34 @@ const MARKETS: Array<{ value: "domestic" | "overseas"; label: string }> = [
 
 const MAX_SOURCE_CHARS = 26000;
 
+// v0.14.10: each starting tab renders its own purpose-built fields.
+const IDEA_INSPIRATIONS = [
+  "被退婚的女主重生回三年前，靠先知一步步逆袭成集团总裁",
+  "闪婚后才发现老公是顶头上司，还是个隐藏宠妻狂魔",
+  "外卖员其实是隐藏首富，被前女友当众羞辱后亮出身份",
+  "农村女孩带着空间回村种田，带全村一起暴富",
+  "真假千金归位，假千金靠祖传医术在豪门逆袭",
+  "离婚当天，落魄妻子被首富家族接回继承家业",
+];
+const SCRIPT_FIDELITIES: Array<"原著优先" | "适度改编" | "爽点重写"> = ["原著优先", "适度改编", "爽点重写"];
+const UPLOAD_SPLIT_RULES: Array<"按章" | "按字数" | "按场次"> = ["按章", "按字数", "按场次"];
+const ECOM_CTAS = ["立即下单", "领券下单", "进直播间", "点左下角链接", "关注店铺"];
+const ECOM_TEMPLATES: Array<"痛点反转" | "测评种草" | "沉浸剧情" | "达人带货"> = ["痛点反转", "测评种草", "沉浸剧情", "达人带货"];
+
+/** 本地统计正文字数（不含空白）。 */
+export function countScriptChars(text: string): number {
+  return text.replace(/\s/g, "").length;
+}
+
+/** 本地识别章节标题：第X章/节/回/卷/集、Chapter N、序章/楔子/尾声/番外。 */
+export function countScriptChapters(text: string): number {
+  return (
+    text.match(
+      /^\s*(?:第\s*[0-9一二三四五六七八九十百千万零〇两]+\s*[章节回卷集]|Chapter\s*\d+|序章|楔子|尾声|番外)/gim,
+    ) ?? []
+  ).length;
+}
+
 export function StudioPanel({
   canvasId,
   open,
@@ -94,6 +123,23 @@ export function StudioPanel({
   const [uploadText, setUploadText] = useState("");
   const [product, setProduct] = useState("");
   const [sellingPoints, setSellingPoints] = useState("");
+  // v0.14.10: tab-tailored fields — 剧本/小说
+  const [scriptFidelity, setScriptFidelity] = useState<"原著优先" | "适度改编" | "爽点重写">("适度改编");
+  const [scriptExtract, setScriptExtract] = useState(true);
+  const [scriptAutoEpisodes, setScriptAutoEpisodes] = useState(true);
+  const [scriptNotes, setScriptNotes] = useState("");
+  // v0.14.10: tab-tailored fields — 上传文件
+  const [uploadSplitRule, setUploadSplitRule] = useState<"按章" | "按字数" | "按场次">("按章");
+  const [uploadExtractDialogue, setUploadExtractDialogue] = useState(true);
+  // v0.14.10: tab-tailored fields — 电商短剧
+  const [productCategory, setProductCategory] = useState("");
+  const [priceHook, setPriceHook] = useState("");
+  const [audience, setAudience] = useState("");
+  const [ecomCta, setEcomCta] = useState("立即下单");
+  const [ecomTemplate, setEcomTemplate] = useState<"痛点反转" | "测评种草" | "沉浸剧情" | "达人带货">("痛点反转");
+  const [productImage, setProductImage] = useState<File | null>(null);
+  const [productImagePreview, setProductImagePreview] = useState("");
+  const productImageRef = useRef<HTMLInputElement | null>(null);
   const [episodes, setEpisodes] = useState(1);
   const [genres, setGenres] = useState<string[]>([]);
   const [customGenres, setCustomGenres] = useState<string[]>([]);
@@ -204,6 +250,36 @@ export function StudioPanel({
     }
   };
 
+  const readProductImage = (file: File) => {
+    if (!file.type.startsWith("image/")) {
+      setError("商品参考图请上传图片文件（jpg / png / webp）");
+      return;
+    }
+    if (productImagePreview) {
+      try {
+        URL.revokeObjectURL(productImagePreview);
+      } catch {
+        /* ignore */
+      }
+    }
+    setProductImage(file);
+    setProductImagePreview(URL.createObjectURL(file));
+    setError("");
+  };
+
+  const clearProductImage = () => {
+    if (productImagePreview) {
+      try {
+        URL.revokeObjectURL(productImagePreview);
+      } catch {
+        /* ignore */
+      }
+    }
+    setProductImage(null);
+    setProductImagePreview("");
+    if (productImageRef.current) productImageRef.current.value = "";
+  };
+
   const sourceBody = (): string | null => {
     if (sourceKind === "idea") {
       if (!idea.trim()) return null;
@@ -218,7 +294,17 @@ export function StudioPanel({
       return `上传剧本文件「${uploadName}」内容（拆解改编）：\n${uploadText.trim()}`;
     }
     if (!product.trim()) return null;
-    return `电商短剧商品：${product.trim()}${sellingPoints.trim() ? `\n核心卖点：${sellingPoints.trim()}` : ""}`;
+    return [
+      `电商短剧商品：${product.trim()}`,
+      productCategory.trim() ? `类目：${productCategory.trim()}` : "",
+      sellingPoints.trim() ? `核心卖点与痛点：${sellingPoints.trim()}` : "",
+      priceHook.trim() ? `价格 / 优惠钩子：${priceHook.trim()}` : "",
+      audience.trim() ? `目标人群：${audience.trim()}` : "",
+      `剧情套路模板：${ecomTemplate}`,
+      `转化 CTA 口径：${ecomCta}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
   };
 
   const start = async () => {
@@ -231,7 +317,7 @@ export function StudioPanel({
             ? "先把剧本或小说粘贴进来"
             : sourceKind === "upload"
               ? "先上传一个 .txt / .md 剧本文件"
-              : "先写商品描述",
+              : "先写商品名称，比如「便携榨汁杯」",
       );
       return;
     }
@@ -242,6 +328,11 @@ export function StudioPanel({
       !pickedModel || studioModel === "auto"
         ? STUDIO_LATEST_MODELS.video
         : pickedModel.modelValue ?? pickedModel.name;
+    const scriptChars = countScriptChars(scriptText);
+    const scriptChapters = countScriptChapters(scriptText);
+    const uploadChars = countScriptChars(uploadText);
+    const uploadChapters = countScriptChapters(uploadText);
+    // v0.14.10: the prompt builder consumes the active tab's tailored fields.
     const content = buildStudioAutoContent({
       body,
       episodes,
@@ -250,6 +341,41 @@ export function StudioPanel({
       aspect,
       market,
       episodeDuration,
+      sourceKind,
+      script:
+        sourceKind === "script"
+          ? {
+              fidelity: scriptFidelity,
+              extractCharacters: scriptExtract,
+              autoEpisodes: scriptAutoEpisodes,
+              notes: scriptNotes,
+              chars: scriptChars,
+              chapters: scriptChapters,
+            }
+          : undefined,
+      upload:
+        sourceKind === "upload"
+          ? {
+              fileName: uploadName,
+              chars: uploadChars,
+              chapters: uploadChapters,
+              splitRule: uploadSplitRule,
+              extractDialogue: uploadExtractDialogue,
+            }
+          : undefined,
+      ecommerce:
+        sourceKind === "ecommerce"
+          ? {
+              productName: product.trim(),
+              category: productCategory.trim(),
+              sellingPoints: sellingPoints.trim(),
+              priceHook: priceHook.trim(),
+              audience: audience.trim(),
+              cta: ecomCta,
+              plotTemplate: ecomTemplate,
+              imageName: productImage?.name,
+            }
+          : undefined,
     });
     try {
       // 全自动 is the only mode: make sure the autopilot scheduler is on so
@@ -259,6 +385,22 @@ export function StudioPanel({
         setAutopilotEnabled(canvasId, true);
       } catch {
         /* storage unavailable: scheduler still defaults to enabled */
+      }
+      // 电商短剧的商品参考图真正随消息上传，Agent 生成时当参考图使用。
+      const attachments: Array<{ name: string; type: string; url: string; nodeId: null }> = [];
+      if (sourceKind === "ecommerce" && productImage) {
+        const { dataBase64, mimeType } = await fileToBase64(productImage);
+        const uploaded = await api.uploadMedia({
+          dataBase64,
+          mimeType: mimeType || productImage.type || "image/png",
+          filename: productImage.name,
+        });
+        attachments.push({
+          name: productImage.name,
+          type: mimeType || productImage.type || "image/png",
+          url: uploaded.url,
+          nodeId: null,
+        });
       }
       const res = await api.sendAgentMessage({
         canvasId,
@@ -278,7 +420,7 @@ export function StudioPanel({
           count: 1,
           studio: { sourceKind, episodes, genres, market, episodeDuration },
         },
-        attachments: [],
+        attachments,
         references: [],
       });
       if (!res.spawned) {
@@ -295,10 +437,16 @@ export function StudioPanel({
     }
   };
 
+  const scriptChars = countScriptChars(scriptText);
+  const scriptChapters = countScriptChapters(scriptText);
+  const uploadChars = countScriptChars(uploadText);
+  const uploadChapters = countScriptChapters(uploadText);
+
   const chip = (active: boolean) =>
     `studio-chip${active ? " is-active" : ""}`;
   const label = "mb-1.5 block text-[11px] text-[var(--dim)]";
   const inputCls = "studio-input w-full rounded-2xl px-3.5 py-3 text-sm leading-relaxed";
+  const inputSm = "studio-input w-full rounded-2xl px-3 py-2.5 text-[13px] leading-snug";
   const genreFooter = (
     <div className="studio-genre-footer">
       <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[#3f4756]">
@@ -427,51 +575,127 @@ export function StudioPanel({
 
         <div className="mt-3">
           {sourceKind === "idea" && (
-            <textarea
-              aria-label="一句话想法"
-              value={idea}
-              rows={3}
-              placeholder="比如：被退婚的女主重生回三年前，靠先知一步步逆袭成集团总裁，前夫跪求复合…"
-              onChange={(e) => setIdea(e.target.value)}
-              className={`${inputCls} resize-none`}
-            />
-          )}
-          {sourceKind === "script" && (
-            <>
+            <div className="space-y-2">
               <textarea
-                aria-label="粘贴剧本或小说"
-                value={scriptText}
-                {...FIELDS.sendAgentMessage.content}
-                rows={8}
-                placeholder="把剧本或小说原文粘贴进来，Agent 会拆人物、场景和分集…"
-                onChange={(e) => setScriptText(e.target.value)}
+                aria-label="一句话想法"
+                value={idea}
+                rows={3}
+                placeholder="比如：被退婚的女主重生回三年前，靠先知一步步逆袭成集团总裁，前夫跪求复合…"
+                onChange={(e) => setIdea(e.target.value)}
                 className={`${inputCls} resize-none`}
               />
-              <p className="mt-1 text-right text-[11px] text-[var(--dim)]">
-                {scriptText.length} / {MAX_SOURCE_CHARS} 字
-              </p>
-            </>
+              <div className="studio-chips" role="group" aria-label="一句话灵感">
+                {IDEA_INSPIRATIONS.map((line) => (
+                  <button
+                    key={line}
+                    type="button"
+                    aria-label={`灵感填一填：${line}`}
+                    aria-pressed={idea === line}
+                    onClick={() => setIdea(line)}
+                    className={chip(idea === line)}
+                  >
+                    {line.length > 18 ? `${line.slice(0, 18)}…` : line}
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
+
+          {sourceKind === "script" && (
+            <div className="space-y-2.5">
+              <div className="relative">
+                <textarea
+                  aria-label="粘贴剧本或小说"
+                  value={scriptText}
+                  {...FIELDS.sendAgentMessage.content}
+                  rows={9}
+                  placeholder="把剧本或小说原文整段粘贴进来，Agent 会按你的改编设置拆人物、场景和分集…"
+                  onChange={(e) => setScriptText(e.target.value)}
+                  className={`${inputCls} resize-none pb-9`}
+                />
+                <span
+                  aria-live="polite"
+                  className="pointer-events-none absolute bottom-2.5 right-3 rounded-full bg-black/25 px-2.5 py-0.5 text-[10px] text-[var(--dim)]"
+                >
+                  {scriptChars} 字 · {scriptChapters ? `识别到 ${scriptChapters} 章` : "未识别到章节标记"} · 上限 {MAX_SOURCE_CHARS}
+                </span>
+              </div>
+              {scriptText.length > MAX_SOURCE_CHARS && (
+                <p className="text-[11px] leading-relaxed text-amber-300">
+                  原文较长，仅前 {MAX_SOURCE_CHARS} 字送 Agent 拆解
+                </p>
+              )}
+              <div>
+                <span className={label}>改编忠实度</span>
+                <div className="studio-chips" role="group" aria-label="改编忠实度">
+                  {SCRIPT_FIDELITIES.map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      aria-label={`改编忠实度：${f}`}
+                      aria-pressed={scriptFidelity === f}
+                      onClick={() => setScriptFidelity(f)}
+                      className={chip(scriptFidelity === f)}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="studio-chips" role="group" aria-label="剧本解析选项">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={scriptExtract}
+                  aria-label="自动提取人物与场景"
+                  onClick={() => setScriptExtract((v) => !v)}
+                  className={chip(scriptExtract)}
+                >
+                  自动提取人物与场景：{scriptExtract ? "开" : "关"}
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={scriptAutoEpisodes}
+                  aria-label="按章节/情节自动分集"
+                  onClick={() => setScriptAutoEpisodes((v) => !v)}
+                  className={chip(scriptAutoEpisodes)}
+                >
+                  按章节/情节自动分集：{scriptAutoEpisodes ? "开" : "关"}
+                </button>
+              </div>
+              <textarea
+                aria-label="角色或剧情备注（可选）"
+                value={scriptNotes}
+                rows={2}
+                placeholder="可选备注：主角人设、必须保留的名场面、想删掉的支线…"
+                onChange={(e) => setScriptNotes(e.target.value)}
+                className={`${inputCls} resize-none`}
+              />
+            </div>
+          )}
+
           {sourceKind === "upload" && (
-            <div>
+            <div className="space-y-2.5">
               <button
                 type="button"
                 aria-label="上传剧本文本文件（.txt 或 .md）"
                 onClick={() => fileRef.current?.click()}
-                className="studio-input flex min-h-14 w-full items-center justify-center gap-2 rounded-2xl border-dashed px-4 py-4 text-sm"
+                className="studio-input flex min-h-24 w-full flex-col items-center justify-center gap-1.5 rounded-2xl border-dashed px-4 py-5 text-sm"
               >
-                <IconUpload size={16} />
-                {uploadName ? `已选「${uploadName}」，点这里换一个` : "选择 .txt / .md 剧本文件"}
+                <IconUpload size={20} />
+                <span>{uploadName ? `已选「${uploadName}」· 点击更换文件` : "点击选择 / 替换剧本文件"}</span>
+                <span className="text-[11px] text-[var(--dim)]">本地直接解析 .txt / .md 文本（原文件不上传）</span>
               </button>
               {uploadText && (
-                <p className="studio-auto-summary mt-2 line-clamp-4 whitespace-pre-wrap px-3.5 py-2.5 text-xs leading-relaxed">
-                  {uploadText.slice(0, 400)}…
-                </p>
-              )}
-              {uploadText && (
-                <p className="mt-1 text-right text-[11px] text-[var(--dim)]">
-                  共 {uploadText.length} 字
-                </p>
+                <>
+                  <p className="studio-auto-summary line-clamp-4 whitespace-pre-wrap px-3.5 py-2.5 text-xs leading-relaxed">
+                    {uploadText.slice(0, 400)}…
+                  </p>
+                  <p className="text-right text-[11px] text-[var(--dim)]">
+                    {uploadName} · 共 {uploadChars} 字 · {uploadChapters ? `识别到 ${uploadChapters} 章` : "未识别到章节标记"}
+                  </p>
+                </>
               )}
               <input
                 ref={fileRef}
@@ -485,26 +709,164 @@ export function StudioPanel({
                   e.target.value = "";
                 }}
               />
+              <div>
+                <span className={label}>拆分规则</span>
+                <div className="studio-chips" role="group" aria-label="拆分规则">
+                  {UPLOAD_SPLIT_RULES.map((rule) => (
+                    <button
+                      key={rule}
+                      type="button"
+                      aria-label={`拆分规则：${rule}`}
+                      aria-pressed={uploadSplitRule === rule}
+                      onClick={() => setUploadSplitRule(rule)}
+                      className={chip(uploadSplitRule === rule)}
+                    >
+                      {rule === "按章" ? "按章" : rule === "按字数" ? "按字数" : "按场次"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="studio-chips" role="group" aria-label="人物与对白提取">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={uploadExtractDialogue}
+                  aria-label="人物与对白提取"
+                  onClick={() => setUploadExtractDialogue((v) => !v)}
+                  className={chip(uploadExtractDialogue)}
+                >
+                  人物与对白提取：{uploadExtractDialogue ? "开" : "关"}
+                </button>
+              </div>
             </div>
           )}
+
           {sourceKind === "ecommerce" && (
             <div className="space-y-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <input
+                  aria-label="商品名称"
+                  value={product}
+                  placeholder="商品名称 · 便携榨汁杯"
+                  onChange={(e) => setProduct(e.target.value)}
+                  className={inputSm}
+                />
+                <input
+                  aria-label="商品类目"
+                  value={productCategory}
+                  placeholder="类目 · 小家电 / 美妆"
+                  onChange={(e) => setProductCategory(e.target.value)}
+                  className={inputSm}
+                />
+              </div>
               <textarea
-                aria-label="商品描述"
-                value={product}
-                rows={2}
-                placeholder="商品描述：比如「便携榨汁杯，USB 充电，办公室和健身房都能用」"
-                onChange={(e) => setProduct(e.target.value)}
-                className={`${inputCls} resize-none`}
-              />
-              <textarea
-                aria-label="核心卖点"
+                aria-label="核心卖点与痛点"
                 value={sellingPoints}
                 rows={2}
-                placeholder="核心卖点：30 秒鲜榨、好清洗、第二件半价…"
+                placeholder="核心卖点与痛点：30 秒鲜榨、USB 充电、好清洗；痛点是办公室没时间做果汁…"
                 onChange={(e) => setSellingPoints(e.target.value)}
                 className={`${inputCls} resize-none`}
               />
+              <div className="grid grid-cols-[1.25fr_1fr] gap-2.5">
+                <input
+                  aria-label="价格 / 优惠钩子"
+                  value={priceHook}
+                  placeholder="价格 / 优惠钩子 · 第二件半价"
+                  onChange={(e) => setPriceHook(e.target.value)}
+                  className={inputSm}
+                />
+                <input
+                  aria-label="目标人群"
+                  value={audience}
+                  placeholder="目标人群 · 上班族 / 宝妈"
+                  onChange={(e) => setAudience(e.target.value)}
+                  className={inputSm}
+                />
+              </div>
+              <div>
+                <span className={label}>转化 CTA 口径</span>
+                <div className="studio-chips" role="group" aria-label="转化 CTA 口径">
+                  {ECOM_CTAS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`转化 CTA：${c}`}
+                      aria-pressed={ecomCta === c}
+                      onClick={() => setEcomCta(c)}
+                      className={chip(ecomCta === c)}
+                    >
+                      {c}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className={label}>剧情套路模板</span>
+                <div className="studio-chips" role="group" aria-label="剧情套路模板">
+                  {ECOM_TEMPLATES.map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      aria-label={`剧情套路模板：${t}`}
+                      aria-pressed={ecomTemplate === t}
+                      onClick={() => setEcomTemplate(t)}
+                      className={chip(ecomTemplate === t)}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <span className={label}>商品参考图</span>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    aria-label="上传商品参考图"
+                    onClick={() => productImageRef.current?.click()}
+                    className="studio-input flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-dashed p-0"
+                  >
+                    {productImagePreview ? (
+                      <img src={productImagePreview} alt="商品参考图预览" className="h-full w-full object-cover" />
+                    ) : (
+                      <IconUpload size={18} />
+                    )}
+                  </button>
+                  <div className="min-w-0 flex-1 text-[11px] leading-relaxed text-[var(--dim)]">
+                    {productImage ? (
+                      <>
+                        <span className="block truncate text-[var(--text)]">{productImage.name}</span>
+                        <button
+                          type="button"
+                          aria-label="移除商品参考图"
+                          onClick={clearProductImage}
+                          className="text-rose-300 underline"
+                        >
+                          移除
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        上传 1 张商品图（jpg / png / webp）
+                        <br />
+                        会随消息上传，生成时保持商品外观一致
+                      </>
+                    )}
+                  </div>
+                </div>
+                <input
+                  ref={productImageRef}
+                  type="file"
+                  accept="image/*"
+                  aria-label="选择商品参考图"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) readProductImage(file);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -541,6 +903,7 @@ export function StudioPanel({
             </div>
           </div>
 
+          {sourceKind === "idea" && (
           <div>
             <GlassSelect
               label="题材"
@@ -569,6 +932,7 @@ export function StudioPanel({
               </p>
             )}
           </div>
+          )}
 
           <div>
             <GlassSelect

@@ -3922,3 +3922,25 @@ details summary::-webkit-details-marker {
     height: 74px;
   }
 }
+
+/* v0.14.10: canvas generator panel — compact horizontal bottom sheet.
+   The parameter strip scrolls horizontally inside the sheet and never
+   wraps or clips controls at 360px / 390px widths. */
+.canvas-gen-strip {
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+}
+.canvas-gen-strip::-webkit-scrollbar {
+  display: none;
+}
+.canvas-gen-sheet {
+  scrollbar-width: thin;
+}
+.canvas-gen-strip > * {
+  flex-shrink: 0;
+}
+.canvas-gen-strip .seg-glass {
+  white-space: nowrap;
+}
