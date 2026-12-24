@@ -26,6 +26,11 @@ import { IconCheck, IconClapper, IconUpload, IconX } from "./icons";
 import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
 import { ModelSelect, HOT_MODELS, type HotModelId } from "./ModelSelect";
 import { fileToBase64 } from "./standalone/client";
+import {
+  DIRECT_API_ONLY_HINT,
+  isApiOnlyMuseModel,
+  resolveMuseModelRoute,
+} from "./standalone/modelRouting";
 
 const FIELDS = actionFields<typeof Actions>();
 
@@ -324,10 +329,21 @@ export function StudioPanel({
     setError("");
     setSending(true);
     const pickedModel = HOT_MODELS.find((m) => m.id === studioModel);
+    // v0.14.14: API-only endpoints cannot run inside direct VM chat — refuse
+    // honestly instead of silently starting a wrong-model video run.
+    if (pickedModel && (pickedModel.apiOnly === true || isApiOnlyMuseModel(studioModel))) {
+      setError(`「${pickedModel.name}」${DIRECT_API_ONLY_HINT}，短剧工作室请改选 Muse Video 2 / Muse Image 2 等画布直连模型`);
+      return;
+    }
+    // v0.14.14: route by modality — only a video model drives the studio
+    // video pipeline; anything else routes consistently to Muse Video 2.
+    const pickedRoute = resolveMuseModelRoute(studioModel);
     const studioModelValue =
       !pickedModel || studioModel === "auto"
         ? STUDIO_LATEST_MODELS.video
-        : pickedModel.modelValue ?? pickedModel.name;
+        : pickedRoute?.modality === "video"
+          ? pickedRoute.modelValue
+          : STUDIO_LATEST_MODELS.video;
     const scriptChars = countScriptChars(scriptText);
     const scriptChapters = countScriptChapters(scriptText);
     const uploadChars = countScriptChars(uploadText);

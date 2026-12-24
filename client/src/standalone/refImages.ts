@@ -68,7 +68,12 @@ type RefLike = {
   content?: unknown;
   role?: unknown;
   semantics?: unknown;
+  /** v0.14.14: local preview / IndexedDB reference was lost after a restart. */
+  localRefInvalid?: unknown;
 };
+
+/** v0.14.14: exact node warning shown when a local reference preview is lost. */
+export const LOCAL_REF_INVALID_TEXT = "⚠️ 本地参考图已失效，请重新上传";
 
 function str(v: unknown): string {
   return typeof v === "string" ? v.trim() : "";
@@ -307,6 +312,43 @@ export function decodeDataUrl(url: string): { bytes: Uint8Array; mime: string } 
   return { bytes, mime };
 }
 
+/** Normalize aliases like image/jpg → image/jpeg; strip parameters/case. */
+export function normalizeImageMime(mime: unknown): string {
+  const bare = String(mime ?? "")
+    .split(";", 1)[0]
+    ?.trim()
+    .toLowerCase() ?? "";
+  if (bare === "image/jpg" || bare === "image/pjpeg") return "image/jpeg";
+  return bare;
+}
+
+/** True when the string is well-formed base64 (padding optional). */
+export function isValidBase64(value: string): boolean {
+  const clean = String(value ?? "").replace(/\s+/g, "");
+  if (clean.length < 4 || clean.length % 4 !== 0) return false;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(clean);
+}
+
+/**
+ * v0.14.14: safe image MIME resolution when a CDN omits or mismatches the
+ * Content-Type header. Real magic-byte sniffing wins over a wrong/missing
+ * header; header MIME is only used when bytes are not recognizable.
+ */
+export function resolveImageMime(
+  headerMime: unknown,
+  bytes: Uint8Array,
+  url = "",
+): { mime: string; sniffed: string; header: string; mismatch: boolean } {
+  const header = normalizeImageMime(headerMime);
+  const sniffed = sniffImageMime(bytes);
+  let mime = "";
+  if (sniffed && SUPPORTED_IMAGE_MIMES.has(sniffed)) mime = sniffed;
+  else if (header && SUPPORTED_IMAGE_MIMES.has(header)) mime = header;
+  else mime = mimeFromUrl(url);
+  const mismatch = Boolean(sniffed && header && header.startsWith("image/") && header !== sniffed);
+  return { mime, sniffed, header, mismatch };
+}
+
 export function sniffImageMime(bytes: Uint8Array): string {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (
@@ -402,8 +444,12 @@ async function loadViaAndroidNative(url: string, timeoutMs = 30000): Promise<Loa
   }
   const bytes = base64ToBytes(parsed.base64);
   if (!bytes.length) throw new Error("下载到的图片是空文件");
-  const headerMime = (parsed.mime || "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const mime = headerMime.startsWith("image/") ? headerMime : sniffImageMime(bytes) || mimeFromUrl(url);
+  // v0.14.14: magic-byte sniffing wins over missing/mismatched CDN headers.
+  const { mime } = resolveImageMime(parsed.mime, bytes, url);
+  if (!mime || !SUPPORTED_IMAGE_MIMES.has(mime)) {
+    const got = normalizeImageMime(parsed.mime) || sniffImageMime(bytes) || "未知";
+    throw new Error(`返回的不是支持的图片格式（${got}），只支持 JPG / PNG / GIF / WebP`);
+  }
   return { bytes, mime, sourceKind: "native" };
 }
 
@@ -412,22 +458,138 @@ async function loadViaFetch(url: string): Promise<LoadedBytes> {
   if (!res.ok) throw new Error(`下载失败（HTTP ${res.status}）`);
   const buf = new Uint8Array(await res.arrayBuffer());
   if (!buf.length) throw new Error("下载到的图片是空文件");
-  const headerMime = (res.headers.get("content-type") || "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (headerMime && !headerMime.startsWith("image/")) {
+  const headerMime = normalizeImageMime(res.headers.get("content-type"));
+  const resolved = resolveImageMime(headerMime, buf, url);
+  if (headerMime && !headerMime.startsWith("image/") && !resolved.sniffed) {
     throw new Error(`返回的不是图片（${headerMime}）`);
   }
-  const mime = headerMime.startsWith("image/") ? headerMime : sniffImageMime(buf) || mimeFromUrl(url);
+  const mime = resolved.mime;
+  if (!mime || !SUPPORTED_IMAGE_MIMES.has(mime)) {
+    throw new Error(`返回的不是支持的图片格式（${headerMime || "未知"}），只支持 JPG / PNG / GIF / WebP`);
+  }
   return { bytes: buf, mime, sourceKind: "http" };
 }
 
 async function loadBlobUrl(url: string): Promise<LoadedBytes> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error("本地预览已失效（blob 图片读不到）");
+  let res: Response;
+  try {
+    res = await fetch(url);
+  } catch {
+    throw new Error(`${LOCAL_REF_INVALID_TEXT}（本地预览 blob 图片读不到）`);
+  }
+  if (!res.ok) throw new Error(`${LOCAL_REF_INVALID_TEXT}（本地预览 blob 图片读不到）`);
   const buf = new Uint8Array(await res.arrayBuffer());
   if (!buf.length) throw new Error("本地预览图片是空文件");
-  const headerMime = (res.headers.get("content-type") || "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const mime = headerMime.startsWith("image/") ? headerMime : sniffImageMime(buf) || "image/jpeg";
-  return { bytes: buf, mime, sourceKind: "blob" };
+  const { mime } = resolveImageMime(res.headers.get("content-type"), buf, url);
+  return { bytes: buf, mime: mime || "image/jpeg", sourceKind: "blob" };
+}
+
+/** v0.14.14: probe whether a blob: URL still resolves to readable bytes. */
+export async function probeBlobUrl(url: string): Promise<boolean> {
+  if (!url.startsWith("blob:")) return false;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return false;
+    const buf = new Uint8Array(await res.arrayBuffer());
+    return buf.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export type DanglingLocalRef = {
+  nodeId: string;
+  field: "mediaUrl" | "posterUrl" | "thumbUrl";
+  url: string;
+  kind: "blob" | "idb";
+  reason: string;
+};
+
+type LocalRefNodeLike = Record<string, unknown> & { id?: unknown };
+
+/**
+ * v0.14.14: detect every node whose local preview/blob (or IndexedDB media
+ * ref) no longer resolves. `blob:` URLs from a previous app session never
+ * survive a WebView restart — previously they were silently cleared and the
+ * user only learned about it minutes later when generation failed.
+ */
+export async function findDanglingLocalRefs(
+  nodes: LocalRefNodeLike[],
+  opts?: {
+    probeBlob?: (url: string) => Promise<boolean>;
+    probeIdb?: (url: string) => Promise<boolean>;
+  },
+): Promise<DanglingLocalRef[]> {
+  const probeBlob = opts?.probeBlob ?? probeBlobUrl;
+  const probeIdb =
+    opts?.probeIdb ??
+    (async (url: string): Promise<boolean> => {
+      const resolved = await resolveMediaUrl(url).catch(() => url);
+      return Boolean(resolved && resolved !== url);
+    });
+  const out: DanglingLocalRef[] = [];
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    if (!node || typeof node !== "object") continue;
+    const nodeId = typeof node.id === "string" ? node.id : "";
+    const url = typeof node.mediaUrl === "string" ? node.mediaUrl : "";
+    if (node.localRefInvalid === true) {
+      out.push({
+        nodeId,
+        field: "mediaUrl",
+        url,
+        kind: url.startsWith("idb-media://") ? "idb" : "blob",
+        reason: "已标记本地参考图失效",
+      });
+      continue;
+    }
+    if (url.startsWith("blob:")) {
+      const ok = await probeBlob(url).catch(() => false);
+      if (!ok) {
+        out.push({
+          nodeId,
+          field: "mediaUrl",
+          url,
+          kind: "blob",
+          reason: "blob 本地预览已无法读取（常见于重启 App 后）",
+        });
+      }
+    } else if (url.startsWith("idb-media://")) {
+      const ok = await probeIdb(url).catch(() => false);
+      if (!ok) {
+        out.push({
+          nodeId,
+          field: "mediaUrl",
+          url,
+          kind: "idb",
+          reason: "IndexedDB 本地大图已丢失",
+        });
+      }
+    }
+  }
+  return out;
+}
+
+/** Pure: mark dangling local-ref nodes with the exact warning flag + copy. */
+export function applyDanglingLocalRefMarks<N extends Record<string, unknown>>(
+  nodes: N[],
+  dangling: Array<Pick<DanglingLocalRef, "nodeId">>,
+): { nodes: N[]; changed: boolean } {
+  const ids = new Set(dangling.map((d) => String(d.nodeId ?? "")).filter(Boolean));
+  if (!ids.size) return { nodes, changed: false };
+  let changed = false;
+  const next = nodes.map((node) => {
+    if (!node || typeof node !== "object") return node;
+    const id = typeof node.id === "string" ? node.id : "";
+    if (!ids.has(id)) return node;
+    if (node.localRefInvalid === true && node.localRefError === LOCAL_REF_INVALID_TEXT) return node;
+    changed = true;
+    return {
+      ...node,
+      localRefInvalid: true,
+      localRefError: LOCAL_REF_INVALID_TEXT,
+    } as N;
+  });
+  return { nodes: next, changed };
 }
 
 async function loadViaDesktopNative(url: string, timeoutMs = 30000): Promise<LoadedBytes> {
@@ -447,8 +609,12 @@ async function loadViaDesktopNative(url: string, timeoutMs = 30000): Promise<Loa
   }
   const bytes = base64ToBytes(parsed.base64);
   if (!bytes.length) throw new Error("下载到的图片是空文件");
-  const headerMime = (parsed.mime || "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  const mime = headerMime.startsWith("image/") ? headerMime : sniffImageMime(bytes) || mimeFromUrl(url);
+  // v0.14.14: magic-byte sniffing wins over missing/mismatched CDN headers.
+  const { mime } = resolveImageMime(parsed.mime, bytes, url);
+  if (!mime || !SUPPORTED_IMAGE_MIMES.has(mime)) {
+    const got = normalizeImageMime(parsed.mime) || sniffImageMime(bytes) || "未知";
+    throw new Error(`返回的不是支持的图片格式（${got}），只支持 JPG / PNG / GIF / WebP`);
+  }
   return { bytes, mime, sourceKind: "native" };
 }
 
@@ -461,7 +627,7 @@ async function defaultLoadUrl(url: string): Promise<LoadedBytes> {
   }
   if (url.startsWith("idb-media://")) {
     const blobUrl = await resolveMediaUrl(url);
-    if (!blobUrl || blobUrl === url) throw new Error("本地大图已从浏览器存储里丢失");
+    if (!blobUrl || blobUrl === url) throw new Error(`${LOCAL_REF_INVALID_TEXT}（本地大图已从浏览器存储里丢失）`);
     const loaded = await loadBlobUrl(blobUrl);
     return { ...loaded, sourceKind: "idb" };
   }
@@ -656,22 +822,30 @@ export async function resolveDirectReferenceAttachments(
     const entry = bindingEntryFromRef(ref, i);
     const url = str(ref.url);
     try {
+      if (ref.localRefInvalid === true) {
+        throw new Error(`${LOCAL_REF_INVALID_TEXT}`);
+      }
       if (!url) {
-        throw new Error("没有可用的图片地址（参考节点可能还没生成好，或本地预览已失效，请重新上传/先生成该节点）");
+        throw new Error(`没有可用的图片地址（参考节点可能还没生成好，或${LOCAL_REF_INVALID_TEXT}）`);
       }
       const loaded = await load(url);
       const prepared = await prepare(loaded.bytes, loaded.mime, budget);
-      const mime = (prepared.mime || loaded.mime || "").toLowerCase();
+      const declared = normalizeImageMime(prepared.mime || loaded.mime);
+      // v0.14.14: validate actual bytes + normalize the MIME with magic-byte
+      // sniffing (a wrong header on a CDN image must not corrupt the attachment).
+      const sniffed = sniffImageMime(prepared.bytes);
+      const mime = sniffed && SUPPORTED_IMAGE_MIMES.has(sniffed) ? sniffed : declared;
       if (!SUPPORTED_IMAGE_MIMES.has(mime)) {
-        throw new Error(`不支持的图片格式（${mime || "未知"}），只支持 JPG / PNG / GIF / WebP`);
+        throw new Error(`不支持的图片格式（${mime || sniffed || "未知"}），只支持 JPG / PNG / GIF / WebP`);
       }
       if (!prepared.bytes.length) throw new Error("图片内容为空");
       if (prepared.bytes.length > MAX_DIRECT_IMAGE_BYTES) {
         throw new Error(
-          `图片 ${(prepared.bytes.length / 1024 / 1024).toFixed(2)}MB 超过 Muse 单张 2MB 限制`,
+          `图片 ${(prepared.bytes.length / 1024 / 1024).toFixed(2)}MB 超过 Muse 单张 2MB 限制（${prepared.bytes.length} bytes）`,
         );
       }
       const base64 = bytesToBase64(prepared.bytes);
+      if (!isValidBase64(base64)) throw new Error("图片 base64 编码异常，已中止发送");
       out.push({
         ...entry,
         refIndex: i,
@@ -759,10 +933,19 @@ export function verifyChatStreamItemsForImages(
       if (!img.data_base64 || img.data_base64.length < 32) {
         throw new Error(`参考图${i + 1} 附件数据为空，已中止发送`);
       }
-      if (!SUPPORTED_IMAGE_MIMES.has(String(img.mime_type).toLowerCase())) {
+      if (!isValidBase64(img.data_base64)) {
+        throw new Error(`参考图${i + 1} 附件 base64 数据损坏，已中止发送`);
+      }
+      const mime = normalizeImageMime(img.mime_type);
+      if (!SUPPORTED_IMAGE_MIMES.has(mime)) {
         throw new Error(`参考图${i + 1} 格式不支持（${img.mime_type}），已中止发送`);
       }
       if (!img.filename) throw new Error(`参考图${i + 1} 缺少文件名，已中止发送`);
+      const ext = img.filename.split(".").pop()?.toLowerCase() ?? "";
+      const wantExt = extForMime(mime);
+      if (ext && ext !== wantExt && !(ext === "jpeg" && wantExt === "jpg")) {
+        throw new Error(`参考图${i + 1} 文件名后缀与格式不一致（${img.filename} / ${mime}），已中止发送`);
+      }
       const rawBytes = Math.floor((img.data_base64.length * 3) / 4);
       if (rawBytes > MAX_DIRECT_IMAGE_BYTES + 64) {
         throw new Error(`参考图${i + 1} 超过单张 2MB 上限，已中止发送`);
@@ -772,6 +955,72 @@ export function verifyChatStreamItemsForImages(
       throw new Error("文本提示词没有进入 items（Muse 带图时会忽略顶层 message），已中止发送");
     }
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* v0.14.14: server attachments echo + rich /chat/stream rejection copy */
+/* ------------------------------------------------------------------ */
+
+/** Count the attachments Muse echoes back in a /chat/stream JSON reply. */
+export function extractAttachmentsEcho(data: unknown): number | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = (data as Record<string, unknown>).attachments;
+  if (raw === undefined || raw === null) return null;
+  if (Array.isArray(raw)) return raw.length;
+  if (typeof raw === "number" && Number.isFinite(raw)) return Math.max(0, Math.round(raw));
+  return null;
+}
+
+export function checkAttachmentsEcho(
+  sentImages: number,
+  data: unknown,
+): { ok: boolean; echoed: number | null; message?: string } {
+  if (sentImages <= 0) return { ok: true, echoed: extractAttachmentsEcho(data) };
+  const echoed = extractAttachmentsEcho(data);
+  if (echoed === null) return { ok: true, echoed: null };
+  if (echoed < sentImages) {
+    return {
+      ok: false,
+      echoed,
+      message: `Muse 只收下了 ${echoed}/${sentImages} 张参考图（附件未全部入队），已中止本次生成`,
+    };
+  }
+  return { ok: true, echoed };
+}
+
+/** Shorten an error body for the user-facing diagnostic line. */
+function snippet(text: string, max = 240): string {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+}
+
+/**
+ * v0.14.14: crisp diagnostic when Muse rejects an image-bearing /chat/stream
+ * request — exact HTTP status, error snippet, and attachments sent vs echoed.
+ * Never lets the caller silently fall back to a text-only generation.
+ */
+export function buildChatStreamRejectionDetail(params: {
+  status: number;
+  bodyText?: string;
+  sentImages: number;
+  echoedImages?: number | null;
+  reason?: string;
+}): string {
+  const status = Number.isFinite(params.status) ? Math.round(params.status) : 0;
+  const sent = Math.max(0, params.sentImages | 0);
+  const echoed = params.echoedImages ?? null;
+  const reason = snippet(params.reason ?? "", 160);
+  const body = snippet(params.bodyText ?? "", 240);
+  const attachNote =
+    sent > 0
+      ? `已发送参考图 ${sent} 张，服务端回显 ${echoed === null ? "0 张（未回显 attachments）" : `${echoed} 张`}`
+      : "本次未附带参考图";
+  const head = status > 0 ? `HTTP ${status}` : "请求失败";
+  const parts = [`Muse 拒绝了带参考图的 /chat/stream 请求（${head}）`];
+  if (reason) parts.push(reason);
+  parts.push(attachNote);
+  if (body) parts.push(`错误片段：${body}`);
+  return `${parts.join("；")}。已取消这次生成，不会用纯文字代替参考图。`;
 }
 
 export const REF_IMAGE_IO_NOTE = ALLOWED_REF_HOSTS_NOTE;

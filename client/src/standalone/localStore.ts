@@ -107,11 +107,20 @@ export function hasStoredApiKey(): boolean {
   }
 }
 
+// v0.14.14: exact warning shown on a node whose local reference preview was
+// lost (blob: URLs never survive a WebView restart).
+const LOCAL_REF_INVALID_TEXT = "⚠️ 本地参考图已失效，请重新上传";
+
 function stripBlobRefs(node: JsonRecord): JsonRecord {
   const next: JsonRecord = { ...node };
   if (str(next.mediaUrl).startsWith("blob:")) {
+    // App.tsx persists local uploads into IndexedDB (idb-media://) before
+    // saving, so a persisted blob: only comes from a legacy doc or a crash
+    // mid-upload. Never clear it silently — mark it clearly on the node.
     next.mediaUrl = "";
     next.localOnly = true;
+    next.localRefInvalid = true;
+    next.localRefError = LOCAL_REF_INVALID_TEXT;
   }
   if (str(next.posterUrl).startsWith("blob:")) next.posterUrl = "";
   if (str(next.thumbUrl).startsWith("blob:")) next.thumbUrl = "";
@@ -319,6 +328,23 @@ function saveCanvas(args: JsonRecord): unknown {
   const mergedNodes = incoming.nodes.map((node) => {
     const stored = storedNodes.get(str(node.id));
     if (!stored) return node;
+    // v0.14.14: a stale autosave that still carries a stripped blob: preview
+    // must never wipe a good stored data:/idb-media:// reference.
+    if (
+      node.localRefInvalid === true &&
+      (str(stored.mediaUrl).startsWith("data:") || str(stored.mediaUrl).startsWith("idb-media://")) &&
+      (str(node.mediaUrl) === "" || str(node.mediaUrl).startsWith("blob:"))
+    ) {
+      return {
+        ...node,
+        mediaUrl: stored.mediaUrl,
+        posterUrl: str(node.posterUrl) || str(stored.posterUrl),
+        thumbUrl: str(node.thumbUrl) || str(stored.thumbUrl),
+        localOnly: false,
+        localRefInvalid: false,
+        localRefError: "",
+      };
+    }
     // v0.9.3: a direct-mode async media backfill (data URL written by the
     // Noise listener before the React canvas merged it) must not be wiped
     // by a stale autosave that still carries the waiting draft node.

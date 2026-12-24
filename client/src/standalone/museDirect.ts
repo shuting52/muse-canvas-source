@@ -73,7 +73,10 @@ import { externalizeMediaUrl } from "./mediaStore";
 import {
   bindingEntryFromRef,
   buildChatStreamItems,
+  buildChatStreamRejectionDetail,
   buildReferenceBindingBlock,
+  checkAttachmentsEcho,
+  extractAttachmentsEcho,
   isAttachableImageReference,
   resolveDirectReferenceAttachments,
   verifyChatImageBudget,
@@ -81,6 +84,14 @@ import {
   type ReferenceBindingEntry,
   type ResolvedRefImage,
 } from "./refImages";
+import {
+  apiOnlyDirectMessage,
+  assertDirectModelRunnable,
+  isLegacyMuseVideoClassic,
+  normalizeModelForNodeType,
+  officialModelPromptSpec,
+  resolveMuseModelRoute,
+} from "./modelRouting";
 import {
   STUDIO_BLUEPRINT_RULE,
   STUDIO_FULLAUTO_MODEL_RULE,
@@ -124,7 +135,10 @@ const TEXT_DECODER = typeof TextDecoder !== "undefined" ? new TextDecoder() : nu
 /** Safe UTF-8 encode with manual fallback (never throws at module load). */
 function utf8Encode(text: string): Uint8Array {
   try {
-    if (TEXT_ENCODER) return utf8Encode(text);
+    // v0.14.14 fix: this used to call utf8Encode(text) recursively, hit
+    // RangeError: Maximum call stack size exceeded on EVERY frame, and only
+    // then fall back to the manual loop below. Use the native encoder.
+    if (TEXT_ENCODER) return TEXT_ENCODER.encode(text);
   } catch {
     /* fall through */
   }
@@ -145,7 +159,7 @@ function utf8Encode(text: string): Uint8Array {
 /** Safe UTF-8 decode with manual fallback. */
 function utf8Decode(bytes: Uint8Array, opts?: { stream?: boolean }): string {
   try {
-    if (TEXT_DECODER) return utf8Decode(bytes, opts);
+    if (TEXT_DECODER) return TEXT_DECODER.decode(bytes, opts);
   } catch {
     /* fall through */
   }
@@ -1557,7 +1571,7 @@ class DirectGateway {
           client_id: clientId,
           platform: "web",
           display_name: "Muse无限画布",
-          version: "0.14.13",
+          version: "0.14.14",
           capabilities: {
             data_sources: {},
             device_commands: {},
@@ -2877,6 +2891,10 @@ export async function askMuseDirect(
     const seenFollowTexts = new Set<string>();
     let wake: (() => void) | null = null;
     let streamError = "";
+    // v0.14.14: an image-bearing /chat/stream rejection is ALWAYS fatal — it
+    // can never be swallowed into a silent text-only generation.
+    let streamFatal = false;
+    let lastRequestError = "";
 
     const notify = (): void => {
       const w = wake;
@@ -3013,6 +3031,27 @@ export async function askMuseDirect(
         .requestJson("POST", "/chat/stream", body, attachedImages.length ? 120000 : 60000)
         .then((res) => {
           if (res.status >= 400) {
+            if (attachedImages.length > 0) {
+              // v0.14.14: crisp diagnostic — exact HTTP status, error snippet,
+              // attachments sent vs echoed — and a fatal abort (never silent
+              // fallback to text-only).
+              const dataObj = res.data && typeof res.data === "object" ? res.data : null;
+              const echoed = extractAttachmentsEcho(dataObj);
+              const reason =
+                dataObj && typeof (dataObj as Record<string, unknown>).error === "string"
+                  ? String((dataObj as Record<string, unknown>).error)
+                  : "";
+              streamError = buildChatStreamRejectionDetail({
+                status: res.status,
+                bodyText: res.text,
+                sentImages: attachedImages.length,
+                echoedImages: echoed,
+                reason,
+              });
+              streamFatal = true;
+              notify();
+              return;
+            }
             const errBody = res.text ? excerpt(res.text, 300) : "";
             streamError = `Muse 直连返回 HTTP ${res.status}${errBody ? `：${errBody}` : ""}`;
             notify();
@@ -3024,28 +3063,45 @@ export async function askMuseDirect(
             if (typeof mid === "string") messageId = mid;
             const errVal = data.error;
             if (typeof errVal === "string" && errVal.trim() && !mid) {
-              streamError = errVal.trim();
+              if (attachedImages.length > 0) {
+                streamError = buildChatStreamRejectionDetail({
+                  status: res.status,
+                  bodyText: res.text,
+                  sentImages: attachedImages.length,
+                  echoedImages: extractAttachmentsEcho(data),
+                  reason: errVal.trim(),
+                });
+                streamFatal = true;
+              } else {
+                streamError = errVal.trim();
+              }
               notify();
             }
-            // v0.14.13: if the server echoes an attachments list, it must
-            // carry every reference image we sent.
-            if (
-              attachedImages.length &&
-              Array.isArray(data.attachments) &&
-              data.attachments.length < attachedImages.length
-            ) {
-              streamError = `Muse 只收下了 ${data.attachments.length}/${attachedImages.length} 张参考图，已中止本次生成`;
-              notify();
+            // v0.14.13/14: if the server echoes an attachments list, it must
+            // carry every reference image we sent. Fewer echoed → abort with
+            // sent vs echoed detail (never silently continue).
+            if (attachedImages.length) {
+              const echo = checkAttachmentsEcho(attachedImages.length, data);
+              if (!echo.ok) {
+                streamError = `${echo.message}（已发送 ${attachedImages.length} 张，服务端回显 ${echo.echoed ?? 0} 张）。已取消这次生成，不会用纯文字代替参考图。`;
+                streamFatal = true;
+                notify();
+              }
             }
           }
         })
-        .catch(() => undefined);
+        .catch((e) => {
+          lastRequestError = e instanceof Error ? e.message : String(e);
+        });
 
       // Wait loop: one pending promise re-armed by events / short timers.
       while (Date.now() < deadline) {
         if (aborted) throw new Error("已停止直连对话");
         // v0.9.6: /chat/stream rejected (429 / quota / 401 …) with no reply yet.
-        if (streamError && !completed && !streamText && media.length === 0) {
+        // v0.14.14: an image-bearing rejection (streamFatal) always aborts —
+        // even if some text arrived — so it can never silently become a
+        // text-only generation.
+        if (streamError && (streamFatal || (!completed && !streamText && media.length === 0))) {
           throw new Error(streamError);
         }
         if (finishEarly) break;
@@ -3077,7 +3133,9 @@ export async function askMuseDirect(
 
       const replyText = finalText || streamText;
       if (!replyText && media.length === 0 && Date.now() >= deadline) {
-        throw new Error(`等待 Muse 回复超时（${Math.round(timeoutMs / 1000)}s）`);
+        throw new Error(
+          `等待 Muse 回复超时（${Math.round(timeoutMs / 1000)}s）${lastRequestError ? `：${lastRequestError}` : ""}`,
+        );
       }
       return {
         text: replyText,
@@ -3489,6 +3547,12 @@ async function directSendAgentMessage(
     args.settings && typeof args.settings === "object"
       ? (args.settings as Record<string, unknown>)
       : null;
+  // v0.14.14: API-only official endpoints are refused honestly in direct chat.
+  const settingsModelRaw = typeof settings?.model === "string" ? settings.model : "";
+  if (settingsModelRaw) {
+    const modelCheck = assertDirectModelRunnable(settingsModelRaw);
+    if (!modelCheck.ok) throw new ActionError(modelCheck.message, 400, "MODEL_API_ONLY");
+  }
   const skillName = typeof args.skillName === "string" ? args.skillName : "";
   // v0.13.9: 短剧工作室 is always locked to 全自动 + latest Muse models.
   const isShortDramaStudio =
@@ -4199,6 +4263,8 @@ type DirectJob = {
   finishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** v0.14.14: persisted hard deadline (ISO) so a stalled/backgrounded task is reaped cleanly. */
+  deadlineAt?: string | null;
 };
 
 const activeJobControllers = new Map<string, AbortController>();
@@ -4305,6 +4371,20 @@ function writeJobs(jobs: DirectJob[]): void {
 
 const STALE_DIRECT_JOB_MS = 20 * 60 * 1000;
 
+function directJobTimeoutMs(j: DirectJob): number {
+  const timings = generationTimings;
+  const duration =
+    j.params && typeof j.params.duration === "number" && Number.isFinite(j.params.duration)
+      ? Math.round(j.params.duration)
+      : 10;
+  if (j.nodeType === "video" || j.nodeType === "compose") {
+    return duration >= 20 ? timings.videoLongMs : timings.videoMs;
+  }
+  if (j.nodeType === "image") return timings.imageMs;
+  if (j.nodeType === "audio") return timings.audioMs;
+  return timings.textMs;
+}
+
 function refreshStaleJobs(jobs: DirectJob[]): boolean {
   let changed = false;
   const now = Date.now();
@@ -4312,10 +4392,15 @@ function refreshStaleJobs(jobs: DirectJob[]): boolean {
     if (j.status !== "running" && j.status !== "queued") continue;
     if (activeJobControllers.has(j.id)) continue;
     const updated = Date.parse(j.updatedAt || j.createdAt);
-    if (Number.isFinite(updated) && now - updated > STALE_DIRECT_JOB_MS) {
+    const deadline = j.deadlineAt ? Date.parse(j.deadlineAt) : NaN;
+    const expired = Number.isFinite(deadline) && now >= deadline;
+    if (expired || (Number.isFinite(updated) && now - updated > STALE_DIRECT_JOB_MS)) {
       j.status = "failed";
-      j.error = "直连生成中断（应用被关闭或页面刷新，未收到 Muse 的最终结果）。可以重新点生成再试一次。";
-      j.finishedAt = new Date().toISOString();
+      j.error = expired
+        ? "生成等待超时（超过截止时间，WebSocket 可能已断开）。点「重试」重新生成。"
+        : "直连生成中断（应用被关闭或页面刷新，未收到 Muse 的最终结果）。可以重新点生成再试一次。";
+      j.progress = "";
+      j.finishedAt = new Date(now).toISOString();
       j.updatedAt = j.finishedAt;
       changed = true;
     }
@@ -4519,10 +4604,21 @@ function buildGenerationPrompt(
       : "";
   const refNote = `${bindingBlock}${otherRefsNote}`;
   const attachedCount = attachedImages.length || bindingEntries.length;
+  // v0.14.14: API-only official endpoints never silently run as another model.
+  const modelRoute = resolveMuseModelRoute(model);
+  if (modelRoute && !modelRoute.directSupported) {
+    throw new Error(apiOnlyDirectMessage(modelRoute.id));
+  }
   if (nodeType === "image") {
+    // v0.14.14: honor Muse Image 1 when it was explicitly selected instead of
+    // silently rewriting every image request to muse-image-2.0.
+    const imageModelLine =
+      modelRoute?.id === "muse-image-1.0"
+        ? "图片模型：Muse Image 1（muse-image-1.0，联网搜索生图）。请务必用 Muse Image 1（muse-image-1.0）生成，不要换旧版或其它模型"
+        : "图片模型：muse-image-2.0（请务必用 Muse Image 2 生成，不要换旧版或其它模型）";
     return (
       `请直接用你的图片生成工具生成图片，不要只讨论或只写提示词。\n` +
-      `图片模型：muse-image-2.0（请务必用 Muse Image 2 生成，不要换旧版或其它模型）。\n画面要求：${prompt}\n` +
+      `${imageModelLine}。\n画面要求：${prompt}\n` +
       `画幅：${aspect}；分辨率：${resolution}；数量：${count} 张。\n` +
       `生成好后请把图片作为图片卡片/附件直接发给我。${refNote}`
     );
@@ -4537,7 +4633,11 @@ function buildGenerationPrompt(
           : null,
       );
     // v0.11.6: Muse Video 2 (muse-video-2.0) — 4–30s synchronized audio-video.
-    const isMuseVideo2 = normalizeMuseVideo2Model(model);
+    // v0.14.14: normalize by node type — any non-classic model (including the
+    // default / 智能模型) routes to Muse Video 2; legacy "Muse Video" stays.
+    const routedVideoModel = normalizeModelForNodeType(nodeType, model || "muse-video-2.0");
+    const isMuseVideo2 =
+      normalizeMuseVideo2Model(routedVideoModel) || !isLegacyMuseVideoClassic(routedVideoModel);
     if (isMuseVideo2) {
       const videoDuration = clampMuseVideo2Duration(duration);
       const ratio = normalizeMuseVideo2Ratio(aspect);
@@ -4575,11 +4675,22 @@ function buildGenerationPrompt(
     );
   }
   if (nodeType === "script") {
+    // v0.14.14: honor Muse Wonder / Spark / Ember when selected for scripts.
+    const scriptRoute = resolveMuseModelRoute(model);
+    const scriptModelLine =
+      scriptRoute && scriptRoute.modality === "script"
+        ? officialModelPromptSpec("script", scriptRoute.id).line
+        : `脚本模型：${STUDIO_LATEST_MODELS.script}`;
     return (
-      `脚本模型：${STUDIO_LATEST_MODELS.script}。\n请直接写出可用的脚本/分镜内容，不要客套，直接给结果：\n${prompt}`
+      `${scriptModelLine}。\n请直接写出可用的脚本/分镜内容，不要客套，直接给结果：\n${prompt}`
     );
   }
-  return `文本模型：${STUDIO_LATEST_MODELS.text}。\n请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
+  const textRoute = resolveMuseModelRoute(model);
+  const textModelLine =
+    textRoute && (textRoute.modality === "script" || textRoute.modality === "text")
+      ? officialModelPromptSpec("text", textRoute.id).line
+      : `文本模型：${STUDIO_LATEST_MODELS.text}`;
+  return `${textModelLine}。\n请直接写出内容（只要正文结果，不要客套）：\n${prompt}${refNote}`;
 }
 
 function mediaMatchesNodeType(media: DirectMediaRef[], nodeType: string): DirectMediaRef[] {  if (nodeType === "image") return media.filter((m) => m.kind === "image");
@@ -5011,11 +5122,38 @@ async function directEnqueueGeneration(
   if (nodeType === "sequence") {
     throw new ActionError("序列节点不直接生成：先入时间线，再对成片节点生成/合成。", 400);
   }
-  const now = new Date().toISOString();
   const params =
     args.params && typeof args.params === "object"
       ? (args.params as Record<string, unknown>)
       : {};
+  const rawModel = typeof params.model === "string" ? params.model : "";
+  // v0.14.14: API-only official endpoints (voice transcribe / realtime voice /
+  // SAM 3.1) are refused with an honest hint BEFORE any attachment download,
+  // quota spend or silent wrong-model run.
+  const modelCheck = assertDirectModelRunnable(rawModel);
+  if (!modelCheck.ok) throw new ActionError(modelCheck.message, 400, "MODEL_API_ONLY");
+  const routedModel = normalizeModelForNodeType(nodeType, rawModel);
+  const timings = generationTimings;
+  const jobDurationSec =
+    typeof params.duration === "number" && Number.isFinite(params.duration)
+      ? Math.round(params.duration)
+      : 10;
+  const longVideo = (nodeType === "video" || nodeType === "compose") && jobDurationSec >= 20;
+  const timeoutMs =
+    nodeType === "video" || nodeType === "compose"
+      ? longVideo
+        ? timings.videoLongMs
+        : timings.videoMs
+      : nodeType === "image"
+        ? timings.imageMs
+        : nodeType === "audio"
+          ? timings.audioMs
+          : timings.textMs;
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  // v0.14.14: persist an explicit deadline with the task start time so a
+  // stalled/backgrounded task is reaped cleanly on resume.
+  const deadlineAt = new Date(nowMs + timeoutMs).toISOString();
   const rawReferenceMedia = Array.isArray(args.referenceMedia) ? args.referenceMedia : [];
   // v0.14.13: resolve EVERY reference image into a real attachment BEFORE
   // the job is created / sent. A failure aborts the enqueue with an honest,
@@ -5049,7 +5187,7 @@ async function directEnqueueGeneration(
     title: String(args.title ?? ""),
     prompt: String(args.prompt ?? args.content ?? ""),
     params: {
-      model: typeof params.model === "string" ? params.model : "Muse 直连",
+      model: routedModel || "Muse 直连",
       aspect: typeof params.aspect === "string" ? params.aspect : "16:9",
       resolution: typeof params.resolution === "string" ? params.resolution : "2K",
       duration: typeof params.duration === "number" ? params.duration : 10,
@@ -5074,6 +5212,7 @@ async function directEnqueueGeneration(
     finishedAt: null,
     createdAt: now,
     updatedAt: now,
+    deadlineAt,
   };
 
   const jobs = readJobs();
@@ -5101,22 +5240,6 @@ async function directEnqueueGeneration(
     try {
       const instruction = buildGenerationPrompt(args, job, attachedImages);
       const isMedia = nodeType === "image" || nodeType === "video" || nodeType === "audio" || nodeType === "compose";
-      const timings = generationTimings;
-      const jobDurationSec =
-        typeof job.params.duration === "number" && Number.isFinite(job.params.duration)
-          ? Math.round(job.params.duration)
-          : 10;
-      const longVideo = (nodeType === "video" || nodeType === "compose") && jobDurationSec >= 20;
-      const timeoutMs =
-        nodeType === "video" || nodeType === "compose"
-          ? longVideo
-            ? timings.videoLongMs
-            : timings.videoMs
-          : nodeType === "image"
-            ? timings.imageMs
-            : nodeType === "audio"
-              ? timings.audioMs
-              : timings.textMs;
       const res = await runWithAccountFailover(async () => {
         const askStartedAt = Date.now();
         const r = await getDirectTurnDriver().ask(instruction, {
@@ -5303,6 +5426,119 @@ async function directEnqueueGeneration(
       audio,
       label: "直连模式 · 使用你账号自己的 Muse 额度",
     },
+  };
+}
+
+export type ReapedDirectJob = {
+  jobId: string;
+  nodeId: string;
+  title: string;
+  reason: "timeout";
+  message: string;
+};
+
+/**
+ * v0.14.14: reap stalled running/queued direct jobs whose persisted deadline
+ * has passed (app backgrounded / WebSocket dropped / timers frozen). Marks
+ * them failed with a one-tap retry message and aborts any live controller.
+ */
+export function reapStalledDirectJobs(
+  nowMs = Date.now(),
+): { reaped: ReapedDirectJob[]; jobs: DirectJob[] } {
+  const jobs = readJobs();
+  const reaped: ReapedDirectJob[] = [];
+  let changed = false;
+  for (const j of jobs) {
+    if (j.status !== "running" && j.status !== "queued") continue;
+    const deadline = j.deadlineAt ? Date.parse(j.deadlineAt) : NaN;
+    const startedAt = Date.parse(j.spawnedAt || j.createdAt || "");
+    const passed = Number.isFinite(deadline)
+      ? nowMs >= deadline
+      : Number.isFinite(startedAt) && nowMs - startedAt > directJobTimeoutMs(j);
+    if (!passed) continue;
+    const message = "生成等待超时（超过截止时间，WebSocket 可能已断开）。点「重试」重新生成。";
+    j.status = "failed";
+    j.error = message;
+    j.progress = "";
+    j.finishedAt = new Date(nowMs).toISOString();
+    j.updatedAt = j.finishedAt;
+    activeJobControllers.get(j.id)?.abort();
+    changed = true;
+    reaped.push({ jobId: j.id, nodeId: j.nodeId, title: j.title, reason: "timeout", message });
+  }
+  if (changed) writeJobs(jobs);
+  return { reaped, jobs };
+}
+
+export type StalledDirectRecheckResult = {
+  socketWasClosed: boolean;
+  reconnected: boolean;
+  reconnectFailed: boolean;
+  statusChecked: boolean;
+  statusOk: boolean;
+  reaped: ReapedDirectJob[];
+  jobs: DirectJob[];
+};
+
+/**
+ * v0.14.14: resume-time recovery pass. When called on app resume
+ * (visibilitychange → visible / native resume signal), it:
+ *   1. detects a closed/missing direct WebSocket;
+ *   2. attempts ONE safe reconnect;
+ *   3. performs ONE status re-check (GET /chat/history?limit=1);
+ *   4. reaps stalled jobs whose deadline passed.
+ * The caller merges the returned jobs into the canvas so stalled nodes fail
+ * cleanly with the one-tap 「重试生成」 button instead of spinning forever.
+ */
+export async function recheckStalledDirectTasksOnce(
+  opts?: { nowMs?: number },
+): Promise<StalledDirectRecheckResult> {
+  const driver = getDirectTurnDriver();
+  const gwBefore = driver.getGateway();
+  const socketWasClosed = !isDirectGatewayOpen() || !gwBefore || Boolean(gwBefore.isClosed);
+  let gw = gwBefore;
+  let reconnected = false;
+  let reconnectFailed = false;
+  if (socketWasClosed) {
+    try {
+      const next = driver.reconnect ? await driver.reconnect() : null;
+      if (next && !next.isClosed) {
+        gw = next;
+        reconnected = true;
+      } else {
+        reconnectFailed = true;
+      }
+    } catch {
+      reconnectFailed = true;
+    }
+  }
+  let statusChecked = false;
+  let statusOk = false;
+  if (gw && !gw.isClosed) {
+    try {
+      const res = await gw.request("GET", "/chat/history?limit=1", undefined, undefined, 8000);
+      statusChecked = true;
+      statusOk = res.status >= 200 && res.status < 300;
+    } catch {
+      statusChecked = true;
+      statusOk = false;
+      if (!reconnectFailed) {
+        // The channel looked open but the status re-check failed → treat as dropped.
+        reconnectFailed = true;
+      }
+    }
+  } else if (!reconnectFailed) {
+    reconnectFailed = true;
+  }
+  const reapedRes = reapStalledDirectJobs(opts?.nowMs ?? Date.now());
+  return {
+    socketWasClosed,
+    reconnected,
+    reconnectFailed,
+    statusChecked,
+    statusOk,
+    reaped: reapedRes.reaped,
+    jobs: reapedRes.jobs,
   };
 }
 
@@ -5501,6 +5737,20 @@ export const __museDirectTestHooks = {
   readJobs(): DirectJob[] {
     return readJobs();
   },
+  /* v0.14.14: protobuf framing / UTF-8 codec / resume reaper access for the audit hardening test. */
+  framing: {
+    encodeApplicationRequest,
+    encodeServiceFrameRequest,
+    encodeServiceFrameBodyChunk,
+    encodeServiceRequest,
+    decodePb,
+    REQUEST_INLINE_BODY_MAX,
+    REQUEST_BODY_CHUNK,
+  },
+  utf8Encode,
+  utf8Decode,
+  reapStalledDirectJobs,
+  recheckStalledDirectTasksOnce,
   writeJobs(jobs: DirectJob[]): void {
     writeJobs(jobs);
   },

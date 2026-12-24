@@ -68,6 +68,16 @@ class KeepAliveService : Service() {
         const val EXTRA_TEXT = "text"
         private const val DEFAULT_TITLE = "Muse 正在创作"
         private const val DEFAULT_TEXT = "后台生成中，切到别的应用也会继续"
+        // v0.14.14: if JS generation progress stops updating for 2 minutes
+        // while keep-alive is active (WebSocket dropped in background), flip
+        // the ongoing notification to an honest stalled hint so tapping it
+        // brings the app back to the resume recovery pass.
+        private const val STALE_AFTER_MS = 120_000L
+        private const val STALE_CHECK_INTERVAL_MS = 30_000L
+        private const val STALLED_TEXT = "生成进度长时间未更新，点开画布自动检测并重试"
+
+        /** True while the foreground keep-alive service is alive. */
+        fun isRunning(): Boolean = instance != null && running
 
         /** Live service instance while created (cleared in onDestroy). */
         @Volatile
@@ -182,6 +192,22 @@ class KeepAliveService : Service() {
     private var lastText: String = DEFAULT_TEXT
     private var foregroundActive: Boolean = false
     private var lastStartId: Int = -1
+    @Volatile
+    private var lastUpdateAtMs: Long = 0L
+    @Volatile
+    private var staleWarned: Boolean = false
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (!running || !foregroundActive) return
+            val now = System.currentTimeMillis()
+            if (!staleWarned && lastUpdateAtMs > 0L && now - lastUpdateAtMs > STALE_AFTER_MS) {
+                staleWarned = true
+                lastText = STALLED_TEXT
+                refreshNotificationInPlace()
+            }
+            mainHandler.postDelayed(this, STALE_CHECK_INTERVAL_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -194,6 +220,8 @@ class KeepAliveService : Service() {
         ensureChannel(this)
         lastTitle = pendingTitle
         lastText = pendingText
+        lastUpdateAtMs = System.currentTimeMillis()
+        staleWarned = false
         // Promote as early as possible: if the main thread is busy and
         // onStartCommand is delayed, this still satisfies the OS FGS contract.
         promoteToForeground()
@@ -228,7 +256,19 @@ class KeepAliveService : Service() {
             return START_NOT_STICKY
         }
         acquireLocks()
+        lastUpdateAtMs = System.currentTimeMillis()
+        mainHandler.removeCallbacks(watchdog)
+        mainHandler.postDelayed(watchdog, STALE_CHECK_INTERVAL_MS)
         return START_NOT_STICKY
+    }
+
+    /** Refresh the ongoing notification in place (never starts an FGS). */
+    private fun refreshNotificationInPlace() {
+        runCatching {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            ensureChannel(this)
+            nm.notify(NOTIFICATION_ID, buildNotificationSafely())
+        }
     }
 
     /** Refresh notification/locks from a JS keep-alive update while already running. */
@@ -237,6 +277,8 @@ class KeepAliveService : Service() {
             if (!running || instance !== this) return@post
             lastTitle = title
             lastText = text
+            lastUpdateAtMs = System.currentTimeMillis()
+            staleWarned = false
             if (foregroundActive) {
                 // Already a foreground service: refresh the ongoing notification
                 // in place (NotificationManager.notify can never violate the OS
@@ -415,6 +457,7 @@ class KeepAliveService : Service() {
 
     private fun stopSelfSafely(startId: Int = -1) {
         foregroundActive = false
+        mainHandler.removeCallbacks(watchdog)
         releaseLocks()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         runCatching { if (startId > 0) stopSelf(startId) else stopSelf() }
@@ -423,6 +466,7 @@ class KeepAliveService : Service() {
     override fun onDestroy() {
         running = false
         foregroundActive = false
+        mainHandler.removeCallbacks(watchdog)
         if (instance === this) instance = null
         releaseLocks()
         super.onDestroy()

@@ -169,6 +169,12 @@ class MuseAuthActivity : Activity() {
 
             @JavascriptInterface
             fun onApi(url: String, body: String) {
+                // v0.14.14: never accept auth/OTP/password/reset responses as
+                // profile clues (defence in depth — the JS spy already filters).
+                if (Regex("otp|verify|verification|password|reset|challenge|2fa|mfa|signin|signup", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(url)
+                ) return
+                if (body.contains("password", ignoreCase = true) || body.contains("otp", ignoreCase = true)) return
                 val email = extractEmailDeep(body)
                 if (email != null) runOnUiThread { if (capturedEmail.isBlank()) capturedEmail = email }
             }
@@ -600,6 +606,10 @@ class MuseAuthActivity : Activity() {
                 if (typeof origFetch !== 'function') return;
                 window.fetch = function(input, init){
                   var url = typeof input === 'string' ? input : ((input && input.url) || '');
+                  // v0.14.14: only muse.ai same-site traffic; never read request
+                  // bodies (they may carry a password / OTP code).
+                  var sameSite = /^https?:\/\/([a-z0-9-]+\.)*muse\.ai\//i.test(url) || /^\/(?!\/)/.test(url);
+                  var authPath = /(otp|verify|verification|password|reset|challenge|2fa|mfa|signin|signup)/i.test(url);
                   var actionId = '';
                   try {
                     var headers = (init && init.headers) || (input && input.headers) || null;
@@ -621,12 +631,13 @@ class MuseAuthActivity : Activity() {
                   try {
                     p.then(function(res){
                       if (!res || !res.clone) return;
+                      if (!sameSite || authPath) return;
                       var interesting = /\/(api\/(auth\/session|me|profile|user|account|subscription|billing|quota|usage))([?#]|$)/i.test(url);
                       if (!actionId && !interesting) return;
                       try {
                         res.clone().text().then(function(t){
                           if (!t) return;
-                          if (actionId && /[0-9a-f]{32,64}/i.test(actionId) && /(percentUsed|percent_used|quotaStatus|quota_status|subscriptionType|usageRowValueLabel|usage_row_value_label|topupBalance|topup_balance)/i.test(t)) {
+                          if (actionId && /^[0-9a-f]{32,64}$/i.test(actionId) && /(percentUsed|percent_used|quotaStatus|quota_status|subscriptionType|usageRowValueLabel|usage_row_value_label|topupBalance|topup_balance)/i.test(t)) {
                             try { window.__museNetSpy && window.__museNetSpy.onAction(actionId); } catch (e) {}
                           }
                           if (interesting && (/@/.test(t) || /(percentUsed|quota|subscription|usage|email)/i.test(t))) {

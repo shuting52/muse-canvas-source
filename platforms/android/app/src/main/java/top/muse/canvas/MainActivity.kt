@@ -979,6 +979,19 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // v0.11.0: whatever happened while backgrounded, JS timers stay live.
         runCatching { webView.resumeTimers() }
+        // v0.14.14: tell JS the app returned to foreground so it can run the
+        // one-shot direct WebSocket reconnect / status re-check / stalled-task
+        // reaper (visibilitychange alone is unreliable in some WebViews).
+        runCatching {
+            webView.post {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "window.__museNativeResume && window.__museNativeResume()",
+                        null,
+                    )
+                }
+            }
+        }
         val pending = pendingInstall
         if (pending != null && pending.exists() && packageManager.canRequestPackageInstalls()) {
             pendingInstall = null

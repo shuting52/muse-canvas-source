@@ -187,6 +187,37 @@ export async function externalizeMediaUrl(
 const objectUrlCache = new Map<string, string>();
 const resolving = new Map<string, Promise<string>>();
 
+/**
+ * v0.14.14: immediately persist a local Blob/File (photo upload, paste, poster)
+ * into IndexedDB and return its `idb-media://…` ref. The caller keeps the
+ * `blob:` object URL only as an ephemeral runtime preview (cached in
+ * `objectUrlCache` so `resolveMediaUrl(ref)` returns the same preview).
+ *
+ * Returns null when IndexedDB is unavailable / the write fails — caller falls
+ * back to its existing path.
+ */
+export async function persistBlobToIdb(
+  blob: Blob,
+  opts?: { cacheBlobUrl?: string },
+): Promise<{ ref: string; blobUrl: string } | null> {
+  if (!blob || !(blob.size > 0)) return null;
+  const adapter = await getAdapter();
+  if (!adapter) return null;
+  const id = newMediaId();
+  try {
+    await adapter.put(id, blob);
+    const ref = `${MEDIA_URL_PREFIX}${id}`;
+    let blobUrl = opts?.cacheBlobUrl ?? "";
+    if (!blobUrl && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      blobUrl = URL.createObjectURL(blob);
+    }
+    if (blobUrl) objectUrlCache.set(ref, blobUrl);
+    return { ref, blobUrl };
+  } catch {
+    return null;
+  }
+}
+
 /** Synchronous best-effort lookup (returns the input when not resolved yet). */
 export function resolveMediaUrlSync(url: string): string {
   if (!isIdbMediaRef(url)) return url;

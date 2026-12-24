@@ -1,3 +1,14 @@
+v0.14.14：🛠️ 全面加固画布 6 大隐患（参考图管线 / 额度 409 / 本地预览跨重启 / 手势防误触 / 官方模型诚实路由 / 断线卡住任务自动恢复）
+- 【加固】参考图附件管线：审计并加固直连隧道 body_chunk 分片上传（>32KB 请求体 = 空 body 请求帧 end_body=false + 16KB BodyChunk 帧，末帧 end_body=true；修复 UTF-8 编解码函数递归调用导致每帧都栈溢出回退的性能缺陷）；附件字节走 magic-byte 嗅探校验 MIME（JPG/PNG/GIF/WebP，CDN 缺失或写错 Content-Type 也能纠正），校验 base64 完整性、文件名后缀与单张 2MB / 整条 4MB 预算；服务端回显 attachments 不足时立即中止；Muse 拒绝带图 /chat/stream 时给出清晰诊断（精确 HTTP 状态码 + 错误片段 + 已发送 N 张/服务端回显 M 张），绝不静默退回纯文字生成
+- 【加固】安卓 RefImageDownloader：只跟随标准重定向 301/302/303/307/308（≤5 跳、解析相对 Location、禁止跳到非 http(s)、拦截循环重定向），浏览器化 User-Agent / Accept / Accept-Language / Accept-Encoding: identity，下载后按文件头嗅探真实图片 MIME（CDN 漏写或写错头也能识别，HTML 错误页明确报“返回的不是图片”）
+- 【加固】账号池邮箱与额度 409：HTTP 409 / Server Action unavailable 时精确驱逐失效的 Next-Action 缓存（不误删并发轮换出的新 id）；实时 fetch 监听同时捕获 Next-Action 与真实邮箱线索（严格校验邮箱格式、拒绝 OTP/系统发件人、绝不读取请求体或密码/验证码）；彻底消除「暂未读取到额度：暂未读取到额度」这类同义反复文案，短文案始终给具体原因，「详情 ▾」始终带精确 HTTP 状态 / 错误片段
+- 【修复】本地参考图 blob: 预览跨重启不再丢：本地上传/拖入时先把文件立即存入 IndexedDB（idb-media://）再保存节点，blob: 只做当前会话临时预览；画布打开/恢复时自动检测已失效的 blob:/IndexedDB 本地引用并在对应节点上醒目标注「⚠️ 本地参考图已失效，请重新上传」，生成时也会点名该参考图并中止，不再等到生成才静默失败
+- 【修复】触摸 / 双指缩放 / 边缘手势防误触：第二根手指落下立即取消单指轻点/长按计时、待连接边与框选状态，再进入双指缩放；只有单指、未捏合、位移≤8px、无残留手指的干净轻点才弹节点面板，拖动画布/拖动节点/缩放松手绝不误弹；画布表面补充 touch-action:none + overscroll-behavior:contain + 非 passive 原生 touchstart/touchmove/gesture 防护，安卓/vivo 边缘返回手势触发 pointercancel 时静默中止不乱弹菜单
+- 【修复】Muse 官方模型诚实路由：Muse Image 2 / Muse Image 1 分别按所选模型生成图片（不再把 Image 1 静默改成 Image 2）；Muse Video 2 路由到视频/合成；Muse Wonder / Muse Spark 1.3 / Muse Ember 1.1 路由到脚本/文本节点并在提示词中写明所选推理模型；Muse Voice Transcribe / Muse Realtime Voice / SAM 3.1 属 API-only 专用接口，模型选择器、首页、短剧工作室、画布生成器与直连对话/队列全部明确提示「需 API Key 直连，画布直连暂不支持」并阻止静默跑错模型（选这些模型也不会污染默认模型记忆）
+- 【修复】后台 WebSocket 断线与卡住任务自动恢复：直连任务持久化开始时间与截止时间（deadlineAt）；App 回到前台（visibilitychange / 安卓原生 onResume 信号）时自动检测「生成中」节点，最多执行一次安全重连 + 一次状态复查（GET /chat/history?limit=1），超过截止时间或重连后仍断线的任务干净置为失败并显示「重试生成」一键按钮，不再永久转圈；KeepAliveService 增加进度看门狗，后台超过 2 分钟无进度更新时通知改写为「生成进度长时间未更新，点开画布自动检测并重试」
+- 【优化】保留 v0.14.13 全部功能（直连参考图真实附带 / 合成台顺序绑定 / 视频复刻 3-in-1 / 参考库 / 131 技能库 / 沙丘壁纸 + 纯 CSS 液态玻璃零 WebGL2 / 永久签名可覆盖安装）
+- 版本号 0.14.14（versionCode 73）；Windows 安装包同步升级到 v0.14.14。
+
 v0.14.13：🖼️ 修复「画布生成的图完全不遵循参考图」—— 直连模式参考图真实附带给 Muse
 - 【修复】根因定位：直连模式（无需空间，直接走你账号的 Muse 个人 VM）此前提交生成时，/chat/stream 只发了一段纯文字 items:[{type:"text"}]，提示词里还写着「直连模式暂不支持把本地参考图上传到 Muse 对话，请用上面的文字描述来生成」—— 本地照片、参考库高清图、上游连线参考图全被静默丢弃，Muse Image 2 / Muse Video 2 只能按文字凭空画，所以完全不遵循参考图
 - 【修复】参考图现在作为真实图片附件随同一条 /chat/stream 消息上传给 Muse：新增 refImages 附件管线，按 Muse /chat/stream 图片条目格式 { type:"image", filename, mime_type, data_base64 } 打包，与文字 prompt 同轮发送（Muse 带图时会忽略顶层 message，因此文字同时作为 text item 发出）；支持 JPG / PNG / GIF / WebP，单张 ≤ 2MB、整条消息 ≤ 4MB，手机大图自动等比压缩到预算内

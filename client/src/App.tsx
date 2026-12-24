@@ -31,6 +31,7 @@ import { ActionError, getMuseConnectionMode } from "./standalone/backend";
 import {
   conciseGenerationError,
   mergeJobsIntoNodes,
+  reapDisconnectedGeneratingNodes,
   reapStaleGeneratingNodes,
   serverGenerationSnapshotIsStale,
   type MergeJobLike,
@@ -39,8 +40,32 @@ import {
   externalizeLargeMediaInNodes,
   externalizeMediaUrl,
   isIdbMediaRef,
+  persistBlobToIdb,
   resolveMediaUrl,
 } from "./standalone/mediaStore";
+import {
+  applyDanglingLocalRefMarks,
+  findDanglingLocalRefs,
+  LOCAL_REF_INVALID_TEXT,
+} from "./standalone/refImages";
+import {
+  DRAG_TAP_SLOP,
+  isCleanNodeTap,
+  isPinchEnd,
+  isPinchStart,
+  pointerCancelDecision,
+  shouldPreventCanvasTouchMove,
+} from "./standalone/gestureGuard";
+import {
+  apiOnlyDirectMessage,
+  assertDirectModelRunnable,
+  DIRECT_API_ONLY_HINT,
+  isApiOnlyMuseModel,
+  modelDisplayLabel,
+  normalizeModelForNodeType,
+  resolveMuseModelRoute,
+} from "./standalone/modelRouting";
+import { recheckStalledDirectTasksOnce } from "./standalone/museDirect";
 import { MediaAudio, MediaImg, MediaLink, MediaVideo, useMediaSrc } from "./standalone/mediaView";
 import {
   ackDirectCanvasOps,
@@ -377,7 +402,12 @@ const VIDEO_RATIOS = ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"] as const;
 /** Model choices for a node/card: video & compose offer Muse Video 2 first + classic Muse Video. */
 function modelChoicesFor(kind: string, fallbackModel: string): string[] {
   if (kind === "video" || kind === "compose") return ["智能模型", MUSE_VIDEO2_MODEL_ID, "Muse Video"];
-  if (kind === "image") return ["智能模型", MUSE_IMAGE2_MODEL_ID];
+  // v0.14.14: Muse Image 1 is an official chat-runnable model — honor it.
+  if (kind === "image") return ["智能模型", MUSE_IMAGE2_MODEL_ID, "muse-image-1.0"];
+  // v0.14.14: reasoning/script models route to script/text nodes.
+  if (kind === "script" || kind === "text") {
+    return ["智能模型", fallbackModel, "muse-wonder-1.0", "muse-spark-1.3", "muse-ember-1.1"];
+  }
   return ["智能模型", fallbackModel];
 }
 
@@ -385,21 +415,26 @@ function modelChoicesFor(kind: string, fallbackModel: string): string[] {
 function modelLabelFor(value: string): string {
   if (value === MUSE_VIDEO2_MODEL_ID) return MUSE_VIDEO2_MODEL_LABEL;
   if (value === "Muse Video") return "Muse Video（经典）";
+  const route = resolveMuseModelRoute(value);
+  if (route) {
+    return route.directSupported ? `${route.label}（${route.id}）` : `${route.label}（${DIRECT_API_ONLY_HINT}）`;
+  }
   if (value === MUSE_IMAGE2_MODEL_ID || value === "Muse Image" || value === "muse-image-1.0") {
     return MUSE_IMAGE2_MODEL_LABEL;
   }
-  return value;
+  return modelDisplayLabel(value) || value;
 }
 
 /** Resolve a stored genModel to one of the offered choices (legacy values keep working). */
 function resolveGenModel(kind: string, raw: string | undefined, fallbackModel: string): string {
-  // v0.14.7: old saved canvases used "Muse Image" / muse-image-1.0 — treat as
-  // Muse Image 2 gracefully instead of breaking old projects.
-  if (kind === "image" && (raw === "Muse Image" || raw === "muse-image-1.0")) {
-    return MUSE_IMAGE2_MODEL_ID;
-  }
-  const options = modelChoicesFor(kind, fallbackModel);
-  return raw && options.includes(raw) ? raw : fallbackModel;
+  // v0.14.14: API-only official endpoints are preserved so generation can
+  // refuse honestly with the exact hint instead of silently running another
+  // model. Explicit muse-image-1.0 stays Muse Image 1; legacy plain "Muse
+  // Image" still upgrades to Muse Image 2.
+  const check = assertDirectModelRunnable(raw);
+  if (!check.ok) return check.modelValue;
+  if (kind === "image" && raw === "Muse Image") return MUSE_IMAGE2_MODEL_ID;
+  return normalizeModelForNodeType(kind, raw, fallbackModel);
 }
 
 /** 4–30 whole seconds for Muse Video 2. */
@@ -3050,6 +3085,11 @@ function ConfigCard({
           {paramSummary}
         </button>
       </div>
+      {isApiOnlyMuseModel(modelValue) && (
+        <p className="pt-1 text-[11px] font-semibold text-amber-200" role="status">
+          ⚠️ {apiOnlyDirectMessage(modelValue)}
+        </p>
+      )}
       {generating ? (
         <button
           type="button"
@@ -3420,6 +3460,7 @@ function NodeCard({
       </div>
 
       <div
+        data-local-ref-invalid={(node as unknown as Record<string, unknown>).localRefInvalid === true ? "true" : undefined}
         className="glass-soft relative overflow-hidden rounded-[20px] border"
         style={{
           height: h,
@@ -3719,6 +3760,14 @@ function NodeCard({
                 按镜号排序
               </button>
             </div>
+          </div>
+        )}
+        {((node as unknown as Record<string, unknown>).localRefInvalid === true || node.localOnly) && (
+          <div
+            role="status"
+            className="pointer-events-none absolute inset-x-1.5 bottom-1.5 z-10 rounded-xl bg-rose-500/90 px-2 py-1 text-center text-[10px] font-semibold text-white shadow-lg"
+          >
+            {LOCAL_REF_INVALID_TEXT}
           </div>
         )}
       </div>
@@ -4927,7 +4976,7 @@ function GeneratorPanel({
                       onKeyDown={(e) => {
                         if (e.key === "Escape" && isLibraryBoundMedia) setLinkEditing(false);
                       }}
-                      onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, status: e.target.value.trim() ? "done" : node.status })}
+                      onChange={(e) => onPatch(node.id, { mediaUrl: e.target.value.trim(), posterUrl: "", thumbUrl: "", localOnly: false, localRefInvalid: false, localRefError: "", status: e.target.value.trim() ? "done" : node.status })}
                     />
                   )}
                   {isLibraryBoundMedia && linkEditing && (
@@ -4935,7 +4984,7 @@ function GeneratorPanel({
                       type="button"
                       aria-label={`清除 ${node.title} 已绑定的参考图链接`}
                       onClick={() => {
-                        onPatch(node.id, { mediaUrl: "", posterUrl: "", thumbUrl: "", localOnly: false, status: "draft" });
+                        onPatch(node.id, { mediaUrl: "", posterUrl: "", thumbUrl: "", localOnly: false, localRefInvalid: false, localRefError: "", status: "draft" });
                         setLinkEditing(false);
                       }}
                       className="shrink-0 whitespace-nowrap rounded-full bg-white/10 px-1.5 text-[9.5px] font-semibold text-[var(--dim)]"
@@ -5202,7 +5251,7 @@ function MenuItem({
 
 // v0.14.10: drag-vs-tap slop — movement beyond 8 screen px is a drag,
 // never a node tap (so panning/dragging never opens the popup on release).
-const DRAG_TAP_SLOP = 8;
+// v0.14.14: DRAG_TAP_SLOP + gesture helpers now live in standalone/gestureGuard.ts.
 
 type Gesture =
   | { kind: "pan"; pointerId: number; startX: number; startY: number; orig: Viewport; moved: boolean; background: boolean }
@@ -6201,18 +6250,93 @@ export function CanvasWorkspace({
     [canvasId, loaded, markDirty, showToast],
   );
 
+  const lastResumeRecoveryRef = useRef(0);
+  const resumeRecoveryInFlightRef = useRef(false);
+  // v0.14.14: resume-time direct WebSocket recovery + stuck-task reaper.
+  // Triggered by visibilitychange → visible and the native Android resume
+  // signal. Performs at most ONE reconnect + ONE status re-check, then fails
+  // any generating node whose deadline passed or whose socket stayed dropped
+  // — leaving the one-tap 「重试生成」 button instead of an endless 生成中.
+  const recoverStalledGeneratingOnResume = useCallback(async (): Promise<void> => {
+    if (!loaded || resumeRecoveryInFlightRef.current) return;
+    const now = Date.now();
+    if (now - lastResumeRecoveryRef.current < 1500) return;
+    lastResumeRecoveryRef.current = now;
+    if (!stateRef.current.nodes.some((n) => n.status === "generating")) return;
+    let mode = "local";
+    try {
+      mode = getMuseConnectionMode();
+    } catch {
+      /* ignore */
+    }
+    let socketDropped = false;
+    let reconnectFailed = false;
+    resumeRecoveryInFlightRef.current = true;
+    try {
+      if (mode === "direct") {
+        const recheck = await recheckStalledDirectTasksOnce().catch(() => null);
+        if (recheck) {
+          socketDropped = recheck.socketWasClosed;
+          reconnectFailed = recheck.reconnectFailed;
+        }
+      }
+      try {
+        const res = await api.generationStatus({ canvasId });
+        mergeJobsRef.current?.(res.jobs);
+      } catch {
+        /* offline: the local deadline reaper below still settles nodes */
+      }
+      const jobs = (genJobsRef.current ?? []).map((j) => ({
+        id: j.id,
+        nodeId: j.nodeId,
+        status: j.status,
+        createdAt: j.createdAt,
+        deadlineAt: (j as unknown as { deadlineAt?: string | null }).deadlineAt ?? null,
+      }));
+      const res = reapDisconnectedGeneratingNodes({
+        nodes: stateRef.current.nodes,
+        jobs,
+        now: Date.now(),
+        socketDropped,
+        reconnectFailed,
+      });
+      if (res.changed) {
+        markDirty();
+        setNodes(res.nodes as CanvasNode[]);
+        const first = res.reaped[0];
+        if (first) {
+          showToast(`「${first.title || "节点"}」${first.message}`);
+        }
+      }
+      runStaleReaper(true);
+    } finally {
+      resumeRecoveryInFlightRef.current = false;
+    }
+  }, [canvasId, loaded, markDirty, runStaleReaper, showToast]);
+
   useEffect(() => {
     if (!loaded) return;
     runStaleReaper(true);
+    const onResumeSignal = () => {
+      runStaleReaper(true);
+      void recoverStalledGeneratingOnResume();
+    };
     const onVisible = () => {
       try {
-        if (document.visibilityState === "visible") runStaleReaper(true);
+        if (document.visibilityState === "visible") onResumeSignal();
       } catch {
         /* ignore */
       }
     };
     try {
       document.addEventListener("visibilitychange", onVisible);
+    } catch {
+      /* ignore */
+    }
+    // Native Android resume hook (MainActivity.onResume → JS).
+    try {
+      (window as unknown as Record<string, unknown>).__museNativeResume = onResumeSignal;
+      window.addEventListener("muse-native-resume", onResumeSignal);
     } catch {
       /* ignore */
     }
@@ -6228,8 +6352,14 @@ export function CanvasWorkspace({
       } catch {
         /* ignore */
       }
+      try {
+        delete (window as unknown as Record<string, unknown>).__museNativeResume;
+        window.removeEventListener("muse-native-resume", onResumeSignal);
+      } catch {
+        /* ignore */
+      }
     };
-  }, [loaded, runStaleReaper]);
+  }, [loaded, runStaleReaper, recoverStalledGeneratingOnResume]);
 
   // v0.10.3: 「重试失败项」 — reset failed / blocked autopilot nodes to draft
   // and release their blocked + triggered guards so the next tick reruns them.
@@ -6555,6 +6685,27 @@ export function CanvasWorkspace({
     setHistory(data.history);
     setPublishQueue(data.publishQueue ?? []);
     setLoaded(true);
+    // v0.14.14: after restore, detect any dangling blob:/idb-media:// local
+    // reference and mark the node clearly (never silently fail at generation).
+    void (async () => {
+      try {
+        const dangling = await findDanglingLocalRefs(
+          data.nodes as unknown as Array<Record<string, unknown>>,
+        );
+        if (!dangling.length) return;
+        const marked = applyDanglingLocalRefMarks(
+          data.nodes as unknown as Array<Record<string, unknown>>,
+          dangling,
+        );
+        if (marked.changed) {
+          setNodes(marked.nodes as unknown as CanvasNode[]);
+          markDirty();
+          showToast(`${LOCAL_REF_INVALID_TEXT}（已标在对应节点上）`);
+        }
+      } catch {
+        /* best-effort local check */
+      }
+    })();
   }, [canvasQuery.data]);
 
   // Slow first load: the manual-reopen prompt waits until several
@@ -8380,6 +8531,16 @@ export function CanvasWorkspace({
               : "720p"
             : config.resolution;
       const model = resolveGenModel(kind, config.genModel, kindMeta.model);
+      // v0.14.14: API-only official model → honest refusal in direct mode.
+      {
+        const modelCheck = assertDirectModelRunnable(model);
+        if (!modelCheck.ok && getMuseConnectionMode() === "direct") {
+          const msg = modelCheck.message;
+          showToast(msg);
+          patchNode(config.id, { status: "failed", generationError: msg, generationStartedAt: null });
+          return false;
+        }
+      }
       const params = {
         model,
         aspect: config.aspect,
@@ -8737,6 +8898,23 @@ export function CanvasWorkspace({
         showToast(`「${current.title}」正在生成中，好了会自动出现`);
         return false;
       }
+      // v0.14.14: API-only official endpoints never silently run a wrong model
+      // in direct VM chat — refuse with the explicit honest hint.
+      {
+        const modelCheck = assertDirectModelRunnable(
+          resolveGenModel(current.type, current.genModel, TYPE_META[current.type].model),
+        );
+        if (!modelCheck.ok && getMuseConnectionMode() === "direct") {
+          const msg = modelCheck.message;
+          showToast(msg);
+          patchNode(current.id, {
+            status: "failed",
+            generationError: msg,
+            generationStartedAt: null,
+          });
+          return false;
+        }
+      }
       // 三视图 → 分镜图 → 镜头视频 hard chain (client pre-check; the
       // server enforces the same on enqueue): never generate a shot
       // video without its storyboard frame, never generate a frame
@@ -8842,7 +9020,7 @@ export function CanvasWorkspace({
         showToast(
           e instanceof ActionError && e.code === "LOCAL_OFFLINE"
             ? "离线本地模式：登录 Muse.ai 即可直接生成（点上方「登录 Muse.ai」），或在主页「··· → 后端」填后端地址"
-            : e instanceof ActionError && e.code === "REF_ATTACH_FAILED"
+            : e instanceof ActionError && (e.code === "REF_ATTACH_FAILED" || e.code === "MODEL_API_ONLY")
               ? message
               : "生成任务没发出去，节点上可以重试",
         );
@@ -10702,7 +10880,21 @@ export function CanvasWorkspace({
   const attachFile = useCallback(
     async (nodeId: string, file: File) => {
       const objectUrl = URL.createObjectURL(file);
-      patchNode(nodeId, { mediaUrl: objectUrl, posterUrl: "", thumbUrl: "", localOnly: true, status: "done" });
+      // v0.14.14: persist the blob into IndexedDB (idb-media://) IMMEDIATELY
+      // before the node is saved — blob: stays only as an ephemeral runtime
+      // preview (cached in mediaStore), so a restart never loses a local
+      // reference image.
+      const persisted = await persistBlobToIdb(file, { cacheBlobUrl: objectUrl }).catch(() => null);
+      const immediateUrl = persisted?.ref || objectUrl;
+      patchNode(nodeId, {
+        mediaUrl: immediateUrl,
+        posterUrl: "",
+        thumbUrl: "",
+        localOnly: !persisted,
+        localRefInvalid: false,
+        localRefError: "",
+        status: "done",
+      });
       // Video uploads get their poster extracted from the local file
       // right away (fast, no network), so the node shows its picture
       // as soon as it lands and after every refresh. Image uploads
@@ -10716,7 +10908,11 @@ export function CanvasWorkspace({
         : Promise.resolve(null);
       const MAX_PERSIST = 18 * 1024 * 1024;
       if (file.size > MAX_PERSIST) {
-        showToast(`「${file.name}」超过 18MB，没能存进空间：刷新后需重新拖入`);
+        showToast(
+          persisted
+            ? `「${file.name}」超过 18MB，已保存到本机（刷新后仍在），没同步到空间`
+            : `「${file.name}」超过 18MB，没能存进空间：刷新后需重新拖入`,
+        );
         return;
       }
       try {
@@ -10750,11 +10946,24 @@ export function CanvasWorkspace({
             thumbUrl = ""; // backfill will make it later
           }
         }
-        patchNode(nodeId, { mediaUrl: res.url, posterUrl, thumbUrl, localOnly: false, status: "done" });
-        URL.revokeObjectURL(objectUrl);
+        patchNode(nodeId, {
+          mediaUrl: res.url,
+          posterUrl,
+          thumbUrl,
+          localOnly: false,
+          localRefInvalid: false,
+          localRefError: "",
+          status: "done",
+        });
+        // Keep the cached blob URL alive while the idb-media ref exists.
+        if (!persisted) URL.revokeObjectURL(objectUrl);
         showToast("文件已存进空间，刷新后还在");
       } catch {
-        showToast("文件没存上（网络问题），当前只是本地预览，刷新后需重新拖入");
+        showToast(
+          persisted
+            ? "文件已保存在本机（刷新后仍在），只是没同步到空间"
+            : "文件没存上（网络问题），当前只是本地预览，刷新后需重新拖入",
+        );
       }
     },
     [patchNode, showToast],
@@ -12579,8 +12788,12 @@ export function CanvasWorkspace({
     if (e.button === 2) return;
     const pointers = pointersRef.current;
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pointers.size === 2) {
+    if (isPinchStart(pointers.size)) {
+      // v0.14.14: a second finger cleanly cancels any single-finger tap /
+      // long-press / pan / connect / marquee state before the pinch starts.
       cancelLongPress();
+      pendingEdgeRef.current = null;
+      lastTapRef.current = null;
       const [a, b] = [...pointers.values()];
       if (a && b) {
         const rect = surfaceRef.current?.getBoundingClientRect();
@@ -12926,7 +13139,7 @@ export function CanvasWorkspace({
       return;
     }
     if (gesture.kind === "pinch") {
-      if (pointersRef.current.size < 2) {
+      if (isPinchEnd(pointersRef.current.size)) {
         // Flush the last coalesced frame immediately so the viewport never
         // gets stuck one frame behind the fingers.
         if (pinchRafRef.current !== null) {
@@ -12954,13 +13167,16 @@ export function CanvasWorkspace({
         e.clientX - gesture.startClient.x,
         e.clientY - gesture.startClient.y,
       );
-      // v0.14.10: a clean tap on a node = single pointer, never pinched,
+      // v0.14.10/14: a clean tap on a node = single pointer, never pinched,
       // never dragged past DRAG_TAP_SLOP, and no finger still down.
-      const cleanTap =
-        Boolean(gesture.tapNodeId) &&
-        !gesture.moved &&
-        movedPx <= DRAG_TAP_SLOP &&
-        pointersRef.current.size === 0;
+      const cleanTap = isCleanNodeTap({
+        tapNodeId: gesture.tapNodeId,
+        moved: gesture.moved,
+        movedPx,
+        remainingPointers: pointersRef.current.size,
+        pinched: false,
+        slop: DRAG_TAP_SLOP,
+      });
       if (!cleanTap && gesture.tapNodeId) {
         // Dragged a node: keep the generator sheet closed on release.
         suppressGeneratorFor(gesture.tapNodeId);
@@ -13133,12 +13349,13 @@ export function CanvasWorkspace({
       return;
     }
     if (gesture.kind === "pinch") {
-      if (pointersRef.current.size < 2) {
+      const cancelDecision = pointerCancelDecision(gesture.kind, pointersRef.current.size);
+      if (isPinchEnd(pointersRef.current.size)) {
         if (pinchRafRef.current !== null) {
           window.cancelAnimationFrame(pinchRafRef.current);
           pinchRafRef.current = null;
         }
-        const pending = pendingViewportRef.current;
+        const pending = cancelDecision.flushPinchFrame ? pendingViewportRef.current : null;
         pendingViewportRef.current = null;
         if (pending) setViewport(pending);
         gestureRef.current = null;
@@ -14009,6 +14226,48 @@ export function CanvasWorkspace({
     },
     [],
   );
+  // v0.14.14: touch / pinch / Android edge-gesture guard. Non-passive native
+  // listeners (React synthetic touchmove is passive) let the canvas own
+  // multi-touch and active drags without preventing normal panel scrolling.
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const onTouchStart = (ev: TouchEvent) => {
+      if (ev.touches.length >= 2) {
+        if (longPressRef.current) {
+          window.clearTimeout(longPressRef.current.timer);
+          longPressRef.current = null;
+        }
+        pendingEdgeRef.current = null;
+        if (ev.cancelable) ev.preventDefault();
+      }
+    };
+    const onTouchMove = (ev: TouchEvent) => {
+      if (
+        !shouldPreventCanvasTouchMove({
+          touchCount: ev.touches.length,
+          gestureActive: gestureRef.current !== null,
+          targetInsideSurface: true,
+        })
+      ) {
+        return;
+      }
+      if (ev.cancelable) ev.preventDefault();
+    };
+    const onGesture = (ev: Event) => {
+      if (ev.cancelable) ev.preventDefault();
+    };
+    el.addEventListener("touchstart", onTouchStart, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("gesturestart", onGesture, { passive: false });
+    el.addEventListener("gesturechange", onGesture, { passive: false });
+    return () => {
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("gesturestart", onGesture);
+      el.removeEventListener("gesturechange", onGesture);
+    };
+  }, [loaded]);
   // Full-screen load states only before the first successful load.
   // Once the canvas is open, a failed background refetch keeps the
   // canvas on screen (one toast, see effect above) — it must never
@@ -14145,6 +14404,11 @@ export function CanvasWorkspace({
           ref={surfaceRef}
           className={`absolute inset-0 touch-none select-none ${spaceDown ? "cursor-grabbing" : "cursor-grab"}`}
           style={{
+            // v0.14.14: explicit touch/overscroll guard so Android/vivo edge
+            // gestures and browser pinch-zoom never fight canvas drag.
+            touchAction: "none",
+            overscrollBehavior: "contain",
+            WebkitUserSelect: "none",
             // v0.13.9: transparent canvas over the fixed scenic wallpaper —
             // only a fine light dot grid follows pan, so the glass surfaces
             // (top bar, panels, nodes, dialogs) refract the dunes/ridge photo.

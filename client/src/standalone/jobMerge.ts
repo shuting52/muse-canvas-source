@@ -36,7 +36,7 @@ export function generationTimeoutMsFor(nodeType: string): number {
   return GENERATION_TIMEOUT_MS[nodeType] ?? DEFAULT_GENERATION_TIMEOUT_MS;
 }
 
-export type ReapReason = "timeout" | "orphan";
+export type ReapReason = "timeout" | "orphan" | "disconnected";
 
 export type ReapedGeneratingNode = {
   nodeId: string;
@@ -57,8 +57,91 @@ export function staleGeneratingMessage(reason: ReapReason, nodeType: string): st
   if (reason === "orphan") {
     return "等待超时（App 切后台或任务已中断），点击重试即可";
   }
+  if (reason === "disconnected") {
+    return "生成中直连通道已断开，自动重连仍失败。点「重试」重新生成";
+  }
   const minutes = Math.max(1, Math.round(generationTimeoutMsFor(nodeType) / 60000));
-  return `等待超时（超过 ${minutes} 分钟没有返回结果），点击重试即可`;
+  return `等待超时（超过 ${minutes} 分钟没有返回结果），点「重试」重新生成`;
+}
+
+/**
+ * v0.14.14: resume-time reaper for stalled generating nodes whose persisted
+ * deadline has passed, or whose direct WebSocket dropped and the single
+ * automatic reconnect + status re-check still failed. Clears the spinning
+ * 「生成中」 state and leaves a failed node with the one-tap 「重试生成」 button.
+ */
+export type ResumeStallJob = {
+  id: string;
+  nodeId: string;
+  status: string;
+  createdAt?: string;
+  deadlineAt?: string | null;
+};
+
+export type ReapedStalledNode = {
+  nodeId: string;
+  title: string;
+  nodeType: string;
+  reason: "timeout" | "disconnected";
+  message: string;
+};
+
+export function reapDisconnectedGeneratingNodes<N extends MergeNodeLike>(params: {
+  nodes: N[];
+  jobs: ResumeStallJob[];
+  now: number;
+  socketDropped: boolean;
+  reconnectFailed: boolean;
+}): { nodes: N[]; changed: boolean; reaped: ReapedStalledNode[] } {
+  const jobById = new Map<string, ResumeStallJob>();
+  const runningByNode = new Map<string, ResumeStallJob>();
+  for (const j of params.jobs ?? []) {
+    if (!j || typeof j.id !== "string") continue;
+    jobById.set(j.id, j);
+    if ((j.status === "running" || j.status === "queued") && typeof j.nodeId === "string") {
+      runningByNode.set(j.nodeId, j);
+    }
+  }
+  const reaped: ReapedStalledNode[] = [];
+  let changed = false;
+  const nodes = params.nodes.map((node) => {
+    if (node.status !== "generating") return node;
+    const nodeId = String(node.id ?? "");
+    const nodeType = String(node.type ?? "");
+    const jobId = typeof node.generationJobId === "string" ? node.generationJobId : "";
+    const job = (jobId ? jobById.get(jobId) : undefined) ?? runningByNode.get(nodeId);
+    const startedRaw = node.generationDeadlineAt ?? job?.deadlineAt ?? null;
+    let deadlineMs = NaN;
+    if (typeof startedRaw === "string" && startedRaw.trim()) {
+      deadlineMs = Date.parse(startedRaw);
+    } else {
+      const started = parseGeneratingStartedAt(node.generationStartedAt);
+      if (Number.isFinite(started)) deadlineMs = started + generationTimeoutMsFor(nodeType);
+    }
+    const deadlinePassed = Number.isFinite(deadlineMs) && params.now >= deadlineMs;
+    let reason: "timeout" | "disconnected" | null = null;
+    if (deadlinePassed) reason = "timeout";
+    else if (params.socketDropped && params.reconnectFailed) reason = "disconnected";
+    if (!reason) return node;
+    const message = staleGeneratingMessage(reason, nodeType);
+    changed = true;
+    reaped.push({
+      nodeId,
+      title: String(node.title ?? ""),
+      nodeType,
+      reason,
+      message,
+    });
+    return {
+      ...node,
+      status: "failed",
+      generationError: message,
+      generationJobId: null,
+      generationStartedAt: null,
+      generationDeadlineAt: null,
+    } as N;
+  });
+  return { nodes, changed, reaped };
 }
 
 /**
@@ -130,7 +213,11 @@ export function reapStaleGeneratingNodes<N extends MergeNodeLike>(params: {
     const hasLiveJob = Boolean(jobId) && live.has(jobId);
     const timeoutMs = generationTimeoutMsFor(nodeType);
     const startedKnown = Number.isFinite(started);
-    const overTimeout = startedKnown && elapsedMs > timeoutMs;
+    const deadlineRaw = node.generationDeadlineAt;
+    const deadlineMs = typeof deadlineRaw === "string" ? Date.parse(deadlineRaw) : NaN;
+    const overTimeout = Number.isFinite(deadlineMs)
+      ? params.now >= deadlineMs
+      : startedKnown && elapsedMs > timeoutMs;
 
     let reason: ReapReason | null = null;
     if (hasLiveJob) {
@@ -163,6 +250,7 @@ export function reapStaleGeneratingNodes<N extends MergeNodeLike>(params: {
       generationError: message,
       generationJobId: null,
       generationStartedAt: null,
+      generationDeadlineAt: null,
     } as N;
   });
   return { nodes, changed, reaped };

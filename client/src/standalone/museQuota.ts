@@ -68,6 +68,8 @@ import {
 } from "./nativeAsync";
 
 export const MUSE_QUOTA_ACTION_ID_CACHE_KEY = "muse-canvas-muse-sub-action-id";
+/** v0.14.14: last valid email clue captured by MuseAuthActivity's fetch spy. */
+export const MUSE_QUOTA_EMAIL_HINT_KEY = "muse-canvas-muse-email-hint-v1";
 export const MUSE_ORIGIN = "https://muse.ai";
 
 /** Max redirect hops followed per Muse HTTP request (JS layer + native bridges). */
@@ -268,9 +270,45 @@ export const MUSE_QUOTA_ERR_COPY = {
   unsupported: "当前环境不支持读取额度（请在 App 内使用）",
 } as const;
 
-/** v0.14.7: one concise honest reason — never the tautological fallback twice. */
+/** v0.14.14: drop duplicated prefixes like 「A：A」 / 「A，A」. */
+function stripTautology(text: string): string {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  const parts = s.split(/[：:]\s*/).filter(Boolean);
+  if (parts.length === 2 && parts[0] === parts[1]) return parts[0]!;
+  return s;
+}
+
+function isGenericQuotaErrorText(text: string): boolean {
+  const s = String(text ?? "").trim();
+  if (!s) return true;
+  if (s === MUSE_QUOTA_ERR_COPY.generic) return true;
+  if (/^暂未(?:读取|读到)到?额度/.test(s)) return true;
+  if (/^未返回邮箱\/额度字段/.test(s)) return true;
+  return false;
+}
+
+/** v0.14.14: always a concrete diagnostic for the 「详情 ▾」 toggle. */
+export function buildQuotaFailureDetail(params: {
+  status?: number;
+  bodySnippet?: string;
+  note?: string;
+}): string {
+  const parts: string[] = [];
+  const status = typeof params.status === "number" && Number.isFinite(params.status) ? params.status : 0;
+  if (status > 0) parts.push(`HTTP ${status}`);
+  else parts.push("未拿到 HTTP 响应（网络失败或超时）");
+  const snippet = String(params.bodySnippet ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+  if (snippet) parts.push(`返回片段：${snippet}`);
+  const note = String(params.note ?? "").trim();
+  if (note && !isGenericQuotaErrorText(note)) parts.push(note);
+  if (parts.length === 1 && status > 0) parts.push("未返回邮箱/额度字段（Muse 可能已更新接口）");
+  return parts.join("；");
+}
+
+/** v0.14.7/14: one concise honest reason — never the tautological fallback twice. */
 export function conciseMuseQuotaError(error?: string | null, errorDetail?: string | null): string {
-  const err = String(error ?? "").trim();
+  const err = stripTautology(String(error ?? ""));
   const detail = String(errorDetail ?? "").trim();
   const combined = `${err} ${detail}`;
   if (/409|Server Action unavailable/i.test(combined)) {
@@ -286,14 +324,29 @@ export function conciseMuseQuotaError(error?: string | null, errorDetail?: strin
   if (/HTTP\s*404/i.test(combined) || (/\b404\b/.test(detail) && !err)) {
     return "HTTP 404（接口未找到），未返回邮箱/额度字段，点「刷新额度」重试";
   }
-  if (err && err !== MUSE_QUOTA_ERR_COPY.generic && !/^暂未读取到额度/.test(err)) return err;
-  const http = detail.match(/HTTP\s*\d{3}/i)?.[0];
-  if (http) return `${http}（未返回邮箱/额度字段），点「刷新额度」重试`;
-  if (detail) {
-    const first = detail.split(/[（(]/)[0]?.trim().slice(0, 64);
-    if (first) return first;
+  if (err && !isGenericQuotaErrorText(err)) {
+    // Never let a detail repeat the error line (A：A).
+    const detailTail = detail && detail !== err && !detail.startsWith(err) ? `（${detail.slice(0, 80)}）` : "";
+    return `${err}${detailTail}`.slice(0, 200);
   }
-  return "未返回邮箱/额度字段，点「刷新额度」重试";
+  const http = detail.match(/HTTP\s*\d{3}/i)?.[0];
+  if (http) {
+    const why = /Server Action unavailable/i.test(detail)
+      ? "（Server Action 不可用）"
+      : /未返回邮箱\/额度字段/.test(detail)
+        ? "（未返回邮箱/额度字段）"
+        : "（未读取到额度数据）";
+    return `${http}${why}，点「刷新额度」重试`;
+  }
+  if (detail) {
+    const first = detail
+      .replace(/^[：:，,\s]+/, "")
+      .split(/[（(]/)[0]
+      ?.trim()
+      .slice(0, 72);
+    if (first && !isGenericQuotaErrorText(first)) return `${first}，点「刷新额度」重试`;
+  }
+  return "Muse 未返回额度数据（接口可能已变更或登录态过期），点「刷新额度」重试";
 }
 
 /** Card/notice line: 「xxx」额度读取失败：<real concise reason>. */
@@ -304,7 +357,9 @@ export function museQuotaFailureNotice(
 ): string {
   const clean = String(label ?? "").trim();
   const who = clean && clean !== "待读取邮箱" ? `「${clean}」` : "当前账号";
-  return `${who}额度读取失败：${conciseMuseQuotaError(error, errorDetail)}`;
+  const reason = stripTautology(conciseMuseQuotaError(error, errorDetail));
+  const line = `${who}额度读取失败：${reason}`;
+  return stripTautology(line);
 }
 
 /** v0.14.7: receive live Next-Action ids captured by MuseAuthActivity's fetch spy. */
@@ -312,6 +367,63 @@ export type MuseQuotaNetCapturePayload = {
   actionIds?: string[];
   email?: string;
 };
+
+const SYSTEM_EMAIL_RE = /^(?:no-?reply|noreply|notifications?|mailer-daemon|postmaster|support|alerts?|system)@/i;
+
+/** v0.14.14: strict email validation for spy-captured clues (never OTPs). */
+export function normalizeMuseEmailHint(raw: unknown): string | null {
+  const s = String(raw ?? "").trim().toLowerCase();
+  if (!s || s.length < 5 || s.length > 120) return null;
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(s)) return null;
+  if (SYSTEM_EMAIL_RE.test(s)) return null;
+  const local = s.split("@", 1)[0] ?? "";
+  if (/^\d{4,8}$/.test(local)) return null; // OTP-like, never a real user email
+  return s;
+}
+
+export function readCachedMuseEmailHint(): string | null {
+  try {
+    return normalizeMuseEmailHint(storage()?.getItem(MUSE_QUOTA_EMAIL_HINT_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedMuseEmailHint(email: unknown): boolean {
+  const clean = normalizeMuseEmailHint(email);
+  if (!clean) return false;
+  try {
+    storage()?.setItem(MUSE_QUOTA_EMAIL_HINT_KEY, clean);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearCachedMuseEmailHint(): void {
+  try {
+    storage()?.removeItem(MUSE_QUOTA_EMAIL_HINT_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * v0.14.14: evict the cached Next-Action id when Muse answers 409 / Server
+ * Action unavailable for the id we actually used. Leaves a newer cached id
+ * untouched (concurrent rotation race).
+ */
+export function evictStaleMuseActionId(res: MuseHttpResponse, usedId?: string | null): boolean {
+  if (!isMuseServerActionUnavailable(res)) return false;
+  const cached = readCachedMuseActionId();
+  if (!cached) return false;
+  const used = String(usedId ?? "").trim().toLowerCase();
+  if (!used || cached.toLowerCase() === used) {
+    clearCachedMuseActionId();
+    return true;
+  }
+  return false;
+}
 
 export function installMuseQuotaNetCapture(): void {
   if (typeof window === "undefined") return;
@@ -327,6 +439,9 @@ export function installMuseQuotaNetCapture(): void {
           break;
         }
       }
+      // v0.14.14: also keep the spy-captured real email (strictly validated,
+      // never passwords / OTP codes) as an identity hint for the next read.
+      if (p.email !== undefined) writeCachedMuseEmailHint(p.email);
     } catch {
       /* ignore */
     }
@@ -1799,6 +1914,11 @@ export async function readMuseQuotaAndIdentity(
   // v0.14.3: a JWT Bearer token often carries the login email claim.
   const jwtEmail = emailFromJwtToken(auth.token);
   if (jwtEmail) identity = { email: jwtEmail };
+  // v0.14.14: fall back to the live fetch-spy captured email hint.
+  if (!identity.email) {
+    const hintEmail = readCachedMuseEmailHint();
+    if (hintEmail) identity = { ...identity, email: hintEmail };
+  }
   let sessionExpired = false;
   let lastError = "";
   let lastErrorDetail = "";
@@ -1848,14 +1968,16 @@ export async function readMuseQuotaAndIdentity(
   let attempt = await postMuseSubscription(transport, firstId, auth);
   let firstPostDiag = "";
   let saw409 = false;
+  let lastHttpStatus = attempt.res.status;
+  let lastBodySnippet = sanitizeMuseSnippet(String(attempt.res.body ?? ""), 120);
   if (attempt.quota) {
     quota = attempt.quota;
   } else {
     if (isMuseServerActionUnavailable(attempt.res)) {
-      // v0.14.7: Muse redeployed and rotated its Server Action hash — drop the
-      // dead cached id immediately so we never keep hammering it.
+      // v0.14.7/14: Muse redeployed and rotated its Server Action hash — drop
+      // the dead cached id immediately so we never keep hammering it.
       saw409 = true;
-      if (cached && cached === firstId) clearCachedMuseActionId();
+      evictStaleMuseActionId(attempt.res, firstId);
     }
     const f = classifyPostFailure(attempt.res);
     if (f.sessionExpired) {
@@ -1905,8 +2027,10 @@ export async function readMuseQuotaAndIdentity(
         }
         if (isMuseServerActionUnavailable(attempt.res)) {
           saw409 = true;
+          lastHttpStatus = attempt.res.status;
+          lastBodySnippet = sanitizeMuseSnippet(String(attempt.res.body ?? ""), 120);
           lastCandidateDiag = museResponseDetail(attempt.res);
-          if (readCachedMuseActionId() === candidateId) clearCachedMuseActionId();
+          evictStaleMuseActionId(attempt.res, candidateId);
           continue;
         }
         const f = classifyPostFailure(attempt.res);
@@ -1994,13 +2118,24 @@ export async function readMuseQuotaAndIdentity(
     };
   }
 
+  // v0.14.14: always carry a concrete diagnostic (exact HTTP status / reason /
+  // body snippet) so 「详情 ▾」 is never empty and the short line is never a
+  // tautology like 「暂未读取到额度：暂未读取到额度」.
+  const finalDetail =
+    lastErrorDetail && !isGenericQuotaErrorText(lastErrorDetail)
+      ? lastErrorDetail
+      : buildQuotaFailureDetail({
+          status: lastHttpStatus,
+          bodySnippet: lastBodySnippet,
+          note: lastErrorDetail || lastError,
+        });
   return {
     ok: false,
     identity: Object.keys(identity).length ? identity : undefined,
     quota: {
       readAt: 0,
       error: lastError || MUSE_QUOTA_ERR_COPY.generic,
-      errorDetail: lastErrorDetail || null,
+      errorDetail: finalDetail,
     },
   };
 }

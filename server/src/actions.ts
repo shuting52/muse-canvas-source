@@ -135,6 +135,10 @@ const nodeSchema = z.object({
   // large to persist): after refresh the node asks for a re-drop
   // instead of silently pretending the media was saved.
   localOnly: z.boolean().default(false),
+  // v0.14.14: local reference preview lost (dangling blob:/idb ref) — shown
+  // clearly on the node instead of failing silently during generation.
+  localRefInvalid: z.boolean().optional(),
+  localRefError: z.string().max(120).optional(),
   asset: z.boolean().default(false),
   // 参考视频生视频： user marked this video/compose node as a
   // reference video. When wired into a 生成配置 / video node it

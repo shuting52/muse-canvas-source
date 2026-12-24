@@ -10,6 +10,12 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { GlassSelect, type GlassSelectOption } from "./GlassSelect";
 import {
+  DIRECT_API_ONLY_HINT,
+  isApiOnlyMuseModel,
+  modelDisplayLabel,
+  resolveMuseModelRoute,
+} from "./standalone/modelRouting";
+import {
   IconAudio,
   IconFilm,
   IconImage,
@@ -69,6 +75,8 @@ export type HotModel = {
   triggerName?: string;
   /** v0.14.9: icon family used by hotModelIcon. */
   iconKind?: "sparkles" | "video" | "image" | "audio" | "script" | "film";
+  /** v0.14.14: API-only official endpoint (direct VM chat cannot run it). */
+  apiOnly?: boolean;
 };
 
 const GROUP_VIDEO = "Muse 官方 · 视频";
@@ -165,15 +173,18 @@ export const HOT_MODELS: HotModel[] = [
     iconKind: "script",
   },
   // Muse 官方 · 语音 / 音频
+  // v0.14.14: API-only endpoints — direct VM chat cannot run them; the
+  // picker + generation path show an explicit honest hint instead of a
+  // silent wrong-model run.
   {
     id: "muse-voice-transcribe-1.0",
     name: "Muse Voice Transcribe",
     desc: "语音转文字",
-    badge: "ASR",
-    prefKind: "audio",
+    badge: "需Key",
+    apiOnly: true,
     modelValue: "muse-voice-transcribe-1.0",
     group: GROUP_VOICE,
-    optionDesc: "25 语言 · 说话人分离",
+    optionDesc: `${DIRECT_API_ONLY_HINT} · 25 语言 · 说话人分离`,
     triggerName: "Muse Voice Transcribe",
     iconKind: "audio",
   },
@@ -181,11 +192,11 @@ export const HOT_MODELS: HotModel[] = [
     id: "muse-realtime-voice-1.0",
     name: "Muse Realtime Voice",
     desc: "实时语音对话",
-    badge: "实时",
-    prefKind: "audio",
+    badge: "需Key",
+    apiOnly: true,
     modelValue: "muse-realtime-voice-1.0",
     group: GROUP_VOICE,
-    optionDesc: "11 语言（含普通话）",
+    optionDesc: `${DIRECT_API_ONLY_HINT} · 11 语言（含普通话）`,
     triggerName: "Muse Realtime Voice",
     iconKind: "audio",
   },
@@ -194,11 +205,11 @@ export const HOT_MODELS: HotModel[] = [
     id: "sam-3.1",
     name: "SAM 3.1",
     desc: "图视频抠图分割",
-    badge: "分割",
-    prefKind: "image",
+    badge: "需Key",
+    apiOnly: true,
     modelValue: "sam-3.1",
     group: GROUP_SEGMENT,
-    optionDesc: "文本提示框选/蒙版 · 视频追踪",
+    optionDesc: `${DIRECT_API_ONLY_HINT} · 文本提示框选/蒙版 · 视频追踪`,
     triggerName: "SAM 3.1",
     iconKind: "image",
   },
@@ -267,11 +278,15 @@ export function persistHotModelPick(id: HotModelId): void {
       prefs.modelByKind && typeof prefs.modelByKind === "object"
         ? { ...(prefs.modelByKind as Record<string, unknown>) }
         : {};
+    const apiOnly = picked.apiOnly === true || isApiOnlyMuseModel(id);
     if (id === "auto") {
       prev.image = "智能模型";
       prev.video = "智能模型";
       prev.audio = "智能模型";
       prev.text = "智能模型";
+    } else if (apiOnly) {
+      // v0.14.14: never poison modelByKind with an API-only endpoint — it
+      // would silently try to run as the image/script model and fail later.
     } else if (picked.prefKind) {
       prev[picked.prefKind] = picked.modelValue ?? picked.name;
     }
@@ -282,7 +297,9 @@ export function persistHotModelPick(id: HotModelId): void {
         modelByKind: prev,
         ...(picked.external
           ? { modelRoute: "api-key-backend", lastExternalModel: picked.name }
-          : {}),
+          : apiOnly
+            ? { modelRoute: "api-key-only", lastApiOnlyModel: picked.name }
+            : {}),
       }),
     );
   } catch {
@@ -391,6 +408,13 @@ export function buildHotSelectOptions(
         url: HOT_MODEL_API_URLS[m.id],
       };
       if (HOT_MODEL_API_NOTES[m.id]) opt.desc = HOT_MODEL_API_NOTES[m.id];
+    }
+    if (m.apiOnly === true || isApiOnlyMuseModel(m.id)) {
+      // Honest hint in the dropdown row + trigger label.
+      const route = resolveMuseModelRoute(m.id);
+      opt.badge = "需Key";
+      opt.desc = route ? `${DIRECT_API_ONLY_HINT} · ${route.desc}` : DIRECT_API_ONLY_HINT;
+      opt.triggerLabel = `${MODEL_SELECT_TRIGGER_PREFIX} · ${modelDisplayLabel(m.id)}`;
     }
     return opt;
   });

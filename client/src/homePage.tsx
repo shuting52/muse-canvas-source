@@ -52,6 +52,7 @@ import { SettingsModal } from "./settingsModals";
 import { VideoReplicaModal } from "./VideoReplicaModal";
 import { ModelSelect, HOT_MODELS, isExternalModelKeyConfigured, type HotModelId } from "./ModelSelect";
 import { MUSE_MODEL_API_ORIGIN, MUSE_MODEL_API_BASE } from "./ModelSelect";
+import { apiOnlyDirectMessage, isApiOnlyMuseModel } from "./standalone/modelRouting";
 import { SkillMarkdown, markdownToPlainText, plainSkillText } from "./SkillMarkdown";
 import { SkillCover, SkillUsageTags } from "./SkillLibraryVisual";
 import { useMuseBackHandler } from "./backNav";
@@ -1052,7 +1053,7 @@ export function HomePage({
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
   const quickInputRef = useRef<HTMLInputElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const [versionName, setVersionName] = useState("0.14.13");
+  const [versionName, setVersionName] = useState("0.14.14");
   const [canCheckUpdate, setCanCheckUpdate] = useState(false);
 
   const applyTabbarMinimized = useCallback((next: boolean) => {
@@ -3170,7 +3171,11 @@ export function HomePage({
               window.clearTimeout(hotModelHintTimer.current);
               hotModelHintTimer.current = null;
             }
-            if (picked?.external) {
+            if (picked && (picked.apiOnly === true || isApiOnlyMuseModel(id))) {
+              // v0.14.14: honest API-only hint (never a silent wrong-model run).
+              setHotModelHint(apiOnlyDirectMessage(id));
+              hotModelHintTimer.current = window.setTimeout(() => setHotModelHint(null), 5200);
+            } else if (picked?.external) {
               const configured = isExternalModelKeyConfigured(id);
               setHotModelHint(
                 configured
@@ -4945,7 +4950,7 @@ export function HomePage({
             title: `安卓 App · v${versionName}`,
             iconClass: "bg-gradient-to-br from-[#33A8FF] to-[#0F7AF5] text-black",
           },
-          { kind: "windows", title: "Windows · v0.14.13", iconClass: "bg-white text-black" },
+          { kind: "windows", title: "Windows · v0.14.14", iconClass: "bg-white text-black" },
         ];
         const dl = clientDownload;
         return (
